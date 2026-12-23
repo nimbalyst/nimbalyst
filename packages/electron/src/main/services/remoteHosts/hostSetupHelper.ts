@@ -59,9 +59,12 @@
  *   be deleted is a note. A helper that was killed leaves such a folder, and its
  *   name says which it is: the next action puts back what is missing (`settle`)
  *   and all but Start delete what is of no more use (`sweep`). There can be
- *   several: each has a number higher than those before it, and one that an
- *   action was done with and could not delete is marked as kept. Only the last
- *   one that is not kept is put back.
+ *   several: each has a number higher than those before it, and `commit` writes
+ *   its number into `setup.lock` before its rename. Only the last one is put
+ *   back, and none with a number below the one written there: what an action
+ *   finished with does not come back, whatever could not be deleted or marked.
+ *   Nor does one the config names data in, which stays where that name leads.
+ *   npm's own folder alone does not count: it is never put back, only deleted.
  *
  * Automatic starts: the keeper writes a note in `keeper.lock` before it starts
  * a host. An automatic start that finds one from this boot does nothing
@@ -220,7 +223,7 @@ function under(file, folder) {
   if (same(file.slice(0, folder.length)) !== same(folder)) return null;
   return file.length === folder.length ? "" : file[folder.length] === path.sep ? file.slice(folder.length + 1) : null;
 }
-function protectedIn(data, file, part) { fail("protectedData", data[0] + (file === data[1] ? "" : " leads to " + file + ", which") + " is inside " + part + ", which belongs to the installed program and was left as it is. Move it out of there first."); }
+function protectedIn(data, file, part, moved) { fail("protectedData", data[0] + (moved ? " is now " + file + ", which" : file === data[1] ? "" : " leads to " + file + ", which") + " is inside " + part + ", which belongs to the installed program and was left as it is. Move it out of there first."); }
 // Fails when any of that is in what npm rewrites or uninstall deletes.
 function checkProtected(p) {
   personsOwn(p).forEach(function (data) {
@@ -229,7 +232,15 @@ function checkProtected(p) {
       var part = path.join(p.install, name);
       if (under(file, resolved(part)) !== null) protectedIn(data, file, part);
     });
+    checkMoved(p, data, p.install);
   });
+}
+// The same for data the config names in a folder of setAside's that does not hold it any more: it was moved on with the rest, and dir can be where it is now.
+function checkMoved(p, data, dir) {
+  var file = target(data[1]), rest = (under(file, p.state) || "").split(path.sep), name = rest[1];
+  if ((rest[0].indexOf(OLD) !== 0 && rest[0].indexOf(GONE) !== 0) || NAMES.indexOf(name) < 0 || lstat(file)) return;
+  var now = path.join.apply(path, [dir].concat(rest.slice(1)));
+  if (lstat(now)) protectedIn(data, now, path.join(dir, name), true);
 }
 // Where a path leads, link by link, also while something on the way, or what it names, is not there.
 function target(file) {
@@ -251,12 +262,15 @@ function checkHeld(p, dir) {
   personsOwn(p).forEach(function (data) {
     var file = target(data[1]);
     if (under(file, dir) !== null) protectedIn(data, file, dir);
+    checkMoved(p, data, dir);
     NAMES.forEach(function (name) {
       var part = path.join(p.install, name), rest = under(file, part);
       if (rest !== null && lstat(path.join(dir, name)) && lstat(path.join(dir, name, rest))) protectedIn(data, file, part);
     });
   });
 }
+// The first of that which the config names in dir, or null.
+function namedIn(p, dir) { return personsOwn(p).filter(function (data) { return under(target(data[1]), dir) !== null; })[0] || null; }
 // Which file it is, whatever its name: device and number. Null when it is not there.
 function identity(stat) { return stat.dev + ":" + stat.ino; }
 function identityOf(file) { return lstat(file) ? identity(fs.lstatSync(file, { bigint: true })) : null; }
@@ -360,9 +374,9 @@ function setAside(p, names) {
   // Which ones, before they are checked: one that is replaced after that is not the one that was checked.
   var were = names.map(function (name) { return [name, identityOf(path.join(p.install, name))]; }).filter(function (each) { return each[1]; });
   mayChange(p);
-  // Higher than every one that is there; the clock covers one that could not be read.
-  var order = asides(p).reduce(function (most, each) { return Math.max(most, (each.order || 0) + 1); }, Date.now());
-  var aside = { dir: fs.mkdtempSync(path.join(p.state, OLD)), gone: false, install: identityOf(p.install), placed: [] };
+  // Higher than every one that is there or was committed; the clock covers one that could not be read.
+  var order = asides(p).reduce(function (most, each) { return Math.max(most, (each.order || 0) + 1); }, Math.max(Date.now(), committed() + 1));
+  var aside = { dir: fs.mkdtempSync(path.join(p.state, OLD)), gone: false, install: identityOf(p.install), order: order, placed: [] };
   try {
     fs.writeFileSync(path.join(aside.dir, ASIDE_FILE), JSON.stringify({ name: ASIDE_NAME, install: aside.install, order: order, action: action }) + "\n", { flag: "wx", flush: true });
     were.forEach(function (each) {
@@ -395,12 +409,31 @@ function putBack(p, aside) {
   }
   say("note", "not everything went back into " + p.install + ": see " + aside.dir + " (" + left.join(", ") + ")");
 }
-// The point after which nothing is refused and nothing goes back. Fails only when its rename does, and then nothing has happened.
+// The highest number of what was committed or finished with on this machine; 0 when none is written down.
+function committed() {
+  var row = ledger && ledger.prepare("SELECT highest FROM committed").get();
+  return row ? Number(row.highest) || 0 : 0;
+}
+// npm's own folder and nothing else. Throwing that away neither takes a program out of install nor puts one in, so it says nothing about an older one.
+// An empty one is not this: a first install has nothing to set aside and puts a program in all the same.
+function onlyNext(aside) {
+  var holds = NAMES.filter(function (name) { return lstat(path.join(aside.dir, name)); });
+  return holds.length === 1 && holds[0] === "next";
+}
+// On the disk when this returns: nothing with a lower number is put back from now on. Fails when it could not be written.
+function supersede(aside, order) {
+  if (onlyNext(aside)) return;
+  if (!ledger) fail("stepFailed", "The setup lock is not held.");
+  ledger.prepare("INSERT INTO committed VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET highest = max(highest, excluded.highest)").run(order);
+}
+// The point after which nothing is refused and nothing goes back. Fails only when its number cannot be written or its rename fails, and then nothing has happened:
+// this folder's own number is still not too low to be put back.
 // All that follows from it is in here, so none of it can fail the action: what goes wrong is a note, and the next action goes on with the folder.
 function commit(p, aside, note) {
   var dir = aside.dir;
   if (!aside.gone) {
     dir = path.join(p.state, GONE + path.basename(aside.dir).slice(OLD.length));
+    supersede(aside, aside.order);
     fs.renameSync(aside.dir, dir);
   }
   onlyNote(dir, function () {
@@ -425,9 +458,11 @@ function remove(dir) {
   fs.rmSync(path.join(dir, ASIDE_FILE), { force: true });
   fs.rmdirSync(dir);
 }
-// For a folder this action is done with and leaves: it is never put back.
+// For a folder this action is done with and leaves. That it is not put back has its number for it; the file only tells a person who looks, and the notes, that it was left on purpose.
 function keepAside(aside) {
-  try { fs.writeFileSync(path.join(aside.dir, KEPT_FILE), "", { flag: "wx", flush: true }); }
+  try {
+    supersede(aside, aside.order + 1);
+    fs.writeFileSync(path.join(aside.dir, KEPT_FILE), "", { flag: "wx", flush: true }); }
   catch (e) { if (e.code !== "EEXIST") say("note", aside.dir + " could not be marked as kept: " + e.message); }
 }
 // Deletes these as one, or fails with all of them where they were.
@@ -438,20 +473,31 @@ function discard(p, names, note) {
 // What npm built and nobody uses, where another failure or a success is what gets reported.
 function tidy(p) { try { if (lstat(p.next)) discard(p, ["next"]); } catch (e) { say("note", "something was left in " + p.install + ": " + e.message); } }
 // What an action that was killed set aside: back where it is missing, before the install folder is looked at. Deletes nothing.
-// Only the last one is that action's. An earlier one is from an action that ended, and its program is not the one that is missing.
+// Only the last one is that action's, and only when nothing was committed after it. An earlier one is from an action that ended, and its program is not the one that is missing.
 var unclear = false;
 function settle(p) {
   var all = asides(p), old = all.filter(function (aside) { return !aside.gone && !aside.unknown; });
   all.forEach(function (aside) { if (aside.gone && !aside.unknown) onlyNote(aside.dir, function () { sameDir(p); leaveInstall(p, aside.dir, aside.install); }); });
-  var unknown = all.filter(function (aside) { return aside.unknown; }), last = old.filter(function (aside) { return !aside.kept; }).sort(function (a, b) { return b.order - a.order; });
+  // As written down; for a helper that did not do that yet, as the folder it left says.
+  var highest = all.reduce(function (most, aside) { return aside.gone && !aside.unknown && !onlyNext(aside) ? Math.max(most, aside.order) : most; }, committed());
+  var unknown = all.filter(function (aside) { return aside.unknown; }), last = old.filter(function (aside) { return aside.order >= highest && !onlyNext(aside); }).sort(function (a, b) { return b.order - a.order; });
   var lacks = last.some(function (aside) { return missing(p, aside); });
   unclear = (unknown.length > 0 || (last.length > 1 && last[0].order === last[1].order)) && (lacks || !installedVersion(p));
   if (unclear) { say("note", "nothing was put back into " + p.install + ", because it is not clear which of these was the last there: " + names(unknown.concat(old))); return; }
   var tried = last.length > 0 && missing(p, last[0]), program = tried && holdsProgram(last[0]);
+  var data = tried ? namedIn(p, last[0].dir) : null;
+  if (data) {
+    say("note", "nothing was put back into " + p.install + ": " + data[0] + " is in " + last[0].dir + " and stays there");
+    // So that the folder is still known as setup's, and the next step can go on in it.
+    var manifest = path.join(last[0].dir, path.basename(p.manifest));
+    sameDir(p);
+    if (lstat(manifest) && !lstat(p.manifest) && last[0].install === identityOf(p.install)) fs.copyFileSync(manifest, p.manifest, fs.constants.COPYFILE_EXCL);
+    return;
+  }
   if (tried) { sameDir(p); putBack(p, last[0]); }
   if (!program && !installedVersion(p) && old.some(holdsProgram)) say("note", "nothing was put back into " + p.install + ". A program from before is kept in: " + names(old.filter(holdsProgram)));
 }
-function names(list) { return list.map(function (aside) { return aside.dir + " (" + (aside.unknown || "from " + aside.action) + ")"; }).join(", "); }
+function names(list) { return list.map(function (aside) { return aside.dir + " (" + (aside.unknown || (aside.kept ? "kept, " : "") + "from " + aside.action) + ")"; }).join(", "); }
 function holdsProgram(aside) { return !!lstat(path.join(aside.dir, "node_modules")); }
 // Whether install lacks what is in there. With the program itself in there, one that is in install now is a newer one, which was put there last and so is complete.
 function missing(p, aside) {
@@ -462,7 +508,7 @@ function missing(p, aside) {
 function sweep(p, uninstalled) {
   onlyNote("what an earlier action set aside in " + p.state, function () {
     asides(p).forEach(function (aside) {
-      if (!aside.gone && !aside.unknown && !uninstalled && (unclear || (holdsProgram(aside) && !installedVersion(p)))) return;
+      if (!aside.gone && !aside.unknown && !uninstalled && !onlyNext(aside) && (unclear || (holdsProgram(aside) && !installedVersion(p)))) return;
       giveUp(p, aside);
     });
   });
@@ -482,7 +528,7 @@ function giveUp(p, aside) {
 
 // ---- Locks ----
 
-var held = [];
+var held = [], ledger = null;
 function sqlite() { return require("node:sqlite").DatabaseSync; }
 function busyError(e) { return (e.errcode & 255) === 5; }
 // Held until it is closed or this process ends. Null when another process holds it.
@@ -554,13 +600,15 @@ function unfinished(record, boot) {
   return members;
 }
 
-var WORK = "work (id INTEGER PRIMARY KEY, boot TEXT, pgid INTEGER, leader TEXT)";
+// The npm that runs, and the number of the last commit. A lock file from before the second one gets it here.
+var WORK = "work (id INTEGER PRIMARY KEY, boot TEXT, pgid INTEGER, leader TEXT); CREATE TABLE IF NOT EXISTS committed (id INTEGER PRIMARY KEY, highest INTEGER)";
 function takeSetupLock(p) {
   var db = takeLock(p.setupLock, WORK);
   if (!db) fail("busy", "Another setup action is running in " + p.state + " on this machine. Try again when it has ended.");
   var left = unfinished(db.prepare("SELECT * FROM work").get(), bootIdentity());
   if (left.length) fail("busy", "An earlier install in " + p.state + " is still running (process " + left[0].pid + ": " + left[0].command.slice(0, 120) + "). Try again when it has ended.");
   db.exec("DELETE FROM work");
+  ledger = db;
   return db;
 }
 
@@ -627,9 +675,9 @@ function makeInstall(p) {
 async function build(p, lock, node, npm, spec) {
   if (!npm) fail("noNpm", "There is no npm next to " + node + " or on the PATH ssh commands get.");
   if (!lstat(p.install)) makeInstall(p);
-  mayChange(p);
   sweep(p);
-  discard(p, ["next"]);
+  if (lstat(p.next)) discard(p, ["next"]);
+  mayChange(p);
   fs.mkdirSync(p.next, { mode: 448 });
   fs.writeFileSync(path.join(p.next, "package.json"), JSON.stringify({ name: MANIFEST_NAME, private: true }) + "\n", { flag: "wx" });
   var env = Object.assign({}, process.env, { PATH: path.dirname(node) + ":" + (process.env.PATH || "/usr/bin:/bin") });

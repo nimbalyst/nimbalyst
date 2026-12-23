@@ -475,6 +475,12 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
     expect(snapshot(m.install)).toEqual(before);
     expect(leftovers(m.state)).toEqual([]);
     expect((await m.lastHost()).alive()).toBe(true);
+    // Where the config names data in a folder that is gone, because that went back, it is still that data.
+    if (code.includes('to.replace(')) for (const action of ['uninstall', 'update'] as const) {
+      const again = await m.run(action);
+      expect(again.facts, action).toMatchObject({ outcome: 'failed', reason: 'protectedData', message: expect.stringContaining(`is now ${join(m.install, 'node_modules/data/db.sqlite')}`) });
+      expect(snapshot(m.install)).toEqual(before);
+    }
   });
 
   it('puts back what it can of a refused uninstall, and never over a file that has come meanwhile', async (context) => {
@@ -790,13 +796,15 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
     return { left, data };
   };
 
-  // Both look at the older one first and mark it as kept. When that fails, its number still says that it is older.
+  // Both look at the older one first and are done with it. When neither that nor the mark can be written down, its number still says that it is older.
   it.for([['update', 'first', 'marked'], ['update', 'last', 'marked'], ['update', 'first', 'not marked'], ['uninstall', 'first', 'not marked'], ['uninstall', 'last', 'not marked']] as const)('puts back the program an %s was killed with, not an older one, listed %s and %s as kept (R6-02)', async ([action, order, marked], context) => {
     const m = machine(context, { replace: withFs(`${listed(order)} ${marked === 'marked' ? '' : 'fs.writeFileSync = (file, ...more) => { if (String(file).endsWith("/nimbalyst-kept")) throw new Error("ENOSPC"); real.writeFileSync(file, ...more); };'} let second = real.existsSync(state + "/../../once-one");
       after((from) => { if (action === "update" && from === install + "/next/node_modules" && once("one")) ${KILL}; if (second && action === "${action}" && from === install + "/node_modules" && once("two")) ${KILL}; });`) });
     const { left, data } = await leaveOne(m);
     writeFileSync(join(m.install, 'node_modules/b'), '');
+    if (marked === 'not marked') inRecord(m, `${RECORD} CREATE TRIGGER full BEFORE INSERT ON committed BEGIN SELECT RAISE(ABORT, 'no space for the record'); END;`);
     expect((await m.run(action)).facts).not.toHaveProperty('outcome');
+    if (marked === 'not marked') inRecord(m, 'DROP TRIGGER full');
     expect(leftovers(m.state)).toHaveLength(2);
     const started = await m.run('start', { authority: 'connect' });
     expect(started.facts, started.stdout).toMatchObject({ outcome: 'ok', started: 'yes' });
@@ -822,6 +830,156 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
     expect((await m.run('uninstall')).facts).toMatchObject({ outcome: 'ok' });
     expect(leftovers(m.state)).toEqual([]);
     expect(readFileSync(join(m.install, 'notes.txt'), 'utf8')).toBe('mine');
+  });
+
+  /** Writing the file that marks a folder as kept fails, each time. */
+  const NO_KEPT_FILE = 'fs.writeFileSync = (file, ...more) => { if (String(file).endsWith("/nimbalyst-kept")) throw new Error("EIO: kept"); real.writeFileSync(file, ...more); };';
+  /** Changes what the machine's own record says, between two actions. */
+  const inRecord = (m: ReturnType<typeof machine>, sql: string) => { const db = new Database(join(m.state, 'setup.lock')); try { db.exec(sql); } finally { db.close(); } };
+  const RECORD = 'CREATE TABLE IF NOT EXISTS committed (id INTEGER PRIMARY KEY, highest INTEGER);';
+
+  it('never brings back a program from before an uninstall, nor deletes the data in it, when it could not mark it as kept (R7-01)', async (context) => {
+    const m = machine(context, { replace: withFs(`${NO_KEPT_FILE} after((from) => { if (action === "update" && from === install + "/next/node_modules" && once("one")) ${KILL}; });`) });
+    const { left, data } = await leaveOne(m);
+    // Keeps the install folder there after the uninstall.
+    writeFileSync(join(m.install, 'notes.txt'), 'mine');
+    const uninstalled = await m.run('uninstall');
+    expect(uninstalled.facts).toMatchObject({ outcome: 'ok', uninstalled: 'yes' });
+    expect(uninstalled.stdout).toContain('EIO: kept');
+    for (const action of ['setup', 'update'] as const) {
+      const { facts, stdout } = await m.run(action);
+      expect(facts, stdout).toMatchObject({ outcome: 'ok', started: 'yes' });
+      expect(existsSync(join(m.install, 'node_modules/a')), action).toBe(false);
+      expect(readFileSync(data, 'utf8'), action).toBe('sessions');
+      expect(leftovers(m.state)).toEqual([left]);
+    }
+  });
+
+  it('puts everything back and deletes nothing when the order of what it is about to commit cannot be recorded (R7-01)', async (context) => {
+    const m = machine(context);
+    await m.run('setup');
+    const before = snapshot(m.install);
+    inRecord(m, `${RECORD} CREATE TRIGGER full BEFORE INSERT ON committed BEGIN SELECT RAISE(ABORT, 'no space for the record'); END;`);
+    const refused = await m.run('uninstall');
+    expect(refused.facts).toMatchObject({ outcome: 'failed', reason: 'stepFailed', message: expect.stringContaining('no space for the record'), stageFailed: 'uninstall', failedStage: 'uninstall', started: 'yes' });
+    expect(refused.facts).not.toHaveProperty('uninstalled');
+    expect(snapshot(m.install)).toEqual(before);
+    expect(leftovers(m.state)).toEqual([]);
+    expect((await m.lastHost()).alive()).toBe(true);
+    inRecord(m, 'DROP TRIGGER full');
+    expect((await m.run('uninstall')).facts).toMatchObject({ outcome: 'ok', uninstalled: 'yes' });
+  });
+
+  it.for(['nimbalyst-node', 'nimbalyst-setup.json'])('does not put back even the last program set aside, up to %s, when the config names data in it (R7-01)', async (upTo, context) => {
+    const m = machine(context, { replace: withFs(`after((from) => { if (action === "uninstall" && from === install + "/${upTo}" && once("one")) ${KILL}; });`) });
+    await m.run('setup');
+    writeFileSync(join(m.install, 'node_modules/a'), 'sessions');
+    await m.run('uninstall');
+    const [left] = leftovers(m.state);
+    const data = join(m.state, left, 'node_modules/a');
+    writeFileSync(join(m.state, 'config.json'), JSON.stringify({ databasePath: data }));
+    const started = await m.run('start');
+    expect(started.facts).toMatchObject({ outcome: 'failed', reason: 'notInstalled' });
+    expect(started.stdout).toMatch(new RegExp(`note=nothing was put back into .*${left.replaceAll('.', '\\.')}`));
+    expect(readFileSync(data, 'utf8')).toBe('sessions');
+    for (const action of ['setup', 'update', 'uninstall'] as const) {
+      const { facts, stdout } = await m.run(action);
+      expect(facts, stdout).toMatchObject({ outcome: 'ok' });
+      expect(readFileSync(data, 'utf8'), action).toBe('sessions');
+    }
+  });
+
+  /** An update whose new host ends and whose old program cannot go back at once: that stays aside, and npm's folder is thrown away after it. */
+  const oldNotBack = `before((from, to) => { if (action === "update" && from.includes("/.nimbalyst-old-") && to === install + "/node_modules" && once("eio")) throw new Error("EIO"); });`;
+  const leaveOld = async (m: ReturnType<typeof machine>) => {
+    await m.run('setup');
+    writeFileSync(join(m.install, 'node_modules/a'), 'sessions');
+    writeFileSync(join(m.state, 'fails-once'), '');
+    const failed = await m.run('update');
+    expect(failed.stdout).toContain('(node_modules)');
+    return failed;
+  };
+
+  it('puts the old program back later although the update that left it threw npm\'s own folder away after that', async (context) => {
+    const m = machine(context, { replace: withFs(oldNotBack) });
+    expect((await leaveOld(m)).facts).toMatchObject({ outcome: 'failed', reason: 'hostDidNotStart', failedStage: 'install' });
+    expect(existsSync(join(m.install, 'next'))).toBe(false);
+    // Nor does an install that gets no further than npm count.
+    mkdirSync(join(m.install, 'node_modules'));
+    m.mode('npm-fails');
+    expect((await m.run('setup')).facts).toMatchObject({ outcome: 'failed', reason: 'npmFailed' });
+    rmSync(join(m.install, 'node_modules'), { recursive: true });
+    expect((await m.run('start')).facts).toMatchObject({ outcome: 'ok', started: 'yes' });
+    expect(readFileSync(join(m.install, 'node_modules/a'), 'utf8')).toBe('sessions');
+    expect(leftovers(m.state)).toEqual([]);
+  });
+
+  it.for(['uninstall', 'setup'] as const)('does not put that program back once an %s has committed after it', async (action, context) => {
+    const m = machine(context, { replace: withFs(`${oldNotBack} ${NO_KEPT_FILE}`) });
+    await leaveOld(m);
+    const [left] = leftovers(m.state);
+    const data = join(m.state, left, 'node_modules/a');
+    // What keeps it there meanwhile, and the install folder too.
+    writeFileSync(join(m.state, 'config.json'), JSON.stringify({ databasePath: data }));
+    writeFileSync(join(m.install, 'notes.txt'), 'mine');
+    expect((await m.run(action)).facts).toMatchObject({ outcome: 'ok' });
+    writeFileSync(join(m.state, 'config.json'), '{ "databasePath": "./nimbalyst.sqlite" }');
+    if (action === 'setup') {
+      (await m.lastHost()).tell('crash');
+      await m.free(join(m.state, 'keeper.lock'));
+      rmSync(join(m.install, 'node_modules'), { recursive: true });
+    }
+    expect((await m.run('start')).facts).toMatchObject({ outcome: 'failed', reason: 'notInstalled' });
+    expect(readFileSync(data, 'utf8')).toBe('sessions');
+  });
+
+  it('never puts npm\'s own folder back from an action that was killed, and puts back the program under it', async (context) => {
+    const m = machine(context, { replace: withFs(`let old = 0; fs.renameSync = (from, to) => { if (action === "update" && from.includes("/.nimbalyst-old-") && to === install + "/node_modules" && once("eio")) throw new Error("EIO"); real.renameSync(from, to); if (action === "update" && from === install + "/next" && once("one")) ${KILL}; };`) });
+    await m.run('setup');
+    writeFileSync(join(m.install, 'node_modules/a'), '');
+    writeFileSync(join(m.state, 'fails-once'), '');
+    expect((await m.run('update')).facts).not.toHaveProperty('outcome');
+    expect(leftovers(m.state)).toHaveLength(2);
+    expect((await m.run('start')).facts).toMatchObject({ outcome: 'ok', started: 'yes' });
+    expect(existsSync(join(m.install, 'node_modules/a'))).toBe(true);
+    expect(existsSync(join(m.install, 'next'))).toBe(false);
+    const [left, ...more] = leftovers(m.state);
+    expect(more).toEqual([]);
+    expect(existsSync(join(m.state, left, 'next/node_modules'))).toBe(true);
+    expect((await m.run('update')).facts).toMatchObject({ outcome: 'ok', started: 'yes' });
+    expect(leftovers(m.state)).toEqual([]);
+  });
+
+  it('puts back what was set aside after the clock was set back', async (context) => {
+    const m = machine(context, { replace: withFs(`after((from) => { if (action === "uninstall" && from === install + "/nimbalyst-node" && once("one")) ${KILL}; });`) });
+    await m.run('setup');
+    inRecord(m, `${RECORD} INSERT OR REPLACE INTO committed VALUES (1, ${Date.now() + 1e10})`);
+    writeFileSync(join(m.install, 'node_modules/a'), '');
+    await m.run('uninstall');
+    expect((await m.run('start')).facts).toMatchObject({ outcome: 'ok', started: 'yes' });
+    expect(existsSync(join(m.install, 'node_modules/a'))).toBe(true);
+  });
+
+  it('puts back what a helper without that record set aside, but nothing older than what such a helper committed', async (context) => {
+    const m = machine(context, { replace: withFs(`after((from, to) => { if (action === "uninstall" && from === install + "/nimbalyst-node" && once("one")) ${KILL}; if (action === "update" && from === install + "/next/node_modules" && once("two")) ${KILL}; if (action === "uninstall" && to.includes("/.nimbalyst-gone-") && real.existsSync(to + "/nimbalyst-setup.json") && once("three")) ${KILL}; });`) });
+    const forget = () => inRecord(m, 'DROP TABLE IF EXISTS committed');
+    await m.run('setup');
+    writeFileSync(join(m.install, 'node_modules/a'), '');
+    await m.run('uninstall');
+    forget();
+    expect((await m.run('start')).facts).toMatchObject({ outcome: 'ok', started: 'yes' });
+    expect(existsSync(join(m.install, 'node_modules/a'))).toBe(true);
+    // An older program is there, and the uninstall after it was killed as it had committed.
+    expect((await m.run('update')).facts).not.toHaveProperty('outcome');
+    writeFileSync(join(m.state, 'config.json'), JSON.stringify({ databasePath: './nimbalyst.sqlite' }));
+    const [older] = leftovers(m.state);
+    cpSync(join(m.state, older), join(m.root, 'older'), { recursive: true });
+    writeFileSync(join(m.install, 'notes.txt'), 'mine');
+    expect((await m.run('uninstall')).facts).not.toHaveProperty('outcome');
+    if (!existsSync(join(m.state, older))) cpSync(join(m.root, 'older'), join(m.state, older), { recursive: true });
+    forget();
+    expect((await m.run('start')).facts).toMatchObject({ outcome: 'failed', reason: 'notInstalled' });
+    expect(existsSync(join(m.state, older, 'node_modules/a'))).toBe(true);
   });
 
   it('does not put a program it had kept in the place of a missing one, and says where it is (R6-02)', async (context) => {
@@ -1311,7 +1469,7 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
     // Not given again, and not on PATH: the install knows it, also when an action was killed as it had set that aside.
     const aside = join(stateDir, '.nimbalyst-old-killed');
     mkdirSync(aside);
-    writeFileSync(join(aside, 'nimbalyst-aside.json'), JSON.stringify({ name: 'nimbalyst-agent-host-aside', install: (({ dev, ino }) => `${dev}:${ino}`)(lstatSync(join(stateDir, 'install'), { bigint: true })) }));
+    writeFileSync(join(aside, 'nimbalyst-aside.json'), JSON.stringify({ name: 'nimbalyst-agent-host-aside', order: Date.now() + 60_000, action: 'uninstall', install: (({ dev, ino }) => `${dev}:${ino}`)(lstatSync(join(stateDir, 'install'), { bigint: true })) }));
     for (const name of ['nimbalyst-node', 'nimbalyst-setup.json']) renameSync(join(stateDir, 'install', name), join(aside, name));
     expect((await m.run('update', { stateDir, path: nodeless })).facts).toMatchObject({ outcome: 'ok', started: 'yes' });
     expect((await m.run('uninstall', { stateDir, path: `${m.bin}:${nodeless}` })).facts).toMatchObject({ outcome: 'ok', stopped: 'yes' });
@@ -1368,7 +1526,7 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
 });
 
 interface HelperPaths { state: string; install: string; config: string; modules: string; next: string }
-interface Helper { paths(state: string): HelperPaths; checkProtected(p: HelperPaths): void; discard(p: HelperPaths, folders: string[]): void }
+interface Helper { paths(state: string): HelperPaths; checkProtected(p: HelperPaths): void; checkHeld(p: HelperPaths, dir: string): void; discard(p: HelperPaths, folders: string[]): void }
 
 type Fs = Record<string, unknown>;
 /** `require` for those functions: these modules and `path`, and nothing that could change a file or start a program. */
@@ -1388,14 +1546,27 @@ function confined(folder: string, real: Fs, instead: () => Fs = () => ({})): Fs 
     const parent = (real.realpathSync as typeof realpathSync).native(dirname(file));
     if (parent !== folder && !parent.startsWith(`${folder}/`)) refuse();
   };
-  return new Proxy(real, { get: (_target, name: string) => {
+  /** The same for a call that writes into what has that name already: where a link leads, and a file with a second name could be anyone's. */
+  const checkTarget = (name: string, file: string) => {
+    const stat = (real.lstatSync as typeof lstatSync)(file, { throwIfNoEntry: false });
+    if (!stat) return;
+    // A link to nothing makes a file where it leads.
+    const at = stat.isSymbolicLink() ? (() => { try { return (real.realpathSync as typeof realpathSync).native(file); } catch { return null; } })() : file;
+    const there = at === null ? null : (real.lstatSync as typeof lstatSync)(at);
+    if (at === null || !at.startsWith(`${folder}/`) || (there!.isFile() && there!.nlink > 1)) throw new Error(`${name} outside the test's folder: ${file} leads to ${at}`);
+  };
+  // Not a proxy of node's own `fs`: that is not to be had from it in any other way either.
+  return new Proxy({} as Fs, { get: (_target, name: string) => {
     const does = instead()[name] ?? real[name];
-    if (typeof does !== 'function' || READS.test(name)) return does;
+    if (name === 'constants') return { ...(real.constants as object) };
+    if (typeof does !== 'function') return undefined;
+    if (READS.test(name)) return does;
     return (...args: unknown[]) => {
       // `writeSync` takes what is open already.
       const paths = name === 'writeSync' ? [] : CHANGED[name];
       if (!paths) throw new Error(`${name} is not for a test in this process`);
       for (const at of paths) check(name, args[at]);
+      if (['openSync', 'writeFileSync', 'copyFileSync'].includes(name)) checkTarget(name, args[paths[0]] as string);
       return (does as (...a: unknown[]) => unknown)(...args);
     };
   } });
@@ -1408,7 +1579,7 @@ describe('what the config names as data (R4-01)', () => {
     onTestFinished(() => rmSync(state, { recursive: true, force: true }));
     let p: HelperPaths | undefined;
     const fs = confined(state, require_('node:fs'), () => (p ? fsOf(p) as Fs : {}));
-    const helper = new Function('require', `${HOST_SETUP_HELPER_FUNCTIONS}; return { paths: paths, checkProtected: checkProtected, discard: discard };`)(only({ fs })) as Helper;
+    const helper = new Function('require', `${HOST_SETUP_HELPER_FUNCTIONS}; return { paths: paths, checkProtected: checkProtected, checkHeld: checkHeld, discard: discard };`)(only({ fs })) as Helper;
     const at = helper.paths(state);
     mkdirSync(join(at.modules, 'data'), { recursive: true });
     writeFileSync(join(at.install, 'nimbalyst-setup.json'), '{ "name": "nimbalyst-agent-host-install" }');
@@ -1469,6 +1640,21 @@ describe('what the config names as data (R4-01)', () => {
     expect(readFileSync(join(p.state, 'data/db.sqlite'), 'utf8')).toBe('sessions');
   });
 
+  it('follows data the config names in a folder it was moved out of again (R7-01)', () => {
+    const { helper, p } = installed();
+    const names = (file: string) => writeFileSync(p.config, JSON.stringify({ databasePath: `./.nimbalyst-old-before/node_modules/${file}` }));
+    const now = join(p.state, '.nimbalyst-old-now');
+    cpSync(p.modules, join(now, 'node_modules'), { recursive: true });
+    names('data/db.sqlite');
+    expect([refusal(() => helper.checkProtected(p)), refusal(() => helper.checkHeld(p, now))]).toEqual(['protectedData', 'protectedData']);
+    // Not a file that is in neither, nor one that is where the config says.
+    names('data/other.sqlite');
+    expect([refusal(() => helper.checkProtected(p)), refusal(() => helper.checkHeld(p, now))]).toEqual([null, null]);
+    names('data/db.sqlite');
+    cpSync(p.modules, join(p.state, '.nimbalyst-old-before/node_modules'), { recursive: true });
+    expect([refusal(() => helper.checkProtected(p)), refusal(() => helper.checkHeld(p, now))]).toEqual([null, null]);
+  });
+
   it('deletes nothing once the state directory is open to others or leads somewhere else', () => {
     const { helper, p } = installed();
     chmodSync(p.state, 0o777);
@@ -1502,7 +1688,7 @@ describe('the only folder the helper changes', () => {
     mkdirSync(join(state, 'install'));
     const asked: string[] = [];
     const real = require_('node:fs') as Fs;
-    const fs = Object.fromEntries(Object.entries(real).map(([name, value]) => [name, typeof value !== 'function' || READS.test(name) ? value : (...args: unknown[]) => { asked.push(`${name} ${args.filter((arg) => typeof arg === 'string').join(' ')}`); return name === 'mkdtempSync' ? `${args[0]}x` : undefined; }]));
+    const fs = Object.fromEntries(Object.entries(real).filter(([name, value]) => typeof value === 'function' || name === 'constants').map(([name, value]) => [name, typeof value !== 'function' || READS.test(name) ? value : (...args: unknown[]) => { asked.push(`${name} ${args.filter((arg) => typeof arg === 'string').join(' ')}`); return name === 'mkdtempSync' ? `${args[0]}x` : undefined; }]));
     const helper = new Function('require', `${HOST_SETUP_HELPER_FUNCTIONS}; return { paths: paths, fs: fs, takeLock: takeLock };`)(only({ fs, 'node:sqlite': { DatabaseSync: class { constructor(file: string) { asked.push(`database ${file}`); } exec() {} close() {} } } })) as { paths(state: string): HelperPaths; fs: Record<string, ((...args: unknown[]) => unknown) | undefined>; takeLock(file: string, table: string): unknown };
     return { state, asked, helper, fs };
   }
@@ -1534,6 +1720,44 @@ describe('the only folder the helper changes', () => {
       for (const [name, args] of CHANGES) held[name](...args(join(state, 'install/y'), join(state, 'link')));
       expect(asked.splice(0)).toHaveLength(CHANGES.length);
     }
+  });
+
+  it('is held to by the tests also behind an object of node\'s and through a link or a second name (R7-03)', () => {
+    // As above: on the `fs` that only records.
+    const { state, asked, fs } = recorded();
+    const { elsewhere } = around(state);
+    const promises = { rm: (file: string) => { asked.push(`promises.rm ${file}`); } };
+    for (const [real, instead] of [[{ ...fs, promises }, {}], [fs, { promises }]]) {
+      const held = confined(state, real, () => instead) as Fs & Record<string, (...args: unknown[]) => unknown>;
+      expect(held.promises).toBeUndefined();
+      for (const name of ['promises', 'rmSync']) expect(Object.getOwnPropertyDescriptor(held, name)?.value, name).toBeUndefined();
+      // To read only: what is written to it does not reach node's own.
+      expect(held.constants).toEqual(fs.constants);
+      expect(held.constants).not.toBe(fs.constants);
+    }
+    const held = confined(state, fs) as Record<string, (...args: unknown[]) => unknown>;
+    const through: Array<[string, (file: string) => unknown[]]> = [
+      ['openSync', (file) => [file, 'a', 0o600]], ['openSync', (file) => [file, 'w']], ['openSync', (file) => [file, 'r+']],
+      ['writeFileSync', (file) => [file, 'x']], ['writeFileSync', (file) => [file, 'x', { flag: 'a' }]],
+      ['copyFileSync', (file) => [join(state, 'install/x'), file]], ['copyFileSync', (file) => [join(state, 'install/x'), file, 0]],
+    ];
+    writeFileSync(join(elsewhere, 'there'), 'mine');
+    writeFileSync(join(state, 'own'), '');
+    symlinkSync(join(elsewhere, 'there'), join(state, 'to-there'));
+    symlinkSync(join(elsewhere, 'not-there'), join(state, 'to-nothing'));
+    symlinkSync(join(state, 'to-there'), join(state, 'to-link'));
+    linkSync(join(elsewhere, 'there'), join(state, 'second-name'));
+    symlinkSync(join(state, 'own'), join(state, 'to-own'));
+    for (const [name, args] of through) {
+      for (const file of ['to-there', 'to-nothing', 'to-link', 'second-name', 'link']) expect(() => held[name](...args(join(state, file))), `${name} ${args(file).join(' ')}`).toThrow(/outside/);
+      expect(asked).toEqual([]);
+      for (const file of ['own', 'to-own', 'new']) held[name](...args(join(state, file)));
+      expect(asked.splice(0)).toHaveLength(3);
+    }
+    // These act on the name itself.
+    held.rmSync(join(state, 'to-there'));
+    held.renameSync(join(state, 'own'), join(state, 'to-there'));
+    expect(asked).toHaveLength(2);
   });
 
   it('refuses, at the call that would do it, to change anything outside the state directory it was started for', () => {
