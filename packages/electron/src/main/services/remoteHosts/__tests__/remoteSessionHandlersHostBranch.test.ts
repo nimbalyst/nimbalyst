@@ -42,6 +42,8 @@ const hostSetup = vi.hoisted(() => ({
   act: vi.fn((routeId: string, action: string, input: unknown) => ({ ok: true, state: { routeId, action, input } })),
   state: vi.fn((routeId: string) => ({ routeId, run: null })),
   onRetry: vi.fn(),
+  lookByItself: vi.fn(() => true),
+  uninstallFirst: vi.fn(async (): Promise<unknown> => null),
 }));
 vi.mock('electron', () => ({ app: electronApp }));
 vi.mock('../../../utils/ipcRegistry', () => ({ safeHandle: (channel: string, handler: (...args: any[]) => any) => { handlers.set(channel, handler); } }));
@@ -249,6 +251,26 @@ describe('remote-session channels with the host branch', () => {
     expect(devSetupPackage(false)).toBeNull();
   });
 
+  it('removes without uninstalling unless it is asked to, and keeps the host when an uninstall it was asked for did not work', async () => {
+    registerRemoteHostHandlers(true);
+    const sender = new Sender();
+    const order: string[] = [];
+    const remove = vi.fn(async () => { order.push('remove'); return { removed: true }; });
+    (host as unknown as { remove: unknown }).remove = remove;
+    hostSetup.uninstallFirst.mockImplementation(async () => { order.push('uninstall'); return null; });
+    for (const input of [undefined, {}, { uninstall: false }, { uninstall: 'yes' }]) await call('remote-hosts:remove', sender, 'rh_1', input);
+    expect(order).toEqual(['remove', 'remove', 'remove', 'remove']);
+    order.length = 0;
+    await expect(call('remote-hosts:remove', sender, 'rh_1', { uninstall: true, node: '/opt/node' })).resolves.toEqual({ removed: true });
+    expect(order).toEqual(['uninstall', 'remove']);
+    expect(hostSetup.uninstallFirst).toHaveBeenLastCalledWith('rh_1', { node: '/opt/node' });
+    order.length = 0;
+    const kept = { removed: false, uninstall: 'failed', message: 'why' };
+    hostSetup.uninstallFirst.mockResolvedValue(kept);
+    await expect(call('remote-hosts:remove', sender, 'rh_1', { uninstall: true })).resolves.toEqual(kept);
+    expect(order).toEqual([]);
+  });
+
   it('gives each setup action its own channel, and takes nothing from the window but the route and a path to node', async () => {
     registerRemoteHostHandlers(true);
     const sender = new Sender();
@@ -259,6 +281,11 @@ describe('remote-session channels with the host branch', () => {
     }
     await call('remote-hosts:setup', sender, 'rh_1');
     expect(hostSetup.act).toHaveBeenLastCalledWith('rh_1', 'setup', {});
+    // The page's own look is main's to allow; it is not the person's action.
+    hostSetup.act.mockClear();
+    await expect(call('remote-hosts:setup-look-by-itself', sender, 'rh_1')).resolves.toBe(true);
+    expect(hostSetup.lookByItself).toHaveBeenCalledWith('rh_1');
+    expect(hostSetup.act).not.toHaveBeenCalled();
     await expect(call('remote-hosts:setup', sender, '')).rejects.toThrow(/routeId/);
     await expect(call('remote-hosts:setup-state', sender, 'rh_1')).resolves.toEqual({ routeId: 'rh_1', run: null });
     // A start has no channel: a person asks for it with Retry, and a stop is part of an update or uninstall.

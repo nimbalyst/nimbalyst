@@ -11,6 +11,10 @@
  *   `retry` follows); the card never derives it again.
  * - Use the new host: only when the route reaches a different host.
  * - Remove: always, except while a removal or a switch is in flight.
+ * - Set up this host, Update the host: as `remoteHostSetupView` offers them.
+ *
+ * On an entry whose host Nimbalyst installed, "start it on that machine" is
+ * not the person's to do, so the setup run's own words stand in its place.
  *
  * What the card renders is this one function of (the route main published,
  * what this window has in flight, the confirmation this window opened). A
@@ -28,16 +32,17 @@
 
 import { hostRouteNotice, type HostRouteView } from '../../AgenticCoding/hostGroupView';
 import { STORE_IN_USE } from '../../../../shared/remoteHostSentences';
+import { remoteHostSetupView, type RemoteHostSetupFacts, type RemoteHostSetupView } from './remoteHostSetupView';
 
 export type RemoteHostAction = 'retry' | 'useNewHost' | 'remove';
 
 /** What this window asked main for and has not heard back about. */
 export type RemoteHostInFlight = 'retry' | 'remove' | 'useNewHost';
 
-/** A confirmation this window opened and the person has not answered. */
-export type RemoteHostIntent = { kind: 'remove' } | { kind: 'useNewHost'; hostId: string };
+/** A confirmation this window opened and the person has not answered. `uninstall`: they ticked "Also uninstall"; absent until they do. */
+export type RemoteHostIntent = { kind: 'remove'; uninstall?: boolean } | { kind: 'useNewHost'; hostId: string };
 
-export type RemoteHostButtonId = 'useNewHost' | 'retry' | 'remove' | 'confirmRemove' | 'confirmUseNewHost' | 'cancel';
+export type RemoteHostButtonId = 'setup' | 'update' | 'lookAgain' | 'useNewHost' | 'retry' | 'remove' | 'confirmRemove' | 'confirmUseNewHost' | 'cancel';
 
 export interface RemoteHostButton {
   id: RemoteHostButtonId;
@@ -72,10 +77,19 @@ export interface RemoteHostCardView {
    * is no slot.
    */
   retrySlot: { label: string; enabled: boolean } | null;
+  /** `action`, `hint` and their commands come after `setup`: what the Set up button does is read before the manual way. */
+  adviceLast?: true;
   /** Set while this window waits for main's answer to something it asked. */
   busy: string | null;
   /** The confirmation shown, when this window opened one for an action offered now. */
-  confirm?: { intent: RemoteHostIntent; text: string };
+  confirm?: {
+    intent: RemoteHostIntent;
+    text: string;
+    /** Offered with a removal when Nimbalyst installed the host there. */
+    uninstall?: { label: string; text: string; checked: boolean };
+  };
+  /** Setting up this host's machine; absent until main has said anything about it. */
+  setup?: RemoteHostSetupView;
   /** Every button on the card, in order. */
   buttons: RemoteHostButton[];
 }
@@ -177,7 +191,14 @@ const PAGE_HINTS: Record<string, string> = {
   commandNotFound: 'To give the full path, remove this host and add it again with the full path in Host command, under Advanced.',
 };
 
-export function remoteHostCardView(route: HostRouteView, inFlight: RemoteHostInFlight | null, intent: RemoteHostIntent | null = null): RemoteHostCardView {
+/** What "Also uninstall" does, under its checkbox. */
+export function uninstallText(alias: string, sharedWith: readonly string[] = []): string {
+  const names = sharedWith.length > 1 ? `${sharedWith.slice(0, -1).join(', ')} and ${sharedWith[sharedWith.length - 1]}` : sharedWith[0];
+  const others = names ? ` ${names} ${sharedWith.length > 1 ? 'use' : 'uses'} the same host and will offer Set up again.` : '';
+  return `Stops the host on ${alias}, which interrupts turns running on it, and deletes the program. The config, sessions and transcripts stay on that machine.${others}`;
+}
+
+export function remoteHostCardView(route: HostRouteView, inFlight: RemoteHostInFlight | null, intent: RemoteHostIntent | null = null, setupFacts: RemoteHostSetupFacts | null = null): RemoteHostCardView {
   const { label, status } = route;
   const failure = failureOf(route);
   const code = (status as { lastFailure?: { code?: unknown } }).lastFailure?.code;
@@ -277,20 +298,34 @@ export function remoteHostCardView(route: HostRouteView, inFlight: RemoteHostInF
   // for: any other intent renders as none (the person is asked afresh about a host they have not seen).
   const shownHostId = status.state === 'replacedHost' ? (status as { hostId?: unknown }).hostId : undefined;
   const stands = !!intent && actions.includes(intent.kind) && (intent.kind === 'remove' || intent.hostId === shownHostId);
+  const alias = route.sshAlias ?? label;
   const confirm = intent && stands
-    ? { intent, text: intent.kind === 'remove' ? removeConfirmText(route) : useNewHostConfirmText(route) }
+    ? {
+      intent,
+      text: intent.kind === 'remove' ? removeConfirmText(route) : useNewHostConfirmText(route),
+      ...(intent.kind === 'remove' && route.installed ? { uninstall: { label: `Also uninstall from ${alias}`, text: uninstallText(alias, setupFacts?.state?.sharedWith), checked: intent.uninstall === true } } : {}),
+    }
     : undefined;
+  let setup = setupFacts ? remoteHostSetupView(route, setupFacts, !confirm && retrySlot?.enabled ? retrySlot.label : null) : null;
+  // What an action does is said only beside its button.
+  if (setup && (confirm || inFlight === 'remove' || inFlight === 'useNewHost')) {
+    const { offer: _offer, node: _node, lookAgain: _lookAgain, ...rest } = setup;
+    setup = rest;
+  }
   const button = (id: RemoteHostButtonId, label: string, primary = false, enabled = true): RemoteHostButton => ({ id, label, enabled, primary });
   let buttons: RemoteHostButton[];
   if (confirm?.intent.kind === 'remove') {
-    buttons = [button('confirmRemove', 'Remove host', true), button('cancel', 'Cancel')];
+    // Removing alone works during any run; an uninstall would be refused while another action runs.
+    buttons = [button('confirmRemove', 'Remove host', true, !(confirm.uninstall?.checked && setup?.uninstallBlocked)), button('cancel', 'Cancel')];
   } else if (confirm?.intent.kind === 'useNewHost') {
     buttons = [button('confirmUseNewHost', 'Use the new host', true), button('cancel', 'Cancel'), ...(actions.includes('remove') ? [button('remove', 'Remove')] : [])];
   } else {
     buttons = [
+      ...(setup?.offer ? [button(setup.offer.action, setup.offer.label, true, !setup.running)] : []),
       ...(actions.includes('useNewHost') ? [button('useNewHost', 'Use the new host', true)] : []),
       // The Retry slot keeps its place while reconnecting; disabled with what is happening during an attempt.
       ...(retrySlot ? [button('retry', retrySlot.label, false, retrySlot.enabled)] : []),
+      ...(setup?.lookAgain ? [button('lookAgain', 'Look again', false, !setup.running)] : []),
       ...(actions.includes('remove') ? [button('remove', 'Remove')] : []),
     ];
   }
@@ -304,7 +339,18 @@ export function remoteHostCardView(route: HostRouteView, inFlight: RemoteHostInF
   const shown: Pick<RemoteHostCardView, 'action' | 'hint' | 'detail' | 'outboxLine' | 'commands'> = { ...shownBase };
   if (shown.action && retryOnCard && typeof code === 'string' && RETRY_AFTER_FIX.has(code)) shown.action = `${shown.action} Then retry.`;
   if (shown.hint && !removeOnCard) delete shown.hint;
-  return { ...shown, line, actions, retryLabel, retrySlot, busy, ...(confirm ? { confirm } : {}), buttons };
+  // Nimbalyst starts a host it installed: what the setup run says of that replaces the route's "start it on that machine".
+  if (setup?.startsItself ?? (code === 'hostNotRunning' && !!route.installed)) {
+    delete shown.action;
+    shown.commands = [];
+    if (retryOnCard && setup && !setup.outcome && !setup.running) shown.action = `"${retryLabel}" starts it.`;
+  }
+  // While the machine is being changed, what to do about the failure from before is not to be done now.
+  if (setup?.progress && setup.running && !setup.looking) {
+    for (const key of ['action', 'hint', 'detail'] as const) delete shown[key];
+    shown.commands = [];
+  }
+  return { ...shown, line, actions, retryLabel, retrySlot, busy, ...(confirm ? { confirm } : {}), ...(setup ? { setup } : {}), ...(setup && code === 'commandNotFound' ? { adviceLast: true as const } : {}), buttons };
 }
 
 // ---------------------------------------------------------------------------
@@ -334,8 +380,9 @@ export function dismissRemoteHostNotice(notices: readonly RemoteHostNotice[], id
 }
 
 /** What the page says once a host is removed (`remote-hosts:remove`'s answer). */
-export function removedNoticeText(label: string, result: { keptUnconfirmed: number; keptRecovered: number }): string {
+export function removedNoticeText(label: string, result: { keptUnconfirmed: number; keptRecovered: number }, uninstalledFrom?: string): string {
   const parts = [`Removed ${label}.`];
+  if (uninstalledFrom !== undefined) parts.push(`The host was uninstalled from ${uninstalledFrom}; its config, sessions and transcripts stay on that machine.`);
   const n = result.keptUnconfirmed;
   if (n > 0) parts.push(`${requests(n)} it had not confirmed ${n === 1 ? 'stays' : 'stay'} saved on this computer.`);
   const r = result.keptRecovered;
@@ -365,6 +412,15 @@ export function switchRefusedNoticeText(label: string, reason: 'notReplaced' | '
   return reason === 'differentHost'
     ? `Did not switch ${label}: by then it had reached another host than the one you confirmed.`
     : `Did not switch ${label}: by then it was no longer waiting on a different host.`;
+}
+
+/** A removal that was asked to uninstall first, where that did not work. Why is on the card, except for one that did not begin. */
+export function notRemovedNoticeText(label: string, reply: { uninstall: 'notStarted' | 'failed' | 'uncertain'; message: string }): string {
+  switch (reply.uninstall) {
+    case 'notStarted': return `Did not remove ${label}, because the uninstall did not begin: ${reply.message}`;
+    case 'failed': return `Did not remove ${label}, because uninstalling its host failed: ${reply.message}`;
+    case 'uncertain': return `Did not remove ${label}, because Nimbalyst does not know how uninstalling its host ended.`;
+  }
 }
 
 const ATTEMPTED: Record<RemoteHostInFlight, (label: string) => string> = {

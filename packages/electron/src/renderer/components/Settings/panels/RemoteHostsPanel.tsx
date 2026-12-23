@@ -10,6 +10,11 @@
  * only, never its result). The add form's fields are this window's own.
  * What each card says and offers is `remoteHostCardView` and nothing else;
  * what an action did is a past-tense page notice (the page's own state).
+ * Setting up a machine runs in main and is published to every window
+ * (`hostSetupAtom`): its progress and failures are on the card, and the window
+ * that asked says when it is done. Where the view says a look is wanted the
+ * card asks main, which runs one only if it is due, and for the host's agents whenever
+ * the page has the person's attention again.
  *
  * Effects: setup and cleanup are symmetric or the effect owns its resource
  * (Copy's timer); no mounted flags; nothing resets shared state on unmount;
@@ -24,8 +29,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import { AlphaBadge } from '../../common/AlphaBadge';
-import { hostRouteActionAtom, hostRouteAtom, hostRouteIdsAtom } from '../../../store/atoms/hostSessions';
-import { actionFailedNoticeText, dismissRemoteHostNotice, pushRemoteHostNotice, removedNoticeText, remoteHostCardView, switchedNoticeText, switchRefusedNoticeText, type RemoteHostButtonId, type RemoteHostInFlight, type RemoteHostIntent, type RemoteHostLine, type RemoteHostNotice, type RemoteHostNoticeTone } from './remoteHostCardView';
+import { hostProvidersAtom, hostRouteActionAtom, hostRouteAtom, hostRouteIdsAtom, hostSetupAtom } from '../../../store/atoms/hostSessions';
+import { refreshHostProviders, refreshHostSetup } from '../../../store/listeners/remoteHostListeners';
+import type { HostNotRemovedReply, HostSetupReply } from '../../../../shared/remoteHostSetup';
+import { setupDoneNoticeText, setupNotStartedNoticeText, type RemoteHostSetupView } from './remoteHostSetupView';
+import { actionFailedNoticeText, dismissRemoteHostNotice, notRemovedNoticeText, pushRemoteHostNotice, removedNoticeText, remoteHostCardView, switchedNoticeText, switchRefusedNoticeText, type RemoteHostButtonId, type RemoteHostInFlight, type RemoteHostIntent, type RemoteHostLine, type RemoteHostNotice, type RemoteHostNoticeTone } from './remoteHostCardView';
 import './RemoteHostsPanel.css';
 
 const headingClass = 'text-[13px] font-semibold text-[var(--nim-text)] mb-1';
@@ -96,7 +104,7 @@ function RemoteHostAddForm(): React.ReactElement {
     <form className="remote-host-add-form" onSubmit={submit} aria-label="Add a remote host">
       <h4 className={headingClass}>Add a host</h4>
       <p className={hintClass}>
-        The machine must run <code>nimbalyst-node host</code> and accept ssh from this computer without a password prompt (a key in your SSH agent).
+        The machine must accept ssh from this computer without a password prompt (a key in your SSH agent). If it does not run <code>nimbalyst-node host</code> yet, add it and Nimbalyst offers to set it up.
       </p>
       <div className="remote-host-add-fields">
         <label className="remote-host-field">
@@ -162,6 +170,46 @@ function CopyCommand({ command }: { command: string }): React.ReactElement {
   );
 }
 
+/** Setting up the machine: what is happening, how it ended, what pressing the button does, and what is left for the person. */
+function RemoteHostSetup({ view, node, nodeRefusal, onNode }: { view: RemoteHostSetupView; node: string; nodeRefusal: string | null; onNode: (value: string) => void }): React.ReactElement {
+  const { progress, outcome, offer } = view;
+  return (
+    <div className="remote-host-setup">
+      {progress && <p className={`remote-host-setup-progress ${hintClass} mt-2`} role="status">{progress.text}</p>}
+      {progress?.line && <pre className="remote-host-detail select-text">{progress.line}</pre>}
+      {outcome && (
+        <div className="remote-host-setup-outcome mt-2">
+          <p className={`text-[12px] leading-relaxed select-text ${TONE_CLASS[outcome.tone]}`} role="status">{outcome.text}</p>
+          {outcome.action && <p className={`${hintClass} mt-1 select-text`}>{outcome.action}</p>}
+          {outcome.commands.map((command) => <CopyCommand key={command} command={command} />)}
+          {outcome.lines && <pre className="remote-host-detail select-text">{outcome.lines}</pre>}
+        </div>
+      )}
+      {view.node && (
+        <div className="remote-host-node mt-2">
+          {view.node.text && <p className="text-[12px] leading-relaxed text-[var(--nim-text)] select-text">{view.node.text}</p>}
+          {view.node.action && <p className={`${hintClass} mt-1 select-text`}>{view.node.action}</p>}
+          {view.node.commands.map((command) => <CopyCommand key={command} command={command} />)}
+          <label className="remote-host-field mt-2">
+            <span className="remote-host-field-label">Full path to node on that machine</span>
+            <input className={inputClass} value={node} onChange={(event) => onNode(event.target.value)} placeholder="/full/path/to/node" spellCheck={false} autoCapitalize="off" />
+            {nodeRefusal && <p className="remote-host-field-error text-[12px] text-[var(--nim-error)] mt-1 select-text" role="alert">{nodeRefusal}</p>}
+          </label>
+        </div>
+      )}
+      {offer?.text && <p className={`remote-host-setup-offer ${hintClass} mt-2 select-text`}>{offer.text}</p>}
+      {view.notes.map((note) => <p key={note} className={`${hintClass} mt-2 select-text`}>{note}</p>)}
+      {view.lookAgain && <p className={`remote-host-look-again ${hintClass} mt-2 select-text`}>{view.lookAgain}</p>}
+      {view.signIn.map(({ text, command }) => (
+        <div key={command} className="remote-host-sign-in mt-2">
+          <p className={`${hintClass} select-text`}>{text}</p>
+          <CopyCommand command={command} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 type ReplacementReply =
   | { ok: true; hostId: string; keptUnconfirmed: number | null }
   | { ok: false; reason: 'notReplaced' | 'differentHost'; hostId?: string; message: string };
@@ -177,7 +225,15 @@ function RemoteHostCard({ routeId, onNotice }: { routeId: string; onNotice: AddN
   // Only an intent: what shows is decided by `remoteHostCardView`, which renders one that no longer stands as none.
   const [intent, setIntent] = useState<RemoteHostIntent | null>(null);
 
-  const run = useCallback(async (kind: RemoteHostInFlight, label: string, target?: { hostId: string; hostName?: string }) => {
+  const setupState = useAtomValue(hostSetupAtom(routeId));
+  const providers = useAtomValue(hostProvidersAtom(routeId));
+  /** The full path to `node` the person typed, and main's word on it. */
+  const [node, setNode] = useState('');
+  const [nodeRefusal, setNodeRefusal] = useState<string | null>(null);
+  /** The setup run this window asked for and has not said the end of. */
+  const [asked, setAsked] = useState<{ runId: number; action: 'setup' | 'update'; label: string } | null>(null);
+
+  const run = useCallback(async (kind: RemoteHostInFlight, label: string, target?: { hostId: string; hostName?: string }, uninstall?: { alias: string; node?: string }) => {
     setIntent(null);
     const id = ++callIds;
     setAction({ kind, id });
@@ -189,8 +245,11 @@ function RemoteHostCard({ routeId, onNotice }: { routeId: string; onNotice: AddN
         const reply = await window.electronAPI.invoke('remote-hosts:confirm-replaced-host', routeId, target?.hostId) as ReplacementReply;
         onNotice(reply.ok ? switchedNoticeText(label, target?.hostName, reply.keptUnconfirmed) : switchRefusedNoticeText(label, reply.reason), reply.ok ? 'muted' : 'problem');
       } else {
-        const result = await window.electronAPI.invoke('remote-hosts:remove', routeId) as { keptUnconfirmed: number; keptRecovered: number };
-        onNotice(removedNoticeText(label, result), 'muted');
+        const result = await (uninstall
+          ? window.electronAPI.invoke('remote-hosts:remove', routeId, { uninstall: true, ...(uninstall.node ? { node: uninstall.node } : {}) })
+          : window.electronAPI.invoke('remote-hosts:remove', routeId)) as { removed: true; keptUnconfirmed: number; keptRecovered: number } | HostNotRemovedReply;
+        if (result.removed === false) onNotice(notRemovedNoticeText(label, result), 'problem');
+        else onNotice(removedNoticeText(label, result, uninstall?.alias), 'muted');
       }
     } catch (error) {
       onNotice(actionFailedNoticeText(kind, label, errorText(error)), 'problem');
@@ -200,7 +259,54 @@ function RemoteHostCard({ routeId, onNotice }: { routeId: string; onNotice: AddN
     }
   }, [routeId, setAction, onNotice]);
 
-  const view = route ? remoteHostCardView(route, action?.kind ?? null, intent) : null;
+  const setUp = async (kind: 'setup' | 'update', label: string, path: string) => {
+    setNodeRefusal(null);
+    try {
+      const reply = await window.electronAPI.invoke(kind === 'setup' ? 'remote-hosts:setup' : 'remote-hosts:setup-update', routeId, path ? { node: path } : {}) as HostSetupReply;
+      if (reply.ok) setAsked({ runId: reply.state.run!.id, action: kind, label });
+      else if (reply.reason === 'invalidInput') setNodeRefusal(reply.message);
+      else onNotice(setupNotStartedNoticeText(kind, label, reply.message), 'problem');
+    } catch (error) {
+      onNotice(setupNotStartedNoticeText(kind, label, errorText(error)), 'problem');
+    }
+  };
+
+  // Pressed, so main runs it whatever it has looked at by itself. Its result, or its failure, is published.
+  const lookAgain = async (label: string) => {
+    try {
+      const reply = await window.electronAPI.invoke('remote-hosts:setup-look', routeId) as HostSetupReply;
+      if (!reply.ok) onNotice(setupNotStartedNoticeText('look', label, reply.message), 'problem');
+    } catch (error) {
+      onNotice(setupNotStartedNoticeText('look', label, errorText(error)), 'problem');
+    }
+  };
+
+  // What was published before this page opened.
+  useEffect(() => { void refreshHostSetup(routeId); }, [routeId]);
+  const lastRun = setupState?.run;
+  useEffect(() => {
+    if (!asked || !lastRun || lastRun.id < asked.runId || (lastRun.id === asked.runId && lastRun.state === 'running')) return;
+    if (lastRun.id === asked.runId && lastRun.state === 'done') onNotice(setupDoneNoticeText(asked.action, asked.label, lastRun.program), 'muted');
+    setAsked(null);
+  }, [asked, lastRun, onNotice]);
+
+  // The person signs an agent in from a terminal and comes back: the host is asked again then.
+  const asksProviders = route?.status.state === 'ready' && !!route.installed;
+  useEffect(() => {
+    if (!asksProviders) return undefined;
+    const ask = () => { void refreshHostProviders(routeId); };
+    ask();
+    window.addEventListener('focus', ask);
+    return () => window.removeEventListener('focus', ask);
+  }, [asksProviders, routeId]);
+
+  const view = route ? remoteHostCardView(route, action?.kind ?? null, intent, { state: setupState, providers }) : null;
+  // Asking is not looking: main runs one look for all pages and windows, and none over a failure that is shown. The result is published.
+  const lookFor = view?.setup?.lookFor ?? null;
+  useEffect(() => {
+    if (!lookFor) return;
+    window.electronAPI.invoke('remote-hosts:setup-look-by-itself', routeId).catch((error: unknown) => console.warn('[RemoteHosts] Could not look at a remote host.', error));
+  }, [lookFor, routeId]);
   // An intent the card no longer shows is dropped, so it cannot come back if the action is offered again later.
   const shownIntent = view?.confirm?.intent ?? null;
   useEffect(() => { if (intent && !shownIntent) setIntent(null); }, [intent, shownIntent]);
@@ -212,10 +318,21 @@ function RemoteHostCard({ routeId, onNotice }: { routeId: string; onNotice: AddN
       case 'useNewHost':
         if (status.state === 'replacedHost' && typeof status.hostId === 'string') setIntent({ kind: 'useNewHost', hostId: status.hostId });
         return;
-      case 'remove': setIntent({ kind: 'remove' }); return;
+      case 'remove':
+        // Which entries share this host may have changed since: adding or removing another one publishes nothing for this one.
+        void refreshHostSetup(routeId);
+        setIntent({ kind: 'remove' });
+        return;
       case 'cancel': setIntent(null); return;
       case 'retry': void run('retry', route.label); return;
-      case 'confirmRemove': void run('remove', route.label); return;
+      case 'confirmRemove': {
+        const uninstall = view.confirm?.uninstall?.checked ? { alias: route.sshAlias ?? route.label, ...(node.trim() ? { node: node.trim() } : {}) } : undefined;
+        void run('remove', route.label, undefined, uninstall);
+        return;
+      }
+      case 'setup':
+      case 'update': void setUp(id, route.label, view.setup?.node ? node.trim() : ''); return;
+      case 'lookAgain': void lookAgain(route.label); return;
       case 'confirmUseNewHost': {
         // Shown only while the route still shows the intent's host, so the name read here is that host's.
         const confirmed = view.confirm?.intent;
@@ -235,6 +352,15 @@ function RemoteHostCard({ routeId, onNotice }: { routeId: string; onNotice: AddN
     </div>
   );
 
+  const advice = (
+    <>
+      {view.action && <p className={`${hintClass} mt-1 select-text`}>{view.action}</p>}
+      {view.hint && <p className={`remote-host-hint ${hintClass} mt-1`}>{view.hint}</p>}
+      {/* The commands come from the view; each Copy button's own label and "Copied" feedback are local to it. */}
+      {view.commands.map((command) => <CopyCommand key={command} command={command} />)}
+    </>
+  );
+
   // Everything below the header comes from `view`: no stored result, error or reply is shown on a card.
   return (
     <li className="remote-host-card" data-testid="remote-host-card" data-route-id={routeId}>
@@ -247,16 +373,24 @@ function RemoteHostCard({ routeId, onNotice }: { routeId: string; onNotice: AddN
         </div>
       </div>
       <p className={`remote-host-line text-[12px] leading-relaxed mt-2 select-text ${TONE_CLASS[view.line.tone]}`} role="status">{view.line.text}</p>
-      {view.action && <p className={`${hintClass} mt-1 select-text`}>{view.action}</p>}
-      {view.hint && <p className={`remote-host-hint ${hintClass} mt-1`}>{view.hint}</p>}
-      {/* The commands come from the view; each Copy button's own label and "Copied" feedback are local to it. */}
-      {view.commands.map((command) => <CopyCommand key={command} command={command} />)}
+      {!view.adviceLast && advice}
       {view.detail && <pre className="remote-host-detail select-text">{view.detail}</pre>}
       {view.outboxLine && <p className={`text-[12px] mt-1 ${TONE_CLASS[view.outboxLine.tone]}`}>{view.outboxLine.text}</p>}
+      {view.setup && <RemoteHostSetup view={view.setup} node={node} nodeRefusal={nodeRefusal} onNode={(value) => { setNode(value); setNodeRefusal(null); }} />}
+      {view.adviceLast && advice}
       {view.busy && <p className={`${hintClass} mt-1`} role="status">{view.busy}</p>}
       {view.confirm ? (
         <div className="remote-host-confirm" role="group" aria-label={view.confirm.intent.kind === 'remove' ? `Remove ${route.label}` : `Use the new host for ${route.label}`}>
           <p className="text-[12px] leading-relaxed text-[var(--nim-text)]">{view.confirm.text}</p>
+          {view.confirm.uninstall && (
+            <label className="remote-host-uninstall flex items-start gap-2 mt-2">
+              <input type="checkbox" className="mt-0.5" aria-label={view.confirm.uninstall.label} checked={view.confirm.uninstall.checked} onChange={(event) => setIntent({ kind: 'remove', uninstall: event.target.checked })} />
+              <span className="text-[12px] leading-relaxed text-[var(--nim-text)]">
+                {view.confirm.uninstall.label}
+                <span className={`block ${hintClass}`}>{view.confirm.uninstall.text}</span>
+              </span>
+            </label>
+          )}
           {buttons}
         </div>
       ) : buttons}

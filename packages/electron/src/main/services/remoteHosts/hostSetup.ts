@@ -34,8 +34,10 @@ import { HOST_PACKAGE_NAME, HOST_PACKAGE_VERSION, type HostSetupRemoteAction } f
 import { lookFrom, missingAgentsFrom, nodeFailure, type SetupActionRequest, type SetupActionResult } from './hostSetupStep';
 import {
   HOST_SETUP_INTERRUPTS_TURNS,
+  setupFailureShown,
   type HostInstall,
   type HostLook,
+  type HostNotRemovedReply,
   type HostSetupAction,
   type HostSetupFailure,
   type HostSetupReply,
@@ -49,6 +51,13 @@ import {
 export const SETUP_LINES_KEPT = 40;
 /** Lines are published at most this often; steps and outcomes at once. */
 export const SETUP_PUBLISH_MS = 250;
+
+/** Where setup puts the launcher: what it stores as the command of an entry it set up. */
+const LAUNCHER_PATH = /^\/[^\u0000-\u001f\u007f]*\/install\/nimbalyst-node$/;
+
+/** Notes of the helper's install step (hostSetupHelper.ts) that say whether npm runs. A test holds the helper to them. */
+const NPM_RUNS = 'npm install --prefix ';
+const HOST_KEPT = 'a host is running from ';
 
 const STEPS: Record<HostSetupAction, HostSetupStepName[]> = {
   look: ['look'],
@@ -79,6 +88,14 @@ export interface HostSetupDeps {
 export interface HostSetup {
   /** Starts an action and answers at once; its progress and outcome are published. `node`: a full path to `node` there. */
   act(routeId: string, action: Exclude<HostSetupAction, 'start'>, input?: { node?: string }): HostSetupReply;
+  /**
+   * A look the settings page wants without anyone pressing for it: once per outage where the machine has no host command, and
+   * once per app start and after each Set up or Update of a connected entry setup installed, however many pages and windows
+   * ask. Never over a run that is going or whose failure is on the card. Whether it began one.
+   */
+  lookByItself(routeId: string): boolean;
+  /** Uninstalls and waits for the end, for a removal that asked for it. Null when it worked. */
+  uninstallFirst(routeId: string, input?: { node?: string }): Promise<HostNotRemovedReply | null>;
   state(routeId: string): HostSetupState;
   /** Every published view of a route: where start on connect begins. */
   onRouteView(view: HostView): void;
@@ -95,6 +112,15 @@ interface Route {
   /** While a run is going: how to cut it off, and its end. */
   active: { abort: AbortController; ended: Promise<void> } | null;
   look: HostLook | null;
+  /** The machine was, or may have been, changed from here since `look`. */
+  lookStale: boolean;
+  /** Why the newest look failed, until a look or an install works. */
+  lookFailed: string | null;
+  /** Its last published status. */
+  status: HostView['status'] | null;
+  /** What was already looked at by itself: this outage, and the install (its `at`) of a connected entry. */
+  lookedOutage: boolean;
+  lookedInstall: number | null;
   /** Its last published view was a working connection. */
   connected: boolean;
   /** A connect attempt has begun since the last run or Retry, so the next failure is news. */
@@ -116,7 +142,7 @@ export function createHostSetup(deps: HostSetupDeps): HostSetup {
 
   function routeOf(routeId: string): Route {
     let route = routes.get(routeId);
-    if (!route) routes.set(routeId, route = { run: null, active: null, look: null, connected: false, attempting: false, asked: false, retried: false });
+    if (!route) routes.set(routeId, route = { run: null, active: null, look: null, lookStale: false, lookFailed: null, status: null, lookedOutage: false, lookedInstall: null, connected: false, attempting: false, asked: false, retried: false });
     return route;
   }
 
@@ -129,6 +155,10 @@ export function createHostSetup(deps: HostSetupDeps): HostSetup {
       expectedVersion: HOST_PACKAGE_VERSION,
       run: run ? { ...run, steps: run.steps.map((step) => ({ ...step })), lines: [...run.lines] } : null,
       look: route?.look ?? null,
+      lookStale: route?.lookStale ?? false,
+      lookFailed: route?.lookFailed ?? null,
+      typedCommand: !!record.remoteCommand && !runsLauncher(record),
+      sharedWith: sharing(record).map((other) => other.label),
       interruptsTurns: { ...HOST_SETUP_INTERRUPTS_TURNS },
     };
   }
@@ -145,10 +175,20 @@ export function createHostSetup(deps: HostSetupDeps): HostSetup {
     publishTimers.set(routeId, setTimer(() => { publishTimers.delete(routeId); publish(routeId); }, SETUP_PUBLISH_MS));
   }
 
+  /** The other entries for the same destination with the same command. */
+  function sameCommand(record: RemoteHostRecord): RemoteHostRecord[] {
+    const command = JSON.stringify(record.remoteCommand ?? null);
+    return deps.records().filter((other) => other.routeId !== record.routeId && other.sshAlias === record.sshAlias && JSON.stringify(other.remoteCommand ?? null) === command);
+  }
+
+  /** Those that run the install this entry's launcher is in. */
+  function sharing(record: RemoteHostRecord): RemoteHostRecord[] {
+    return runsLauncher(record) ? sameCommand(record) : [];
+  }
+
   /** Whether this entry's command is the launcher a setup returned, to it or to another entry for the same destination. */
   function runsLauncher(record: RemoteHostRecord): boolean {
-    const command = JSON.stringify(record.remoteCommand ?? null);
-    return !!record.installed || deps.records().some((other) => !!other.installed && other.sshAlias === record.sshAlias && JSON.stringify(other.remoteCommand ?? null) === command);
+    return !!record.installed || sameCommand(record).some((other) => !!other.installed);
   }
 
   /** One run, start to end. Never rejects. */
@@ -159,6 +199,8 @@ export function createHostSetup(deps: HostSetupDeps): HostSetup {
     const stateIs = (step: HostSetupStepName) => run.steps.find((entry) => entry.step === step)?.state;
     const remote = async (action: HostSetupRemoteAction, first: HostSetupStepName): Promise<SetupActionResult> => {
       const begun = (step: HostSetupStepName) => {
+        // One the action does not always have: an uninstall refused after its stop starts the host again.
+        if (stateIs(step) === undefined) run.steps.push({ step, state: 'waiting' });
         for (const entry of run.steps) if (entry.state === 'running') entry.state = 'done';
         mark(step, 'running');
         if (live()) publish(routeId);
@@ -175,6 +217,10 @@ export function createHostSetup(deps: HostSetupDeps): HostSetup {
           signal: abort.signal,
           onLine: (line) => {
             run.lines.push(line);
+            if (stateIs('install') === 'running') {
+              if (line.startsWith(NPM_RUNS)) run.program = 'installed';
+              else if (line.startsWith(HOST_KEPT)) run.program = 'kept';
+            }
             if (run.lines.length > SETUP_LINES_KEPT) run.lines.shift();
             publishSoon(routeId);
           },
@@ -195,20 +241,28 @@ export function createHostSetup(deps: HostSetupDeps): HostSetup {
     if (run.action === 'look' || run.action === 'setup') {
       const result = await remote('look', 'look');
       if (result.ok) {
-        const look = lookFrom(result.facts);
-        route.look = look;
+        const found = lookFrom(result.facts);
+        const problem = lookFailure(found, aliasOf(routeId), node);
+        route.look = { ...found, problem };
+        route.lookStale = false;
+        route.lookFailed = null;
         // `look` alone reports these; setup stops on them.
-        const missing = run.action === 'setup' ? lookFailure(look, aliasOf(routeId), node) : null;
+        const missing = run.action === 'setup' ? problem : null;
         if (missing) { failure = { ...missing, step: 'look' }; mark('look', 'failed'); }
-      } else failure = result.failure;
+      } else {
+        failure = result.failure;
+        route.lookFailed = failure.message;
+      }
     }
     if (run.action !== 'look' && !failure && live()) {
+      if (run.action !== 'start') Object.assign(route, { lookStale: true, lookedOutage: false });
       const result = await remote(run.action, run.action === 'setup' ? 'install' : STEPS[run.action][0]);
       if (!result.ok) failure = result.failure;
       const { launcher, installedVersion } = result.facts;
       const missing = missingAgentsFrom(result.facts);
       if (missing.length) run.missingAgents = missing;
-      if (installedVersion && launcher && /^\/[^\u0000-\u001f\u007f]*\/install\/nimbalyst-node$/.test(launcher)) {
+      if (installedVersion && launcher && LAUNCHER_PATH.test(launcher)) {
+        route.lookFailed = null;
         install = { command: launcher, installed: { version: installedVersion.slice(0, 100), at: now() } };
       } else if (result.ok && (run.action === 'setup' || run.action === 'update')) {
         // The launcher goes into the stored command, so it is held to what a command word may be.
@@ -219,7 +273,8 @@ export function createHostSetup(deps: HostSetupDeps): HostSetup {
     if (live()) {
       try {
         if (run.action === 'setup' && install && !failure) deps.setInstall(routeId, { installed: install.installed, command: [install.command], rebuild: true });
-        // An update whose start failed has still replaced the program: the rebuilt connection shows what is true of the host now.
+        // An update that fails after its stop normally puts the old program back and says nothing of an install. One that says so
+        // and failed could not stop its new host, so the new program stayed: the rebuilt connection shows what is true of it now.
         else if (run.action === 'update' && install) deps.setInstall(routeId, { installed: runsLauncher(deps.record(routeId)) ? install.installed : null, rebuild: true });
         else if (run.action === 'uninstall' && !failure) deps.setInstall(routeId, { installed: null });
         else if (stateIs('start') === 'done') deps.reconnect(routeId);
@@ -266,31 +321,59 @@ export function createHostSetup(deps: HostSetupDeps): HostSetup {
     })();
   }
 
+  function act(routeId: string, action: Exclude<HostSetupAction, 'start'>, input: { node?: string } = {}): HostSetupReply {
+    if (closed) throw new Error('Nimbalyst is quitting.');
+    const record = deps.record(routeId);
+    const { active, run } = routeOf(routeId);
+    const refuse = (reason: Extract<HostSetupReply, { ok: false }>['reason'], message: string): HostSetupReply => ({ ok: false, reason, message, state: stateOf(record) });
+    const node = input.node?.trim() ? input.node : undefined;
+    if (node !== undefined && (!/^(\/|~\/)/.test(node) || /[\u0000-\u001f\u007f]/.test(node))) return refuse('invalidInput', 'Enter the full path to node on that machine, starting with / or ~/.');
+    if (active && run?.action !== 'start') return refuse('busy', `Nimbalyst is already working on ${record.sshAlias} for this entry.`);
+    begin(record, action, 'person', node);
+    return { ok: true, state: stateOf(record) };
+  }
+
   return {
-    act(routeId, action, input = {}) {
-      if (closed) throw new Error('Nimbalyst is quitting.');
+    act,
+
+    lookByItself(routeId) {
+      if (closed) return false;
       const record = deps.record(routeId);
-      const { active, run } = routeOf(routeId);
-      const refuse = (reason: Extract<HostSetupReply, { ok: false }>['reason'], message: string): HostSetupReply => ({ ok: false, reason, message, state: stateOf(record) });
-      const node = input.node?.trim() ? input.node : undefined;
-      if (node !== undefined && (!/^(\/|~\/)/.test(node) || /[\u0000-\u001f\u007f]/.test(node))) return refuse('invalidInput', 'Enter the full path to node on that machine, starting with / or ~/.');
-      if (active && run?.action !== 'start') return refuse('busy', `Nimbalyst is already working on ${record.sshAlias} for this entry.`);
-      begin(record, action, 'person', node);
-      return { ok: true, state: stateOf(record) };
+      const route = routeOf(routeId);
+      const { status, run } = route;
+      if (route.active || !status || (run && setupFailureShown(run, status))) return false;
+      if (status.state === 'unreachable' && status.lastFailure?.code === 'commandNotFound') {
+        if (route.lookedOutage) return false;
+        route.lookedOutage = true;
+      } else if (status.state === 'ready' && record.installed && (!route.look || route.lookStale)) {
+        if (route.lookedInstall === record.installed.at) return false;
+        route.lookedInstall = record.installed.at;
+      } else return false;
+      begin(record, 'look', 'person');
+      return true;
+    },
+
+    async uninstallFirst(routeId, input) {
+      const reply = act(routeId, 'uninstall', input);
+      if (!reply.ok) return { removed: false, uninstall: 'notStarted', message: reply.message };
+      const { run, active } = routeOf(routeId);
+      await active?.ended;
+      if (run!.state === 'done') return null;
+      return { removed: false, uninstall: run!.state === 'uncertain' ? 'uncertain' : 'failed', message: run!.failure?.message ?? '' };
     },
 
     state: (routeId) => stateOf(deps.record(routeId)),
 
     onRouteView({ routeId, status }) {
       if (closed) return;
+      routeOf(routeId).status = status;
       if (status.state === 'ready') {
-        Object.assign(routeOf(routeId), { connected: true, asked: false, retried: false, attempting: false });
+        Object.assign(routeOf(routeId), { lookedOutage: false, connected: true, asked: false, retried: false, attempting: false });
         return;
       }
-      const known = routes.get(routeId);
-      if (known) known.connected = false;
-      if (status.state !== 'connecting' && status.state !== 'unreachable') return;
       const route = routeOf(routeId);
+      route.connected = false;
+      if (status.state !== 'connecting' && status.state !== 'unreachable') return;
       // A route repeats its last failure while it waits and while it tries again: only an attempt that has ended is news.
       if (status.state === 'connecting' && !status.waiting) { route.attempting = true; return; }
       if (!route.attempting) return;
@@ -326,7 +409,7 @@ export function createHostSetup(deps: HostSetupDeps): HostSetup {
   };
 }
 
-function lookFailure(look: HostLook, alias: string, node: string | undefined): Omit<HostSetupFailure, 'step'> | null {
+function lookFailure(look: Pick<HostLook, 'node' | 'npm'>, alias: string, node: string | undefined): Omit<HostSetupFailure, 'step'> | null {
   if (!look.node) return node ? nodeFailure('nodeNotUsable', alias, { path: node }) : nodeFailure('noNode', alias);
   if (!look.node.supported) return nodeFailure('nodeTooOld', alias, look.node);
   if (!look.npm) return nodeFailure('noNpm', alias, look.node);

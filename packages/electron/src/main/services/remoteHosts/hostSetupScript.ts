@@ -88,6 +88,13 @@ find_node() {
     if try_node "$recorded" install && supported; then return; fi
     node='' node_version='' node_api='' node_from=''
   fi
+  # An action that was cut off can have left the launcher in a folder the next one puts it back from.
+  for aside in "$state"/.nimbalyst-old-*; do
+    if [ ! -f "$aside/nimbalyst-aside.json" ] || [ -L "$aside/nimbalyst-node" ]; then continue; fi
+    recorded=$(sed -n 's/^# node=//p' "$aside/nimbalyst-node" 2>/dev/null | head -n 1)
+    if try_node "$recorded" install && supported; then return; fi
+    node='' node_version='' node_api='' node_from=''
+  done
   try_node "$(command -v node)" path
 }
 

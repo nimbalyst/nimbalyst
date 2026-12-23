@@ -12,6 +12,7 @@ import { createMemoryHostList, validRecords, type RemoteHostRecord } from '../ho
 import { HOST_PACKAGE_VERSION, HOST_SETUP_SCRIPT } from '../hostSetupScript';
 import type { HostView } from '../HostConnections';
 import type { HostSetupState, HostSetupStepName } from '../../../../shared/remoteHostSetup';
+import { remoteHostSetupView } from '../../../../renderer/components/Settings/panels/remoteHostSetupView';
 
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); });
@@ -381,6 +382,20 @@ describe('the actions', () => {
     expect(l.ran).toEqual(['update']);
   });
 
+  it('reads an update put back after its new host was started and stopped again as one failed install with the old host running', async () => {
+    // As the helper prints it: no installed facts, since the new program did not stay.
+    const l = setupLab([MANAGED], { update: { steps: ['install', 'stop', 'start', 'stop', 'install failed', 'start'], result: failure('install', 'hostDidNotStart', { facts: { started: 'yes' } }) } });
+    l.setup.act(routeId(0), 'update');
+    await settle();
+    expect(l.run()).toMatchObject({ state: 'failed', failure: { code: 'hostDidNotStart', step: 'install' } });
+    expect(l.run()!.steps).toEqual([{ step: 'install', state: 'failed' }, { step: 'stop', state: 'done' }, { step: 'start', state: 'done' }]);
+    expect(l.reconnects).toEqual([routeId(0)]);
+    expect(l.installs).toEqual([]);
+    expect(l.list.list()[0].installed).toEqual(INSTALL);
+    const view = remoteHostSetupView({ routeId: routeId(0), label: 'dev', sshAlias: 'devbox', status: { state: 'ready' }, installed: INSTALL }, { state: l.setup.state(routeId(0)), providers: null }, null);
+    expect(view!.outcome!.text).toBe('Updating the host on devbox failed while installing the host. why The program that was there before was started again.');
+  });
+
   it('leaves the connection alone when an update\'s install failed, and the next outage still has its start', async () => {
     const l = setupLab([MANAGED], { update: failure('install', 'npmFailed') });
     l.view({ state: 'ready' });
@@ -415,6 +430,84 @@ describe('the actions', () => {
     }
   });
 
+  it('publishes with a look what Set up would stop on and where the agents\' programs are, and says when the look is from before a change', async () => {
+    const program = '/home/me/.nimbalyst-node/install/node_modules/@openai/codex-linux-arm64/vendor/t/bin/codex';
+    const facts: Record<string, string> = { ...LOOKED, codexProgram: program, claudeProgram: 'claude' };
+    const answers = { look: { ok: true as const, facts } };
+    // Whose command it is comes from the install records, not from how it is spelled.
+    const l = setupLab([{ remoteCommand: ['/opt/typed'] }, MANAGED, {}, { remoteCommand: ['/opt/team/install/nimbalyst-node'] }, { remoteCommand: [LAUNCHER] }], answers);
+    const state = (n = 0) => l.setup.state(routeId(n));
+    expect([0, 1, 2, 3, 4].map((n) => state(n).typedCommand)).toEqual([true, false, false, true, false]);
+    l.setup.act(routeId(0), 'look');
+    await settle();
+    // A program that is no full path is none.
+    expect(state()).toMatchObject({ lookStale: false, look: { problem: null, programs: { claude: null, codex: program } } });
+    l.setup.act(routeId(0), 'setup');
+    await settle();
+    expect(state()).toMatchObject({ lookStale: true, typedCommand: false });
+    // A path too long to be kept whole is not a path to run.
+    answers.look.facts = { host: 'unknown', codexProgram: `/${'x'.repeat(2_000)}` };
+    l.setup.act(routeId(0), 'look');
+    await settle();
+    expect(state()).toMatchObject({ lookStale: false, run: { action: 'look', state: 'done' }, look: { problem: { code: 'noNode', message: expect.stringMatching(/no Node on the PATH/) }, programs: { codex: null } } });
+  });
+
+  it('shows the start of the host again after an uninstall refused once it had stopped it, and connects again once; a plain uninstall has no such step', async () => {
+    const l = setupLab([MANAGED], { uninstall: { steps: ['stop', 'uninstall', 'uninstall failed', 'start'], result: failure('uninstall', 'protectedData') } });
+    expect(await l.setup.uninstallFirst(routeId(0))).toMatchObject({ removed: false, uninstall: 'failed' });
+    expect(l.run()).toMatchObject({ state: 'failed', failure: { code: 'protectedData', step: 'uninstall' } });
+    expect(l.run()!.steps).toEqual([{ step: 'stop', state: 'done' }, { step: 'uninstall', state: 'failed' }, { step: 'start', state: 'done' }]);
+    expect(l.reconnects).toEqual([routeId(0)]);
+    // Still the entry's install.
+    expect(l.installs).toEqual([]);
+
+    const plain = setupLab([MANAGED], { uninstall: { steps: ['stop', 'uninstall'], result: { ok: true, facts: {} } } });
+    expect(await plain.setup.uninstallFirst(routeId(0))).toBeNull();
+    expect(plain.run()!.steps).toEqual([{ step: 'stop', state: 'done' }, { step: 'uninstall', state: 'done' }]);
+    expect(plain.reconnects).toEqual([]);
+  });
+
+  it('publishes whether npm ran or the host that was there was kept, from the script\'s own notes', async () => {
+    // The notes this reads are the helper's.
+    for (const note of ['"npm install --prefix "', '"a host is running from "']) expect(HOST_SETUP_SCRIPT).toContain(note);
+    const l = setupLab([{}], { setup: 'hold' });
+    l.setup.act(routeId(0), 'setup');
+    await settle();
+    expect(l.run()).not.toHaveProperty('program');
+    const { onLine } = l.requests[1];
+    onLine('npm install --prefix /home/me/.nimbalyst-node/install/next @nimbalyst/agent-host@0.1.0');
+    onLine('npm http cache x');
+    expect(l.run()).toMatchObject({ program: 'installed' });
+    // A person started a host from there while npm ran.
+    onLine(`a host is running from ${'/home/long'.repeat(40)}`);
+    expect(l.run()).toMatchObject({ program: 'kept' });
+    l.release[0]({ ok: true, facts: INSTALLED });
+    await settle();
+    expect(l.run()).toMatchObject({ state: 'done', program: 'kept' });
+  });
+
+  it('names the other entries that run the same install, and none for a host installed another way', () => {
+    const typed = { remoteCommand: ['/opt/typed'] };
+    const l = setupLab([{ ...MANAGED, label: 'a' }, { ...MANAGED, label: 'b' }, { remoteCommand: [LAUNCHER], label: 'c' }, { ...MANAGED, label: 'elsewhere', sshAlias: 'other' }, { ...MANAGED, label: 'own', remoteCommand: ['/srv/other/install/nimbalyst-node'] }, { ...typed, label: 'x' }, { ...typed, label: 'y' }, { label: 'default' }, { label: 'default 2' }]);
+    expect(l.list.list().map((record) => l.setup.state(record.routeId).sharedWith)).toEqual([['b', 'c'], ['a', 'c'], ['a', 'b'], [], [], [], [], [], []]);
+    // As it is now, not as it was when something was last published.
+    l.list.remove(routeId(1));
+    expect(l.setup.state(routeId(0)).sharedWith).toEqual(['c']);
+  });
+
+  it('uninstalls for a removal and says what became of it, with the path to node', async () => {
+    const ok = setupLab([MANAGED]);
+    expect(await ok.setup.uninstallFirst(routeId(0), { node: '/opt/node' })).toBeNull();
+    expect(ok.requests.map((r) => [r.action, r.node])).toEqual([['uninstall', '/opt/node']]);
+    for (const [uninstall, uninstalled] of [[failure('stop', 'hostNotKeeperOwned'), 'failed'], [failure('stop', 'connectionLost', { uncertain: true }), 'uncertain']] as const) {
+      expect(await setupLab([MANAGED], { uninstall }).setup.uninstallFirst(routeId(0))).toEqual({ removed: false, uninstall: uninstalled, message: 'why' });
+    }
+    const busy = setupLab([MANAGED], { update: 'hold' });
+    busy.setup.act(routeId(0), 'update');
+    expect(await busy.setup.uninstallFirst(routeId(0))).toMatchObject({ removed: false, uninstall: 'notStarted' });
+    expect(busy.ran).toEqual(['update']);
+  });
+
   it('forgets the install after an uninstall and leaves the command', async () => {
     const l = setupLab([MANAGED]);
     l.setup.act(routeId(0), 'uninstall');
@@ -423,6 +516,93 @@ describe('the actions', () => {
     expect(l.list.list()[0]).toMatchObject({ remoteCommand: [LAUNCHER] });
     await l.outage();
     expect(l.ran).toEqual(['uninstall']);
+  });
+});
+
+describe('the look a page asks for by itself', () => {
+  const missing = { state: 'unreachable', since: 1, lastFailure: { code: 'commandNotFound' } };
+
+  it('runs once per outage where there is no host command, whoever asks and however often the attempts end the same way', async () => {
+    const l = setupLab();
+    expect(l.setup.lookByItself(routeId(0))).toBe(false);
+    l.view(missing);
+    // Two windows, or a page opened again.
+    expect([l.setup.lookByItself(routeId(0)), l.setup.lookByItself(routeId(0))]).toEqual([true, false]);
+    await settle();
+    l.view({ state: 'connecting', attempt: 1 });
+    l.view({ ...missing, since: 2 });
+    expect(l.setup.lookByItself(routeId(0))).toBe(false);
+    // A person's own look is not counted or held back.
+    expect(l.setup.act(routeId(0), 'look')).toMatchObject({ ok: true });
+    await settle();
+    l.view({ state: 'ready' });
+    expect(l.setup.lookByItself(routeId(0))).toBe(false);
+    l.view(missing);
+    expect(l.setup.lookByItself(routeId(0))).toBe(true);
+    await settle();
+    expect(l.ran).toEqual(['look', 'look', 'look']);
+  });
+
+  it('runs once per app start and once after each Set up or Update of a connected installed entry, also when it failed', async () => {
+    const answers = { look: failure('look', 'cannotConnect') as Answer };
+    const l = setupLab([MANAGED], answers);
+    l.view({ state: 'ready' });
+    expect(l.setup.lookByItself(routeId(0))).toBe(true);
+    await settle();
+    expect(l.setup.lookByItself(routeId(0))).toBe(false);
+    answers.look = { ok: true, facts: LOOKED };
+    l.setup.act(routeId(0), 'update');
+    await settle();
+    expect(l.setup.lookByItself(routeId(0))).toBe(true);
+    await settle();
+    l.view({ state: 'connecting', attempt: 1 });
+    l.view({ state: 'ready' });
+    expect(l.setup.lookByItself(routeId(0))).toBe(false);
+    expect(l.ran).toEqual(['look', 'update', 'look']);
+  });
+
+  it('says that the look for a connected entry failed until one works, and leaves looking again to the person', async () => {
+    const answers = { look: failure('look', 'cannotConnect') as Answer, update: failure('install', 'npmFailed') };
+    const l = setupLab([MANAGED], answers);
+    const failed = () => l.setup.state(routeId(0)).lookFailed;
+    l.view({ state: 'ready' });
+    expect(failed()).toBeNull();
+    l.setup.lookByItself(routeId(0));
+    await settle();
+    expect(l.published.at(-1)!.lookFailed).toBe('why');
+    // Pressed: not held back by the look already spent. It fails again, and nothing follows by itself.
+    for (let i = 0; i < 2; i++) {
+      expect(l.setup.act(routeId(0), 'look')).toMatchObject({ ok: true });
+      await settle();
+      expect(failed()).toBe('why');
+      expect(l.setup.lookByItself(routeId(0))).toBe(false);
+    }
+    // Another run in between does not take the message away.
+    l.setup.act(routeId(0), 'update');
+    await settle();
+    expect(failed()).toBe('why');
+    answers.look = { ok: true, facts: LOOKED };
+    l.setup.act(routeId(0), 'look');
+    await settle();
+    expect(failed()).toBeNull();
+    expect(l.ran).toEqual(['look', 'look', 'look', 'update', 'look']);
+  });
+
+  it('never replaces a failure that is shown, or a run that is going, whatever the window that asked still had on screen', async () => {
+    const l = setupLab([{}], { setup: failure('install', 'npmFailed') });
+    l.view(missing);
+    l.setup.act(routeId(0), 'setup');
+    expect(l.setup.lookByItself(routeId(0))).toBe(false);
+    await settle();
+    expect(l.setup.lookByItself(routeId(0))).toBe(false);
+    expect(l.run()).toMatchObject({ action: 'setup', state: 'failed' });
+    expect(l.ran).toEqual(['look', 'setup']);
+    // One the card no longer shows does not stand in the way: the busy start of an entry that is connected.
+    const lost = setupLab([MANAGED], { start: failure('start', 'busy') });
+    await lost.outage();
+    expect(lost.setup.lookByItself(routeId(0))).toBe(false);
+    lost.view({ state: 'ready' });
+    expect(lost.setup.lookByItself(routeId(0))).toBe(true);
   });
 });
 

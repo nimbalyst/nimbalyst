@@ -35,6 +35,8 @@ export interface HostLook {
   installedVersion: string | null;
   /** Agents that install has no program for on this machine (`Claude`, `Codex`), because npm left the package out. The host runs without them. */
   missingAgents: string[];
+  /** Full paths of the agents' own programs in that install, for signing in. Null for one that is not there. */
+  programs: { claude: string | null; codex: string | null };
   /** Whether a config file exists; setup never changes one. */
   config: boolean;
   host: 'serving' | 'notServing' | 'unknown';
@@ -42,6 +44,8 @@ export interface HostLook {
   hostFrom: 'setup' | 'other' | null;
   /** Another setup action, from any desktop or host entry, is changing that machine now. */
   working: boolean;
+  /** What Set up would stop on, given what this look found (no Node, one too old, no npm), in the words of that failure. */
+  problem: { code: string; message: string; action?: string } | null;
 }
 
 export interface HostSetupFailure {
@@ -86,6 +90,12 @@ export interface HostSetupRun {
   steps: Array<{ step: HostSetupStepName; state: HostSetupStepState }>;
   /** The last lines from the remote, oldest first; kept after the run ends. */
   lines: string[];
+  /**
+   * In a Set up or Update, what became of the program: `installed` once npm runs for it, `kept` when a host was running from
+   * the install that is there, which is then used as it is (also when that host appeared while npm ran). Absent until the
+   * machine has said.
+   */
+  program?: 'installed' | 'kept';
   /** As in `HostLook`, for the install this run made or found. Absent when none is missing: the run is `done` either way. */
   missingAgents?: string[];
   failure?: HostSetupFailure;
@@ -108,7 +118,40 @@ export interface HostSetupState {
   run: HostSetupRun | null;
   /** The newest look since the app started. */
   look: HostLook | null;
+  /** A setup, update or uninstall of this entry ran since that look, so the machine may be different now. */
+  lookStale: boolean;
+  /** Why the newest look failed, kept through other runs until a look or an install works. Null when it did not fail. */
+  lookFailed: string | null;
+  /** This entry has a host command of its own that is not the launcher of an install Nimbalyst made, by the records: Set up replaces it. */
+  typedCommand: boolean;
+  /** Labels of the other entries that run the same install (same destination and launcher): an uninstall takes the host from them too. */
+  sharedWith: string[];
   interruptsTurns: Record<HostSetupAction, boolean>;
+}
+
+/**
+ * Whether a card shows how this run ended. What a run was for may have come true another way since, and then its failure is
+ * history. Main asks too, so a look nobody pressed for never takes the place of a failure on a card.
+ */
+export function setupFailureShown(run: Pick<HostSetupRun, 'action' | 'state'>, status: { state: string; lastFailure?: { code?: string } }): boolean {
+  if (run.state !== 'failed' && run.state !== 'uncertain') return false;
+  const code = status.state === 'connecting' || status.state === 'unreachable' ? status.lastFailure?.code : undefined;
+  switch (run.action) {
+    case 'start': return code === 'hostNotRunning';
+    case 'look': return code === 'commandNotFound';
+    case 'setup': return status.state !== 'ready';
+    case 'update':
+    case 'uninstall': return true;
+  }
+}
+
+/** What `remote-hosts:remove` answers when it was asked to uninstall first and that did not work: nothing was removed. */
+export interface HostNotRemovedReply {
+  removed: false;
+  /** `notStarted`: another action of this entry is running, or the path to node is no path. */
+  uninstall: 'notStarted' | 'failed' | 'uncertain';
+  /** Main's reason. */
+  message: string;
 }
 
 /** An action's reply comes when it has started, not when it is over: the rest is published. `busy`: this entry's own action is still running. */

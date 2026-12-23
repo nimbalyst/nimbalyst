@@ -7,7 +7,11 @@
  * appears) and `remote-hosts:removed` (a host removed in any window goes,
  * with its rows and any view of one of its sessions). A session key names
  * its route (`host:<routeId>:<sessionId>`), so what a route owns is found by
- * its key alone, and two routes to one host never share a row or selection. Session lists are fetched
+ * its key alone, and two routes to one host never share a row or selection.
+ * `remote-hosts:setup-changed` carries what main knows of setting up a route's
+ * machine; the settings page asks once for what was published before it opened
+ * (`refreshHostSetup`), and for the agents a host reports (`refreshHostProviders`).
+ * Session lists are fetched
  * only for a host whose group is shown (`refreshHostSessions`), again when
  * that host becomes ready, and on request.
  *
@@ -25,9 +29,10 @@
  */
 
 import { store } from '@nimbalyst/runtime/store';
-import { hostRouteActionAtom, hostRouteAtom, hostRouteIdsAtom, hostSessionItemAtom, hostSessionListAtom, selectedHostSessionAtom } from '../atoms/hostSessions';
+import { hostProvidersAtom, hostRouteActionAtom, hostRouteAtom, hostRouteIdsAtom, hostSessionItemAtom, hostSessionListAtom, hostSetupAtom, selectedHostSessionAtom } from '../atoms/hostSessions';
 import { isHostSessionKey, parseHostSessionKey } from '../../../shared/hostSessionKey';
-import type { HostRouteView, HostSessionListState, HostSessionRowData } from '../../components/AgenticCoding/hostGroupView';
+import { REMOTE_HOSTS_SETUP_CHANNEL, type HostInstall, type HostSetupState } from '../../../shared/remoteHostSetup';
+import type { HostProviderStatusLike, HostRouteView, HostSessionListState, HostSessionRowData } from '../../components/AgenticCoding/hostGroupView';
 
 interface HostViewPayload {
   routeId: string;
@@ -45,6 +50,7 @@ interface HostViewPayload {
   outboxNoSession?: number | null;
   earlierHostsUnsent?: boolean;
   retryActs?: boolean;
+  installed?: HostInstall;
 }
 interface HostSessionPayload { sessionKey: string; routeId: string; title?: string; provider: string; status: string; openDecisions?: number; queued?: number; updatedAt: number }
 
@@ -78,6 +84,7 @@ function routeOf(view: HostViewPayload): HostRouteView {
     ...(view.outboxNoSession !== undefined ? { outboxNoSession: view.outboxNoSession } : {}),
     ...(view.earlierHostsUnsent !== undefined ? { earlierHostsUnsent: view.earlierHostsUnsent } : {}),
     ...(view.retryActs !== undefined ? { retryActs: view.retryActs } : {}),
+    ...(view.installed ? { installed: view.installed } : {}),
   };
 }
 
@@ -121,6 +128,8 @@ function dropRoute(routeId: string): void {
   hostSessionListAtom.remove(routeId);
   hostRouteAtom.remove(routeId);
   hostRouteActionAtom.remove(routeId);
+  hostSetupAtom.remove(routeId);
+  hostProvidersAtom.remove(routeId);
 }
 
 /**
@@ -140,6 +149,7 @@ function resetRoute(routeId: string): void {
   }
   for (const key of [...hostSessionItemAtom.getParams()]) if (routeOfKey(key) === routeId) hostSessionItemAtom.remove(key);
   store.set(hostSessionListAtom(routeId), { phase: 'loading' });
+  store.set(hostProvidersAtom(routeId), null);
   // Already ready on the new host (no ready transition is coming): list it now.
   if (shown.has(routeId) && store.get(hostRouteAtom(routeId))?.status.state === 'ready') void refreshHostSessions(routeId);
 }
@@ -195,6 +205,34 @@ export function refreshHostSessions(routeId: string): Promise<void> {
   return attempt;
 }
 
+/**
+ * What main last published about setting up this route's machine, for a page
+ * that opened after it was published. A publication that arrives while this is
+ * out is newer, so the reply is then dropped.
+ */
+export async function refreshHostSetup(routeId: string): Promise<void> {
+  if (!known.has(routeId)) return;
+  const before = store.get(hostSetupAtom(routeId));
+  try {
+    const state = await window.electronAPI.invoke('remote-hosts:setup-state', routeId) as HostSetupState;
+    if (known.has(routeId) && store.get(hostSetupAtom(routeId)) === before) store.set(hostSetupAtom(routeId), state);
+  } catch (error) {
+    console.warn('[RemoteHosts] Could not read the setup state of a remote host; its card offers no setup.', error);
+  }
+}
+
+/** Asks a connected host which agents it has and whether they are signed in. What was known stays when it does not answer. */
+export async function refreshHostProviders(routeId: string): Promise<void> {
+  const token = hostRouteToken(routeId);
+  if (token === undefined) return;
+  try {
+    const result = await window.electronAPI.invoke('remote-hosts:list-providers', routeId) as { providers: HostProviderStatusLike[] };
+    if (hostRouteToken(routeId) === token) store.set(hostProvidersAtom(routeId), result.providers);
+  } catch (error) {
+    console.warn('[RemoteHosts] Could not ask a remote host for its agents; its card shows no new sign-in state.', error);
+  }
+}
+
 export function initRemoteHostListeners(): () => void {
   if (stop) return () => {};
   let active = true;
@@ -217,6 +255,10 @@ export function initRemoteHostListeners(): () => void {
     if (!payload || typeof payload.routeId !== 'string') return;
     resetRoute(payload.routeId);
   });
+  const unsubscribeSetup = window.electronAPI?.on?.(REMOTE_HOSTS_SETUP_CHANNEL, (state: HostSetupState) => {
+    // A route not known here yet has no card; its card asks for the state when it opens.
+    if (state && known.has(state.routeId)) store.set(hostSetupAtom(state.routeId), state);
+  });
   void window.electronAPI?.invoke?.('remote-hosts:list').then((views: HostViewPayload[]) => {
     const seen = described;
     described = null;
@@ -232,6 +274,7 @@ export function initRemoteHostListeners(): () => void {
     if (typeof unsubscribe === 'function') unsubscribe();
     if (typeof unsubscribeRemoved === 'function') unsubscribeRemoved();
     if (typeof unsubscribeReplaced === 'function') unsubscribeReplaced();
+    if (typeof unsubscribeSetup === 'function') unsubscribeSetup();
   };
   return () => {
     stop?.();
@@ -246,7 +289,7 @@ export function initRemoteHostListeners(): () => void {
       hostRouteAtom.remove(routeId);
     }
     // As `dropRoute` does: no running-call state outlives the listeners.
-    for (const routeId of [...hostRouteActionAtom.getParams()]) hostRouteActionAtom.remove(routeId);
+    for (const family of [hostRouteActionAtom, hostSetupAtom, hostProvidersAtom]) for (const routeId of [...family.getParams()]) family.remove(routeId);
     store.set(hostRouteIdsAtom, []);
   };
 }

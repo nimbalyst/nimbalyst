@@ -34,17 +34,34 @@
  *   renamed to `install/node_modules`. An update builds with the host serving
  *   and stops it only to rename. So a program in that place is
  *   whole: an npm that was cut off leaves the one before it, or none, and what
- *   it half wrote is deleted, never run and never handed to npm again. Deleting
- *   a program starts with renaming it away, for the same reason.
+ *   it half wrote is deleted, never run and never handed to npm again.
  * - Files. Setup writes in `<state>/install`, a folder it makes complete with
  *   its manifest and renames into place, so one without the manifest is someone
- *   else's. What it deletes is the list in `parts`, each checked by type and
- *   owner without following a link, and never with a path the config names as
- *   data (`DATA_PATHS`) inside. That is read from the config as the host reads
- *   it, again right before each rename or deletion, since a person can edit the
+ *   else's. What it may move or delete is the list in `NAMES`, each checked by
+ *   type and owner without following a link, and never with the config file
+ *   itself or a path it names as data (`DATA_PATHS`) inside. That is read from
+ *   the config as the host reads it, each time, since a person can edit the
  *   config during any wait. Outside `install` it writes only the state
- *   directory itself, a missing `config.json`, `host.log`, the two locks and
- *   the keeper's socket.
+ *   directory itself, a missing `config.json`, `host.log`, the two locks, the
+ *   keeper's socket, and the folders described next. `host.log` may be a link,
+ *   but not to the config or that data, and not a second name of such a file:
+ *   then no host is started.
+ *   Whatever the code around it does, `fs` in here is not node's: `within`
+ *   refuses any change outside the state directory at the call that makes it.
+ * - Deleting and replacing. Several names change as one: `setAside` renames all
+ *   of them into one new folder, `.nimbalyst-old-*` in the state directory, sees
+ *   that each is the file or folder it had checked, and then reads the config
+ *   again. Until `commit` renames that folder to `.nimbalyst-gone-*`, whatever
+ *   goes wrong puts everything back (`putBack`), and a host that was stopped for
+ *   it is started again; an update commits only when the new host serves. After
+ *   `commit` nothing is refused any more: only that folder is deleted, whatever
+ *   has come under an old name since is someone else's and stays, and what cannot
+ *   be deleted is a note. A helper that was killed leaves such a folder, and its
+ *   name says which it is: the next action puts back what is missing (`settle`)
+ *   and all but Start delete what is of no more use (`sweep`). There can be
+ *   several: each has a number higher than those before it, and one that an
+ *   action was done with and could not delete is marked as kept. Only the last
+ *   one that is not kept is put back.
  *
  * Automatic starts: the keeper writes a note in `keeper.lock` before it starts
  * a host. An automatic start that finds one from this boot does nothing
@@ -61,12 +78,46 @@ var LAUNCHER_MARK = "# Written by Nimbalyst host setup.";
 var LOCK_WAIT_MS = 1000, ASK_MS = 5000, CHECK_MS = 30000, READ_MS = 10000;
 var NPM_MAX_MS = 3000000, GROUP_GRACE_MS = 10000, GROUP_GONE_MS = 5000;
 var START_WAIT_MS = 60000, STOP_WAIT_MS = 45000, REAP_MS = 5000, SERVED_MS = 300000;
+// Everything setup and npm put in install, in the order it is moved away. The manifest is last, so that an install folder without it holds nothing of setup's.
+var FOLDERS = ["node_modules", "next"], NAMES = FOLDERS.concat("nimbalyst-node", "package.json", "package-lock.json", "nimbalyst-setup.json");
 var action, run, current = null;
 
 function Failure(code, message) { this.code = code; this.message = message; }
 function fail(code, message) { throw new Failure(code, message); }
 function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
 function quote(word) { return "'" + word.replace(/'/g, "'\\''") + "'"; }
+
+// The one state directory this process works in, by its real path. paths sets it.
+var root = null;
+// Fails unless file is something in that directory: by its full path, with every folder on the way resolved. Its own last name is not followed, as the calls below do not follow it either.
+function inRoot(file) {
+  var named = String(file), name = path.basename(named), base = root === path.sep ? root : root + path.sep;
+  function inside(folder) { return folder === root || folder.indexOf(base) === 0; }
+  // The names first, which a relative one never passes, so that a folder that is not there any more gives the system's own error and not this one.
+  if (root === null || named.slice(-1) === path.sep || name === "." || name === ".." || path.normalize(named) === root || !inside(path.normalize(named)) || !inside(fs.realpathSync.native(path.dirname(named))))
+    fail("stepFailed", "Setup stopped before it changed " + JSON.stringify(named) + ", which is not inside " + root + ". Nothing was done to it.");
+  return file;
+}
+// node's fs with what this file uses of it and nothing else. Every call that changes something asks inRoot first, so a mistake elsewhere in this file ends here.
+function within(disk) {
+  var checked = { constants: disk.constants };
+  ["closeSync", "existsSync", "fstatSync", "lstatSync", "readFileSync", "readSync", "readdirSync", "readlinkSync", "realpathSync", "statSync", "writeSync"].forEach(function (name) { checked[name] = disk[name]; });
+  function change(name, which) {
+    checked[name] = function () {
+      var given = arguments;
+      which.forEach(function (at) { inRoot(given[at]); });
+      return disk[name].apply(disk, given);
+    };
+  }
+  ["rmSync", "rmdirSync", "unlinkSync", "mkdirSync", "mkdtempSync", "writeFileSync"].forEach(function (name) { change(name, [0]); });
+  change("renameSync", [0, 1]);
+  change("copyFileSync", [1]);
+  checked.openSync = function (file, flags, mode) { return disk.openSync(flags === "r" ? file : inRoot(file), flags, mode); };
+  // The one exception: the state directory itself, which has to be made before anything can be in it. Makes folders only, and only where nothing is.
+  checked.makeStateDir = function (dir) { disk.mkdirSync(dir, { recursive: true, mode: 448 }); };
+  return checked;
+}
+fs = within(fs);
 function lstat(file) { try { return fs.lstatSync(file); } catch (e) { if (e.code === "ENOENT" || e.code === "ENOTDIR") return null; throw e; } }
 
 // The connection that asked for this. Once it is gone nothing new is begun and npm is ended.
@@ -104,14 +155,13 @@ function checkedDir(dir) {
   }
 }
 function paths(real) {
+  if (!path.isAbsolute(real) || fs.realpathSync.native(real) !== real || (root !== null && root !== real)) fail("stateDirNotOwned", real + " is not the state directory this began with.");
+  root = real;
   var install = path.join(real, "install"), next = path.join(install, "next");
   return {
     state: real, install: install, manifest: path.join(install, "nimbalyst-setup.json"), launcher: path.join(install, "nimbalyst-node"),
-    // The program; where npm builds one; and, between two renames, the program being replaced.
-    modules: path.join(install, "node_modules"), next: next, nextModules: path.join(next, "node_modules"), nextLauncher: path.join(next, "nimbalyst-node"), previous: path.join(install, "node_modules.previous"),
-    // Everything setup and npm put in install, besides the manifest.
-    folders: ["node_modules", "next", "node_modules.previous"],
-    parts: ["node_modules", "next", "node_modules.previous", "package-lock.json", "package.json", "nimbalyst-node"].map(function (name) { return path.join(install, name); }),
+    // The program, and where npm builds one.
+    modules: path.join(install, "node_modules"), next: next, nextModules: path.join(next, "node_modules"), nextLauncher: path.join(next, "nimbalyst-node"),
     config: path.join(real, "config.json"), log: path.join(real, "host.log"), setupLock: path.join(real, "setup.lock"),
     hostLock: path.join(real, "host.lock"), hostSocket: path.join(real, "host.sock"),
     // As long as host.sock, so a path short enough for the one is short enough for the other.
@@ -133,7 +183,7 @@ function checkInstall(p) {
   }
   if (!own(p.install, true)) return false;
   if (!own(p.manifest, false) || (readJson(p.manifest) || {}).name !== MANIFEST_NAME) notOurs(p.install);
-  p.parts.forEach(function (part) { own(part, p.folders.indexOf(path.basename(part)) >= 0); });
+  NAMES.forEach(function (name) { own(path.join(p.install, name), FOLDERS.indexOf(name) >= 0); });
   if (lstat(p.launcher) && fs.readFileSync(p.launcher, "utf8").indexOf(LAUNCHER_MARK) < 0) notOurs(p.launcher);
   return true;
 }
@@ -158,16 +208,84 @@ function dataPaths(text) {
   while ((found = pair.exec(text))) { try { named.push([found[1], JSON.parse(found[2])]); } catch (e) { /* no string */ } }
   return named;
 }
-// Fails when data the config names is in what npm rewrites or uninstall deletes.
+// What a person would lose, as [what it is, path]: the config itself, which can be a link, and the data it names.
+function personsOwn(p) {
+  if (!lstat(p.config)) return [];
+  return [["The config file " + p.config, p.config]].concat(dataPaths(fs.readFileSync(p.config, "utf8")).map(function (data) { return ["The " + data[0] + " in " + p.config, path.resolve(p.state, data[1]), data[0]]; }));
+}
+// What follows folder in the path of file: "" for the folder itself, null when file is not in it.
+function under(file, folder) {
+  // macOS takes either case, and a name that is not there cannot be looked up as it is spelled on disk.
+  var same = process.platform === "darwin" ? function (text) { return text.toLowerCase(); } : String;
+  if (same(file.slice(0, folder.length)) !== same(folder)) return null;
+  return file.length === folder.length ? "" : file[folder.length] === path.sep ? file.slice(folder.length + 1) : null;
+}
+function protectedIn(data, file, part) { fail("protectedData", data[0] + (file === data[1] ? "" : " leads to " + file + ", which") + " is inside " + part + ", which belongs to the installed program and was left as it is. Move it out of there first."); }
+// Fails when any of that is in what npm rewrites or uninstall deletes.
 function checkProtected(p) {
-  if (!lstat(p.config)) return;
-  dataPaths(fs.readFileSync(p.config, "utf8")).forEach(function (data) {
-    var file = resolved(path.resolve(p.state, data[1]));
-    p.parts.concat(p.manifest).forEach(function (part) {
-      var real = resolved(part);
-      if (file === real || file.indexOf(real + path.sep) === 0) fail("protectedData", "The " + data[0] + " in " + p.config + " is inside " + part + ", which belongs to the installed program, so the program was left as it is. Move it out of there first.");
+  personsOwn(p).forEach(function (data) {
+    var file = resolved(data[1]);
+    NAMES.forEach(function (name) {
+      var part = path.join(p.install, name);
+      if (under(file, resolved(part)) !== null) protectedIn(data, file, part);
     });
   });
+}
+// Where a path leads, link by link, also while something on the way, or what it names, is not there.
+function target(file) {
+  var at = path.parse(file).root, left = file.split(path.sep), links = 0;
+  while (left.length) {
+    var name = left.shift();
+    if (name === "" || name === ".") continue;
+    if (name === "..") { at = path.dirname(at); continue; }
+    var next = path.join(at, name), to = null;
+    try { to = fs.readlinkSync(next); } catch (e) { /* no link */ }
+    if (to === null || ++links > 40) { at = next; continue; }
+    if (path.isAbsolute(to)) at = path.parse(to).root;
+    left = to.split(path.sep).concat(left);
+  }
+  return resolved(at);
+}
+// Fails when any of that is in dir, which holds what was moved out of install: by the name it has there, or by the one it had.
+function checkHeld(p, dir) {
+  personsOwn(p).forEach(function (data) {
+    var file = target(data[1]);
+    if (under(file, dir) !== null) protectedIn(data, file, dir);
+    NAMES.forEach(function (name) {
+      var part = path.join(p.install, name), rest = under(file, part);
+      if (rest !== null && lstat(path.join(dir, name)) && lstat(path.join(dir, name, rest))) protectedIn(data, file, part);
+    });
+  });
+}
+// Which file it is, whatever its name: device and number. Null when it is not there.
+function identity(stat) { return stat.dev + ":" + stat.ino; }
+function identityOf(file) { return lstat(file) ? identity(fs.lstatSync(file, { bigint: true })) : null; }
+// What the host's output must not go into: the same, and the files SQLite keeps beside a database.
+function notForOutput(p) {
+  return personsOwn(p).reduce(function (all, data) {
+    return all.concat([data], data[2] === "databasePath" ? ["-wal", "-shm", "-journal"].map(function (end) { return [data[0] + " (its " + end + " file)", target(data[1]) + end]; }) : []);
+  }, []);
+}
+// The log, open for the host, or a failure with nothing written when that would go into any of that.
+// A plain host.log is fine even under a checkoutRoot that holds the state directory.
+function openLog(p) {
+  var log = target(p.log), stat = lstat(p.log), linked = !!stat && stat.isSymbolicLink(), fd;
+  function refuse(what, how) { fail("protectedData", p.log + " " + how + ". " + what + " is there, and the host's output would damage it, so no host was started and nothing was written. Remove that link first."); }
+  notForOutput(p).forEach(function (data) {
+    var file = target(data[1]);
+    if (log === file || (linked && under(log, file) !== null)) refuse(data[0], "leads to " + log);
+  });
+  fd = fs.openSync(p.log, "a", 384);
+  try {
+    // Of the file that is open now, which is the one that gets the output.
+    var open = identity(fs.fstatSync(fd, { bigint: true }));
+    notForOutput(p).forEach(function (data) {
+      var file = target(data[1]), its = null;
+      try { its = identityOf(file); } catch (e) { /* it cannot be looked at */ }
+      if (its === open) refuse(data[0], "is another name of " + file);
+    });
+  } catch (e) { fs.closeSync(fd); throw e; }
+  return fd;
 }
 // Fails when the state directory is no longer the one, or no longer as private, as when this action began.
 function sameDir(p) { if (checkedDir(p.state) !== p.state) fail("stateDirNotOwned", p.state + " leads somewhere else now."); }
@@ -197,29 +315,170 @@ function missingAgents(modules) {
     });
   }).map(function (agent) { return agent[0]; });
 }
-// Deletes npm's own folder, and these with it: each is renamed into it first, so nothing half deleted keeps its name and
-// nothing can be put into it by that name any more. The config is read once more after that; if it now names data in there, all go back.
-function discard(p, folders) {
-  var moved = [];
-  try {
-    folders.filter(lstat).forEach(function (folder) {
-      mayChange(p);
-      if (!lstat(p.next)) fs.mkdirSync(p.next, { mode: 448 });
-      var aside = path.join(fs.mkdtempSync(path.join(p.next, "old-")), "node_modules");
-      fs.renameSync(folder, aside);
-      moved.push([aside, folder]);
+// For look only: the full path of each agent's own program, for a person to sign in with. The packages are looked for as in missingAgents.
+function sayPrograms(modules) {
+  var host = path.join(modules, PACKAGE, "node_modules");
+  function program(name, within) {
+    var base = name + "-" + process.platform + "-" + process.arch, found = null;
+    [base, base + "-musl"].forEach(function (n) {
+      [modules, host, path.join(modules, name, "node_modules"), path.join(host, name, "node_modules")].forEach(function (at) {
+        within(path.join(at, n)).forEach(function (file) { if (!found && fs.existsSync(file)) found = file; });
+      });
     });
-    mayChange(p);
-  } catch (e) {
-    moved.forEach(function (move) { fs.renameSync(move[0], move[1]); });
-    throw e;
+    return found;
   }
-  fs.rmSync(p.next, { recursive: true, force: true, maxRetries: 3 });
+  var claude = program("@anthropic-ai/claude-agent-sdk", function (dir) { return [path.join(dir, "claude")]; });
+  var codex = program("@openai/codex", function (dir) {
+    var vendor = path.join(dir, "vendor"), targets = [];
+    try { targets = fs.readdirSync(vendor); } catch (e) { /* no such package */ }
+    return targets.reduce(function (files, target) { return files.concat(path.join(vendor, target, "bin", "codex"), path.join(vendor, target, "codex", "codex")); }, []);
+  });
+  if (claude) say("claudeProgram", claude);
+  if (codex) say("codexProgram", codex);
 }
-// The same where another failure is what gets reported. What is not clearly setup's stays; the next install deletes it if it can. Never the only program there is.
-function tidy(p, folders) { try { mayChange(p); settleProgram(p); discard(p, folders); } catch (e) { say("note", "something was left in " + p.install + ": " + e.message); } }
-// A replacement cut between its two renames: the program before it is whole and goes back.
-function settleProgram(p) { if (lstat(p.previous) && !lstat(p.modules)) fs.renameSync(p.previous, p.modules); }
+
+// ---- Deleting and replacing ----
+
+var OLD = ".nimbalyst-old-", GONE = ".nimbalyst-gone-", ASIDE_FILE = "nimbalyst-aside.json", ASIDE_NAME = "nimbalyst-agent-host-aside", KEPT_FILE = "nimbalyst-kept";
+// The folders setAside made that are still there: { dir, gone: committed, kept, order, action, install: which install folder it is from }.
+// One that holds something and cannot be read, or has no mark, is { dir, unknown: why }.
+function asides(p) {
+  return fs.readdirSync(p.state).filter(function (name) { return name.indexOf(OLD) === 0 || name.indexOf(GONE) === 0; }).map(function (name) {
+    var dir = path.join(p.state, name), gone = name.indexOf(GONE) === 0;
+    try {
+      var stat = lstat(dir), file = path.join(dir, ASIDE_FILE);
+      if (!stat || !stat.isDirectory() || stat.uid !== process.getuid()) return null;
+      var mark = lstat(file), made = mark && mark.isFile() ? readJson(file) : null;
+      if (made && made.name === ASIDE_NAME) return { dir: dir, gone: gone, kept: !!lstat(path.join(dir, KEPT_FILE)), order: Number(made.order) || 0, action: made.action, install: made.install };
+      // The mark is on the disk before anything is moved in, so without one there is normally nothing in it.
+      return NAMES.some(function (each) { return lstat(path.join(dir, each)); }) ? { dir: dir, unknown: "it has no mark" } : null;
+    } catch (e) { return { dir: dir, unknown: e.message }; }
+  }).filter(Boolean);
+}
+// Moves these names out of install as one, or fails with all of them where they were. Nothing is deleted or refused for good yet: commit or putBack follows.
+function setAside(p, names) {
+  // Which ones, before they are checked: one that is replaced after that is not the one that was checked.
+  var were = names.map(function (name) { return [name, identityOf(path.join(p.install, name))]; }).filter(function (each) { return each[1]; });
+  mayChange(p);
+  // Higher than every one that is there; the clock covers one that could not be read.
+  var order = asides(p).reduce(function (most, each) { return Math.max(most, (each.order || 0) + 1); }, Date.now());
+  var aside = { dir: fs.mkdtempSync(path.join(p.state, OLD)), gone: false, install: identityOf(p.install), placed: [] };
+  try {
+    fs.writeFileSync(path.join(aside.dir, ASIDE_FILE), JSON.stringify({ name: ASIDE_NAME, install: aside.install, order: order, action: action }) + "\n", { flag: "wx", flush: true });
+    were.forEach(function (each) {
+      var from = path.join(p.install, each[0]), to = path.join(aside.dir, each[0]);
+      fs.renameSync(from, to);
+      if (identityOf(to) !== each[1]) notOurs(from);
+    });
+    // What a person said meanwhile. Nothing can be put into any of it by its old name any more.
+    sameDir(p);
+    checkProtected(p);
+    checkHeld(p, aside.dir);
+  } catch (e) { putBack(p, aside); throw e; }
+  return aside;
+}
+// Everything back in its place, the new files first when there are any in it. Never fails and never overwrites: what cannot go back stays, and is said.
+function putBack(p, aside) {
+  var left = [];
+  function move(from, to) {
+    try {
+      if (!lstat(from)) return;
+      // Not into a folder that is there instead of the one it came from.
+      if (lstat(to) || aside.install !== identityOf(p.install)) left.push(path.basename(from));
+      else fs.renameSync(from, to);
+    } catch (e) { left.push(path.basename(from)); }
+  }
+  (aside.placed || []).splice(0).reverse().forEach(function (name) { move(path.join(p.install, name), path.join(p.next, name)); });
+  NAMES.slice().reverse().forEach(function (name) { move(path.join(aside.dir, name), path.join(p.install, name)); });
+  if (!left.length) {
+    try { fs.rmSync(path.join(aside.dir, ASIDE_FILE), { force: true }); fs.rmdirSync(aside.dir); return; } catch (e) { left.push(e.message); }
+  }
+  say("note", "not everything went back into " + p.install + ": see " + aside.dir + " (" + left.join(", ") + ")");
+}
+// The point after which nothing is refused and nothing goes back. Fails only when its rename does, and then nothing has happened.
+// All that follows from it is in here, so none of it can fail the action: what goes wrong is a note, and the next action goes on with the folder.
+function commit(p, aside, note) {
+  var dir = aside.dir;
+  if (!aside.gone) {
+    dir = path.join(p.state, GONE + path.basename(aside.dir).slice(OLD.length));
+    fs.renameSync(aside.dir, dir);
+  }
+  onlyNote(dir, function () {
+    if (note) say("note", note);
+    leaveInstall(p, dir, aside.install);
+    remove(dir);
+  });
+}
+// Runs what may leave something behind but not fail.
+function onlyNote(what, work) { try { work(); } catch (e) { say("note", what + " was not deleted: " + e.message); } }
+// Ends an install folder whose manifest was committed. The folder goes only when it is empty; with anything else in it, it gets the manifest back, so it is still known as setup's.
+function leaveInstall(p, dir, install) {
+  var manifest = path.join(dir, path.basename(p.manifest));
+  if (!lstat(manifest) || install !== identityOf(p.install) || lstat(p.manifest)) return;
+  try { fs.rmdirSync(p.install); return; } catch (e) { /* it holds something */ }
+  say("note", "keeping " + p.install + ", which holds other files: " + fs.readdirSync(p.install).slice(0, 5).join(", "));
+  fs.copyFileSync(manifest, p.manifest, fs.constants.COPYFILE_EXCL);
+}
+// Deletes a committed folder, its mark last, so that what is left of one is still known.
+function remove(dir) {
+  fs.readdirSync(dir).forEach(function (name) { if (name !== ASIDE_FILE) fs.rmSync(path.join(dir, name), { recursive: true, force: true, maxRetries: 3 }); });
+  fs.rmSync(path.join(dir, ASIDE_FILE), { force: true });
+  fs.rmdirSync(dir);
+}
+// For a folder this action is done with and leaves: it is never put back.
+function keepAside(aside) {
+  try { fs.writeFileSync(path.join(aside.dir, KEPT_FILE), "", { flag: "wx", flush: true }); }
+  catch (e) { if (e.code !== "EEXIST") say("note", aside.dir + " could not be marked as kept: " + e.message); }
+}
+// Deletes these as one, or fails with all of them where they were.
+function discard(p, names, note) {
+  var aside = setAside(p, names);
+  try { commit(p, aside, note); } catch (e) { putBack(p, aside); throw e; }
+}
+// What npm built and nobody uses, where another failure or a success is what gets reported.
+function tidy(p) { try { if (lstat(p.next)) discard(p, ["next"]); } catch (e) { say("note", "something was left in " + p.install + ": " + e.message); } }
+// What an action that was killed set aside: back where it is missing, before the install folder is looked at. Deletes nothing.
+// Only the last one is that action's. An earlier one is from an action that ended, and its program is not the one that is missing.
+var unclear = false;
+function settle(p) {
+  var all = asides(p), old = all.filter(function (aside) { return !aside.gone && !aside.unknown; });
+  all.forEach(function (aside) { if (aside.gone && !aside.unknown) onlyNote(aside.dir, function () { sameDir(p); leaveInstall(p, aside.dir, aside.install); }); });
+  var unknown = all.filter(function (aside) { return aside.unknown; }), last = old.filter(function (aside) { return !aside.kept; }).sort(function (a, b) { return b.order - a.order; });
+  var lacks = last.some(function (aside) { return missing(p, aside); });
+  unclear = (unknown.length > 0 || (last.length > 1 && last[0].order === last[1].order)) && (lacks || !installedVersion(p));
+  if (unclear) { say("note", "nothing was put back into " + p.install + ", because it is not clear which of these was the last there: " + names(unknown.concat(old))); return; }
+  var tried = last.length > 0 && missing(p, last[0]), program = tried && holdsProgram(last[0]);
+  if (tried) { sameDir(p); putBack(p, last[0]); }
+  if (!program && !installedVersion(p) && old.some(holdsProgram)) say("note", "nothing was put back into " + p.install + ". A program from before is kept in: " + names(old.filter(holdsProgram)));
+}
+function names(list) { return list.map(function (aside) { return aside.dir + " (" + (aside.unknown || "from " + aside.action) + ")"; }).join(", "); }
+function holdsProgram(aside) { return !!lstat(path.join(aside.dir, "node_modules")); }
+// Whether install lacks what is in there. With the program itself in there, one that is in install now is a newer one, which was put there last and so is complete.
+function missing(p, aside) {
+  if (holdsProgram(aside)) return !installedVersion(p);
+  return NAMES.some(function (name) { return lstat(path.join(aside.dir, name)) && !lstat(path.join(p.install, name)); });
+}
+// Deletes such folders, but not the only program there is (unless it is being uninstalled), nor data the config names. What stays is marked as kept and said. Never fails.
+function sweep(p, uninstalled) {
+  onlyNote("what an earlier action set aside in " + p.state, function () {
+    asides(p).forEach(function (aside) {
+      if (!aside.gone && !aside.unknown && !uninstalled && (unclear || (holdsProgram(aside) && !installedVersion(p)))) return;
+      giveUp(p, aside);
+    });
+  });
+}
+// The end of one such folder that is not needed any more. Never fails.
+function giveUp(p, aside) {
+  try {
+    if (aside.unknown) fail("stepFailed", aside.unknown);
+    sameDir(p);
+    checkHeld(p, aside.dir);
+    commit(p, aside);
+  } catch (e) {
+    say("note", aside.dir + " was not deleted: " + e.message);
+    if (!aside.gone && !aside.unknown) keepAside(aside);
+  }
+}
 
 // ---- Locks ----
 
@@ -230,7 +489,7 @@ function busyError(e) { return (e.errcode & 255) === 5; }
 function takeLock(file, table) {
   var stat = lstat(file), Database = sqlite();
   if (stat && (!stat.isFile() || stat.uid !== process.getuid())) notOurs(file);
-  var db = new Database(file);
+  var db = new Database(inRoot(file));
   try { db.exec("PRAGMA busy_timeout=" + LOCK_WAIT_MS + "; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE IF NOT EXISTS " + table + "; COMMIT;"); }
   catch (e) { db.close(); if (busyError(e)) return null; throw e; }
   held.push(db);
@@ -369,8 +628,8 @@ async function build(p, lock, node, npm, spec) {
   if (!npm) fail("noNpm", "There is no npm next to " + node + " or on the PATH ssh commands get.");
   if (!lstat(p.install)) makeInstall(p);
   mayChange(p);
-  settleProgram(p);
-  discard(p, [p.previous]);
+  sweep(p);
+  discard(p, ["next"]);
   fs.mkdirSync(p.next, { mode: 448 });
   fs.writeFileSync(path.join(p.next, "package.json"), JSON.stringify({ name: MANIFEST_NAME, private: true }) + "\n", { flag: "wx" });
   var env = Object.assign({}, process.env, { PATH: path.dirname(node) + ":" + (process.env.PATH || "/usr/bin:/bin") });
@@ -390,20 +649,26 @@ async function build(p, lock, node, npm, spec) {
     fs.writeFileSync(p.nextLauncher, "#!/bin/sh\n" + LAUNCHER_MARK + "\n# node=" + node + "\nexec " + quote(node) + " " + quote(programIn(p.modules)) + " \"$@\"\n", { flag: "wx", mode: 448 });
   } catch (e) {
     // Unless something of npm still writes there: then the next install does it.
-    if (!lock.prepare("SELECT id FROM work").get()) tidy(p, []);
+    if (!lock.prepare("SELECT id FROM work").get()) tidy(p);
     throw e;
   }
 }
-// Puts what build made in place, by renames alone. The program before it stays in node_modules.previous for the caller to delete.
+// Puts what build made in place, by renames alone, and returns what was there before, set aside. Fails with everything where it was.
 function swap(p) {
   mayChange(p);
   if (inUse(p)) notKept(p);
-  if (lstat(p.modules)) fs.renameSync(p.modules, p.previous);
-  fs.renameSync(p.nextModules, p.modules);
-  fs.renameSync(p.nextLauncher, p.launcher);
-  // For a person who looks with npm ls; every install starts without them.
-  ["package.json", "package-lock.json"].forEach(function (name) { if (lstat(path.join(p.next, name))) fs.renameSync(path.join(p.next, name), path.join(p.install, name)); });
-  sayInstalled(p);
+  // npm's own two files are for a person who looks with npm ls; every install starts without them. The program is last: with it in place, all of the new one is.
+  var names = ["package.json", "package-lock.json", "nimbalyst-node", "node_modules"], aside = setAside(p, names);
+  try {
+    names.forEach(function (name) {
+      var from = path.join(p.next, name), to = path.join(p.install, name);
+      if (!lstat(from) && FOLDERS.concat("nimbalyst-node").indexOf(name) < 0) return;
+      if (lstat(to)) notOurs(to);
+      fs.renameSync(from, to);
+      aside.placed.push(name);
+    });
+  } catch (e) { putBack(p, aside); throw e; }
+  return aside;
 }
 function sayInstalled(p) {
   say("installedVersion", installedVersion(p));
@@ -459,13 +724,15 @@ async function kept(p) {
   return false;
 }
 
+// Whether there was one to stop.
 async function stopHost(p) {
-  if (!(await kept(p))) { say("stopped", "notRunning"); return; }
+  if (!(await kept(p))) { say("stopped", "notRunning"); return false; }
   if (gone) fail("cancelled", "The connection ended before the host was stopped.");
   var reply = await ask(p, "stop", STOP_WAIT_MS + REAP_MS + ASK_MS);
   // No answer can also mean that it ended by itself just now.
   if (reply ? reply.stopped !== true : await kept(p)) fail("hostDidNotStop", "The host in " + p.state + " did not end.");
   say("stopped", "yes");
+  return true;
 }
 
 function printLog(p, from) {
@@ -482,7 +749,7 @@ function launchKeeper(p, authority) {
   var env = Object.assign({}, process.env);
   delete env.NIMBALYST_BRIDGE;
   sameDir(p);
-  var log = fs.openSync(p.log, "a", 384);
+  var log = openLog(p);
   // detached: libuv calls setsid() in the child, on Linux and macOS alike, so the keeper leads a session of its own
   // with no terminal and is not in the ssh session. Nothing of the ssh connection stays open in it.
   var child = cp.spawn(process.execPath, process.execArgv.concat("--", "keeper", run, p.state, authority), { cwd: p.state, env: env, detached: true, stdio: ["ignore", log, log, "pipe"] });
@@ -510,9 +777,7 @@ async function start(p, authority) {
     return true;
   }
   if (await already()) return;
-  var there = checkInstall(p);
-  if (there) settleProgram(p);
-  if (!there || !installedVersion(p) || !lstat(p.launcher)) fail("notInstalled", "Nimbalyst has not installed a host in " + p.state + ".");
+  if (!checkInstall(p) || !installedVersion(p) || !lstat(p.launcher)) fail("notInstalled", "Nimbalyst has not installed a host in " + p.state + ".");
   if (!lstat(p.config)) fail("noConfig", "There is no " + p.config + ".");
   var log = lstat(p.log), from = log ? log.size : 0, said;
   // Another keeper may be ending, or be about to have its host listening.
@@ -537,7 +802,7 @@ async function look(dir) {
   var p = paths(fs.realpathSync.native(dir)), ours = false;
   say("stateDirReal", p.state);
   try { ours = checkInstall(p); } catch (e) { if (!(e instanceof Failure)) throw e; }
-  if (ours && installedVersion(p)) sayInstalled(p);
+  if (ours && installedVersion(p)) { sayInstalled(p); sayPrograms(p.modules); }
   if (lstat(p.config)) say("config", "present");
   var working = peek(p.setupLock, function (db) { return unfinished(db.prepare("SELECT * FROM work").get(), bootIdentity()).length > 0; });
   say("working", working ? "yes" : "no");
@@ -556,17 +821,17 @@ async function setup(p, lock, node, npm, spec) {
     return true;
   }
   stage("install");
-  var there = checkInstall(p);
+  checkInstall(p);
   checkProtected(p);
-  if (there) settleProgram(p);
   if (!(await leftRunning())) {
     await build(p, lock, node, npm, spec);
     // Again: a person can have started one from there while npm ran.
-    if (await leftRunning()) tidy(p, []);
-    else {
-      swap(p);
-      tidy(p, [p.previous]);
+    if (!(await leftRunning())) {
+      var before = swap(p);
+      sayInstalled(p);
+      giveUp(p, before);
     }
+    tidy(p);
   }
   configure(p);
   await start(p, "person");
@@ -584,54 +849,74 @@ async function update(p, lock, node, npm, spec) {
     mayChange(p);
     stage("stop");
     await stopHost(p);
-  } catch (e) { tidy(p, []); throw e; }
-  // The host is down from here until it has started: renames only, and the old program is deleted afterwards.
-  var failure = null;
-  try { swap(p); } catch (e) { failure = e; say("stageFailed", "install"); }
-  // Puts the old program back first, when the new one is not in place.
+  } catch (e) { tidy(p); throw e; }
+  // The host is down from here until it has started: renames only. The old program is kept until the new one's host serves.
+  var failure = null, before = null;
+  try { before = swap(p); } catch (e) { failure = e; }
+  if (before) {
+    try {
+      await start(p, "person");
+      checkHeld(p, before.dir);
+    } catch (e) {
+      failure = e;
+      say("note", "the new program is not used: " + e.message);
+      // Its host can be running and not answer. Without its end the old program cannot come back, and the new one stays.
+      try { if (await kept(p)) { stage("stop"); await stopHost(p); } }
+      catch (again) {
+        keepAside(before);
+        say("note", "the program from before is in " + before.dir + ", because the new one's host could not be stopped: " + again.message);
+        sayInstalled(p);
+        current = "start";
+        throw failure;
+      }
+      putBack(p, before);
+    }
+  }
+  if (!failure) { sayInstalled(p); giveUp(p, before); tidy(p); return; }
+  say("stageFailed", "install");
+  await startAgain(p);
+  tidy(p);
+  current = "install";
+  throw failure;
+}
+
+// The host that was stopped for an action which then left the program as it was.
+async function startAgain(p) {
   try { await start(p, "person"); }
-  catch (e) {
-    if (!failure) throw e;
-    say("note", "the host that was there did not start again: " + e.message);
-    say("stageFailed", "start");
-  } finally { tidy(p, [p.previous]); }
-  if (failure) { current = "install"; throw failure; }
+  catch (e) { say("note", "the host that was there did not start again: " + e.message); say("stageFailed", "start"); }
 }
 
 async function uninstall(p) {
   stage("stop");
-  var there = checkInstall(p);
-  if (there) { checkProtected(p); await stopHost(p); }
+  var there = checkInstall(p), stopped = false;
+  if (there) { checkProtected(p); stopped = await stopHost(p); }
   stage("uninstall");
-  if (!there) { say("uninstalled", "nothing"); return; }
+  if (!there) { sweep(p, true); say("uninstalled", "nothing"); return; }
   if (inUse(p)) notKept(p);
-  say("note", "deleting the program in " + p.install);
-  discard(p, [p.modules, p.previous]);
-  // The folders are gone with that. One of those names that is there again is someone else's and stays.
-  p.parts.forEach(function (part) {
-    if (p.folders.indexOf(path.basename(part)) >= 0) return;
-    mayChange(p);
-    fs.rmSync(part, { force: true });
-  });
-  // The manifest stays with anything else in there, so the folder is still known as setup's.
-  var others = fs.readdirSync(p.install).filter(function (name) { return name !== path.basename(p.manifest); });
-  if (others.length) say("note", "keeping " + p.install + ", which holds other files: " + others.slice(0, 5).join(", "));
-  else {
-    // Out of the way under another name first: an install folder without its manifest would be taken for someone else's.
-    var old = fs.mkdtempSync(path.join(p.state, ".nimbalyst-install-"));
-    fs.renameSync(p.install, old);
-    fs.unlinkSync(path.join(old, path.basename(p.manifest)));
-    fs.rmdirSync(old);
+  // The older ones first: after an uninstall that is killed, none of them may be taken for the program that is missing.
+  sweep(p);
+  // Once it is uninstalled, what is left to do can only leave something behind.
+  try { discard(p, NAMES, "deleting the program that was in " + p.install); }
+  catch (e) {
+    // Refused with the program whole: the host that was stopped for this runs again, as after an update that could not go on.
+    if (stopped && installedVersion(p)) {
+      say("stageFailed", "uninstall");
+      await startAgain(p);
+      current = "uninstall";
+    }
+    throw e;
   }
+  sweep(p, true);
   say("uninstalled", "yes");
 }
 
 async function act(dir, node, npm, spec, authority) {
-  if (action === "setup" && !lstat(dir)) { fs.mkdirSync(dir, { recursive: true, mode: 448 }); say("note", "created " + dir); }
+  if (action === "setup" && !lstat(dir)) { fs.makeStateDir(dir); say("note", "created " + dir); }
   var p = paths(checkedDir(dir));
   // Again under the lock; here so that a refusal leaves not even a lock file.
-  if (action === "setup") { checkInstall(p); checkProtected(p); }
+  if (action === "setup" && !asides(p).length) { checkInstall(p); checkProtected(p); }
   var lock = takeSetupLock(p);
+  settle(p);
   if (action === "setup") await setup(p, lock, node, npm, spec);
   else if (action === "update") await update(p, lock, node, npm, spec);
   else if (action === "start") await start(p, authority === "connect" ? "connect" : "person");
@@ -680,7 +965,7 @@ async function keep(state, authority) {
   if (old && !old.isSocket()) notOurs(p.keeperSocket);
   if (old) fs.unlinkSync(p.keeperSocket);
   // Private to this user: the script sets the umask.
-  await new Promise(function (resolve, reject) { server.once("error", reject); server.listen(p.keeperSocket, resolve); });
+  await new Promise(function (resolve, reject) { server.once("error", reject); server.listen(inRoot(p.keeperSocket), resolve); });
 
   var how = null, end;
   var ended = new Promise(function (resolve) { end = function (text) { if (how === null) { how = text; resolve(); } }; });

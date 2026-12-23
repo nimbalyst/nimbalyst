@@ -254,8 +254,11 @@ export function missingAgentsFrom(facts: Record<string, string>): string[] {
 
 const whole = (value: string | undefined): number | null => (value !== undefined && /^\d{1,15}$/.test(value) ? Number(value) : null);
 
-export function lookFrom(facts: Record<string, string>): HostLook {
+/** All that the machine said; `problem` is for the caller, who knows which `node` was asked for. */
+export function lookFrom(facts: Record<string, string>): Omit<HostLook, 'problem'> {
   const text = (key: string) => (facts[key] ? printableExcerpt(facts[key], 1_024) : null);
+  // Goes into a command a person runs, so it is the whole path as the machine gave it, or none.
+  const program = (key: string) => (facts[key]?.startsWith('/') && text(key) === facts[key] ? facts[key] : null);
   const nodePath = text('node');
   const npmPath = text('npm');
   const oneOf = <T extends string>(key: string, values: readonly T[]): T | null => values.find((value) => value === facts[key]) ?? null;
@@ -271,6 +274,7 @@ export function lookFrom(facts: Record<string, string>): HostLook {
     npm: npmPath ? { path: npmPath, version: text('npmVersion') } : null,
     installedVersion: text('installedVersion'),
     missingAgents: missingAgentsFrom(facts),
+    programs: { claude: program('claudeProgram'), codex: program('codexProgram') },
     config: facts.config === 'present',
     host: oneOf('host', ['serving', 'notServing']) ?? 'unknown',
     hostFrom: oneOf('hostFrom', ['setup', 'other']),

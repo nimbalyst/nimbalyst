@@ -10,7 +10,8 @@ import { atom, type Getter } from 'jotai';
 import { atomFamily } from '../debug/atomFamilyRegistry';
 import { activeWorkspacePathAtom } from './openProjects';
 import { EMPTY_HOST_INTENTS, type HostIntentsState } from '../../components/UnifiedAI/hostSessionOutbox';
-import type { HostRouteView, HostSessionListState, HostSessionRowData } from '../../components/AgenticCoding/hostGroupView';
+import type { HostSetupState } from '../../../shared/remoteHostSetup';
+import type { HostProviderStatusLike, HostRouteView, HostSessionListState, HostSessionRowData } from '../../components/AgenticCoding/hostGroupView';
 import type { RemoteHostInFlight } from '../../components/Settings/panels/remoteHostCardView';
 
 /** Prompts this window sent to a host session, per session key (memory only, see `hostSessionOutbox.ts`). */
@@ -21,6 +22,12 @@ export const hostRouteIdsAtom = atom<string[]>([]);
 
 /** One host's label and connection, updated by `remote-hosts:status-changed`. */
 export const hostRouteAtom = atomFamily((_routeId: string) => atom<HostRouteView | null>(null));
+
+/** What main publishes about setting up one host's machine (`remote-hosts:setup-changed`); null until this window has heard. */
+export const hostSetupAtom = atomFamily((_routeId: string) => atom<HostSetupState | null>(null));
+
+/** The agents one host reported, as last asked for by the settings page; null until then. */
+export const hostProvidersAtom = atomFamily((_routeId: string) => atom<HostProviderStatusLike[] | null>(null));
 
 /** One host's session list as last fetched. */
 export const hostSessionListAtom = atomFamily((_routeId: string) => atom<HostSessionListState>({ phase: 'loading' }));

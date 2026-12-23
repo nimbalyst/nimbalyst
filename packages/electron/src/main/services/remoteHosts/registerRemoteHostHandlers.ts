@@ -159,7 +159,15 @@ export function registerRemoteHostHandlers(isPackaged: boolean = app.isPackaged)
   // file it answers without creating the service, a store or a client.
   safeHandle('remote-hosts:list', async () => (hostListExists() ? connections().list() : []));
   safeHandle('remote-hosts:status', async (_event, routeId: string) => connections().status(requireString(routeId, 'routeId')));
-  safeHandle('remote-hosts:remove', async (_event, routeId: string) => connections().remove(requireString(routeId, 'routeId')));
+  // `uninstall`: the program setup put on that machine goes first, and the host stays in the list when that does not work.
+  safeHandle('remote-hosts:remove', async (_event, routeId: string, input?: { uninstall?: unknown; node?: unknown }) => {
+    const id = requireString(routeId, 'routeId');
+    if (input?.uninstall === true) {
+      const kept = await getHostSetup().uninstallFirst(id, input.node === undefined ? {} : { node: requireString(input.node, 'node') });
+      if (kept) return kept;
+    }
+    return connections().remove(id);
+  });
   safeHandle('remote-hosts:retry', async (_event, routeId: string) => {
     const id = requireString(routeId, 'routeId');
     // Asking to connect also asks for an installed host to be started, if the next attempt finds none running.
@@ -175,6 +183,8 @@ export function registerRemoteHostHandlers(isPackaged: boolean = app.isPackaged)
       return getHostSetup().act(requireString(routeId, 'routeId'), action, node === undefined ? {} : { node });
     });
   }
+  // The page's own look, which nobody pressed for: main says whether one is due.
+  safeHandle('remote-hosts:setup-look-by-itself', async (_event, routeId: string): Promise<boolean> => getHostSetup().lookByItself(requireString(routeId, 'routeId')));
   // The confirmation names the host the card showed; main refuses (a typed reply) if the route reaches another now.
   safeHandle('remote-hosts:confirm-replaced-host', async (_event, routeId: string, hostId: string) => connections().confirmReplacedHost(requireString(routeId, 'routeId'), requireString(hostId, 'hostId')));
   safeHandle('remote-hosts:list-sessions', async (_event, routeId: string) => connections().listSessions(requireString(routeId, 'routeId')));

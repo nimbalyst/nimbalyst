@@ -20,7 +20,8 @@ import type { HostPipe } from '@nimbalyst/runtime/sync/hostSession/pipe';
 import { createHostConnections, type HostConnections, type HostConnectionsDeps, type HostSessionSnapshot } from '../../../../main/services/remoteHosts/HostConnections';
 import { createMemoryHostList } from '../../../../main/services/remoteHosts/hostList';
 import { startLocalHostLab, type LocalHostLab } from '../../../../main/services/remoteHosts/__tests__/localHostLab';
-import { refreshHostSessions } from '../../../store/listeners/remoteHostListeners';
+import { refreshHostProviders, refreshHostSessions, refreshHostSetup } from '../../../store/listeners/remoteHostListeners';
+import { hostProvidersAtom, hostRouteAtom, hostSetupAtom } from '../../../store/atoms/hostSessions';
 import { initRemoteSessionListeners, remoteSessionSnapshotAtom } from '../../../store/listeners/remoteSessionViews';
 
 /**
@@ -353,6 +354,34 @@ describe('host groups in the session list', () => {
  * memory pipes. Each route owns its rows, selections and watches; removing
  * one ends what it owns and nothing of the other's.
  */
+describe('what main publishes about setting up a machine', () => {
+  it('reaches the route\'s card, a reply asked for earlier never replaces it, and nothing is written for a route that is gone', async () => {
+    let answer!: (state: unknown) => void;
+    handlers['remote-hosts:list'] = () => [{ routeId: 'rh_1', label: 'box', status: { state: 'ready', binding: {} }, installed: { version: '0.1.0', at: 1 } }];
+    handlers['remote-hosts:setup-state'] = () => new Promise((resolve) => { answer = resolve; });
+    stopListeners = initRemoteHostListeners();
+    await act(async () => {});
+    expect(store.get(hostRouteAtom('rh_1'))).toMatchObject({ installed: { version: '0.1.0' } });
+    const publish = (routeId: string, id: number) => channelListeners.get('remote-hosts:setup-changed')!({ routeId, run: { id } });
+    const late = refreshHostSetup('rh_1');
+    publish('rh_1', 2);
+    answer({ routeId: 'rh_1', run: { id: 1 } });
+    await late;
+    expect(store.get(hostSetupAtom('rh_1'))).toMatchObject({ run: { id: 2 } });
+    publish('rh_9', 1);
+    expect(store.get(hostSetupAtom('rh_9'))).toBeNull();
+
+    let providers!: (reply: unknown) => void;
+    handlers['remote-hosts:list-providers'] = () => new Promise((resolve) => { providers = resolve; });
+    const asked = refreshHostProviders('rh_1');
+    removedListener!({ routeId: 'rh_1' });
+    providers({ providers: [{ provider: 'openai-codex', installed: true, signIn: 'notSignedIn' }] });
+    await asked;
+    publish('rh_1', 3);
+    expect([store.get(hostSetupAtom('rh_1')), store.get(hostProvidersAtom('rh_1'))]).toEqual([null, null]);
+  });
+});
+
 describe('two routes to one host, through the real main service (G34)', () => {
   const routeCleanups: Array<() => Promise<void> | void> = [];
   afterEach(async () => {

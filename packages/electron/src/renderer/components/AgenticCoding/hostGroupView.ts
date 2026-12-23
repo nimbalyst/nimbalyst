@@ -9,6 +9,7 @@
  */
 
 import type { HostConnectionView } from '../UnifiedAI/hostSessionStatus';
+import type { HostInstall } from '../../../shared/remoteHostSetup';
 
 export interface HostRouteView {
   routeId: string;
@@ -36,6 +37,8 @@ export interface HostRouteView {
   earlierHostsUnsent?: boolean;
   /** Main acts on Retry in this state (main's `retryActs`); the page offers Retry exactly then. */
   retryActs?: boolean;
+  /** Nimbalyst's setup installed the host this route runs, and which version. */
+  installed?: HostInstall;
 }
 
 /** One host session as the list shows it (from `remote-hosts:list-sessions`). */
