@@ -767,16 +767,29 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
     expect(existsSync(join(m.state, 'ran'))).toBe(false);
   });
 
-  it.for([['in the old program', 'node_modules'], ['only in the new one', 'node_modules.new']] as const)('asks once more before the program an update replaced is given up: data %s', async ([, where], context) => {
+  it.for([['only in the old program', 'old'], ['in both', 'both'], ['only in the new one', 'new']] as const)('asks once more before the program an update replaced is given up: data %s', async ([, where], context) => {
     // The host that starts is a person's moment too: here they name a file in the config that was in the program all along, or that the new host has just made.
     const m = machine(context);
     await m.run('setup');
     const [old, inside] = [join(m.install, 'node_modules/old'), join(m.install, 'node_modules/data/db.sqlite')];
     writeFileSync(old, '');
-    if (where === 'node_modules') { mkdirSync(join(m.install, 'node_modules/data')); writeFileSync(inside, 'sessions'); }
-    writeFileSync(join(m.state, 'on-start.js'), MOVES_DATA('install/node_modules/data/db.sqlite').replace("'sessions'", "'new'"));
+    if (where !== 'new') { mkdirSync(join(m.install, 'node_modules/data')); writeFileSync(inside, 'sessions'); }
+    writeFileSync(join(m.state, 'on-start.js'), where === 'old' ? `require('fs').writeFileSync(__dirname + '/config.json', '{ "databasePath": "./install/node_modules/data/db.sqlite" }');`
+      : MOVES_DATA('install/node_modules/data/db.sqlite').replace("'sessions'", "'new'"));
     const update = await m.run('update');
-    if (where === 'node_modules') {
+    if (where === 'both') {
+      // Not the same data (R9-01): what the config names now is in the new program and stays there, and so does what the old one has.
+      expect(update.facts, update.stdout).toMatchObject({ outcome: 'failed', reason: 'protectedData', failedStage: 'start', started: 'already', installedVersion: '0.1.0', message: expect.stringContaining(`is inside ${join(m.install, 'node_modules')},`) });
+      expect(update.facts).not.toHaveProperty('stageFailed');
+      expect(readFileSync(inside, 'utf8')).toBe('new');
+      const [left, ...more] = leftovers(m.state);
+      expect(more).toEqual([]);
+      expect(readFileSync(join(m.state, left, 'node_modules/data/db.sqlite'), 'utf8')).toBe('sessions');
+      expect((await m.lastHost()).alive()).toBe(true);
+      return;
+    }
+    if (where === 'old') {
+      expect(readFileSync(inside, 'utf8')).toBe('sessions');
       // Given back with the program it is in, whose host serves again.
       expect(update.facts).toMatchObject({ outcome: 'failed', reason: 'protectedData', stageFailed: 'install', failedStage: 'install', started: 'yes' });
       expect(update.facts).not.toHaveProperty('installedVersion');
@@ -786,7 +799,7 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
       expect(update.facts).toMatchObject({ outcome: 'ok', started: 'yes', installedVersion: '0.1.0' });
       expect(readFileSync(inside, 'utf8')).toBe('new');
     }
-    expect(existsSync(old)).toBe(where === 'node_modules');
+    expect(existsSync(old)).toBe(where === 'old');
     expect(leftovers(m.state)).toEqual([]);
     expect((await m.lastHost()).alive()).toBe(true);
   });
@@ -1336,19 +1349,20 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
     expect(stubborn.alive()).toBe(false);
   });
 
-  it('deletes nothing that has come to be where its own socket was, at the end or before it makes a new one', async (context) => {
-    const m = machine(context);
+  it.for(['as the host ran', 'before the keeper had looked at it'] as const)('deletes nothing that has come to be where its own socket was %s, at the end or before it makes a new one', async (when, context) => {
+    const LISTENS = 'server.listen(inRoot(p.keeperSocket), resolve); });\n', atOnce = when !== 'as the host ran';
+    const m = machine(context, atOnce ? { replace: (root) => [LISTENS, `${LISTENS}  try { require("fs").writeFileSync("${root}/replaced", "", { flag: "wx" }); require("fs").rmSync(p.keeperSocket); require("fs").writeFileSync(p.keeperSocket, "mine"); } catch (e) { /* only the first time */ }\n`] } : {});
     await m.run('setup');
     const host = await m.stub('host'), socket = join(m.state, 'keep.sock');
-    rmSync(socket);
-    writeFileSync(socket, 'mine');
+    if (atOnce) expect(readFileSync(socket, 'utf8')).toBe('mine');
+    else { rmSync(socket); writeFileSync(socket, 'mine'); }
     host.tell('crash');
     await m.free(join(m.state, 'keeper.lock'));
     // Until the keeper has ended, however it does.
     for (const until = Date.now() + 10_000; Date.now() < until;) { try { process.kill(host.ppid, 0); } catch { break; } await new Promise((resolve) => setTimeout(resolve, 20)); }
     expect(() => process.kill(host.ppid, 0)).toThrow();
     expect(readFileSync(socket, 'utf8')).toBe('mine');
-    expect(readFileSync(join(m.state, 'host.log'), 'utf8')).toContain(`${socket} is not this process's any more`);
+    expect(readFileSync(join(m.state, 'host.log'), 'utf8').split(`${socket} is not this process's any more`)).toHaveLength(2);
     const refused = await m.run('start', { authority: 'connect' });
     expect(refused.facts).toMatchObject({ outcome: 'failed', reason: 'notOurDirectory', message: expect.stringContaining(socket) });
     expect(readFileSync(socket, 'utf8')).toBe('mine');
@@ -1875,6 +1889,30 @@ describe('what the config names as data (R4-01)', () => {
     const other = names('./.NIMBALYST-OLD-now/node_modules/data/db.sqlite');
     // Where it exists by that name as well, the disk says so whatever the rule.
     expect(other).toEqual([null, folds || existsSync(join(p.state, '.NIMBALYST-OLD-now')) ? 'protectedData' : null]);
+  });
+
+  it.for([['either case', 'once', true], ['one case', 'once', false], ['either case', 'each time', true], ['one case', 'each time', true]] as const)('does not take a config that is saved as it looks for another case of its name: %s, saved %s (R9-02)', ([rule, how, folds]) => {
+    let looks = 0, at = 0;
+    const save = (config: string) => {
+      if (++looks !== at && how === 'once') return;
+      writeFileSync(`${config}-save`, readFileSync(config));
+      renameSync(`${config}-save`, config);
+    };
+    const { helper, p } = installed(undefined, { lstatSync: (file: string, ...more: []) => {
+      if (basename(file) !== 'CONFIG.JSON') return lstatSync(file, ...more);
+      const config = join(dirname(file), 'config.json');
+      // Between the look at one name and the look at the other.
+      save(config);
+      if (rule === 'one case') throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return lstatSync(config, ...more);
+    } });
+    const now = join(p.state, '.nimbalyst-old-now');
+    mkdirSync(now);
+    renameSync(p.modules, join(now, 'node_modules'));
+    writeFileSync(p.config, JSON.stringify({ databasePath: './install/NODE_MODULES/data/db.sqlite' }));
+    // Once: at each of the looks in turn, as only one of them decides.
+    do { looks = 0; at++; expect(refusal(() => helper.checkHeld(p, now)), `look ${at}`).toBe(folds ? 'protectedData' : null); } while (how === 'once' && looks >= at);
+    expect(at).toBeGreaterThan(how === 'once' ? 5 : 0);
   });
 
   it('deletes nothing once the state directory is open to others or leads somewhere else', () => {

@@ -232,9 +232,16 @@ function personsOwn(p) {
   return [["The config file " + p.config, p.config]].concat(dataPaths(fs.readFileSync(p.config, "utf8")).map(function (data) { return ["The " + data[0] + " in " + p.config, path.resolve(p.state, data[1]), data[0]]; }));
 }
 // Whether names that differ only in case are one file here, as the file system of the state directory shows with the config, which is there when a path in it is compared. When it does not show, they count as one.
+// A save can put another file in the config's place at any moment, so "not the same" counts only between two looks that found the same config.
 function foldsCase(p) {
-  var is = identityOf(p.config);
-  return is === null || is === identityOf(path.join(p.state, path.basename(p.config).toUpperCase()));
+  for (var tries = 0; tries < 3; tries++) {
+    try {
+      var is = identityOf(p.config), other = identityOf(path.join(p.state, path.basename(p.config).toUpperCase()));
+      if (is !== null && is !== other && is === identityOf(p.config)) return false;
+      if (is !== null && is === other) return true;
+    } catch (e) { /* it went between two looks */ }
+  }
+  return true;
 }
 // Both ways, for the letters that have a second small or capital one; and a letter and its accent are one name or two there.
 function folded(name) { return name.normalize("NFD").toUpperCase().toLowerCase().normalize("NFD"); }
@@ -402,11 +409,11 @@ function staysAside(p, aside) {
   var where = aside.dir, data = null, why;
   try {
     data = namedIn(p, where);
-    // Or in the new program, which has to go first: only what is not in the old one too, where it was before.
+    // Or in the new program, which has to go first. What is there now counts, also when the old one has something by that name: that is not the same data.
     if (!data) personsOwn(p).forEach(function (each) {
       (aside.placed || []).forEach(function (name) {
         var part = path.join(p.install, name), rest = under(p, each[1], part);
-        if (!data && rest !== null && lstat(path.join(part, rest)) && !lstat(path.join(aside.dir, name, rest))) { data = each; where = part; }
+        if (!data && rest !== null && lstat(path.join(part, rest))) { data = each; where = part; }
       });
     });
     if (!data) return null;
@@ -672,6 +679,7 @@ var WORK = "work (id INTEGER PRIMARY KEY, boot TEXT, pgid INTEGER, leader TEXT);
 // What is written on a machine is in this format. Raise it when the meaning of a mark or a prefix changes, the set of managed names, the order of recovery,
 // what a commit or its number means, or any rule that an older helper could break. Not for messages, bounds, facts the card reads, or fields and tables
 // that an older helper safely ignores. It is the lock database's user_version, in every format, so that any helper can read it before anything else.
+// That database stays in the journal mode it has now: a helper that finds a higher number must be able to read it without SQLite writing anything, and in another mode it is not.
 var FORMAT = 1;
 function checkFormat(db) {
   var its = Number(db.prepare("PRAGMA user_version").get().user_version);
@@ -1029,7 +1037,7 @@ async function update(p, lock, node, npm, spec) {
 // The host that was stopped for an action which then left the program as it was.
 async function startAgain(p) {
   try { await start(p, "person"); }
-  catch (e) { say("note", "the host that was there did not start again: " + e.message); say("stageFailed", "start"); }
+  catch (e) { say("note", "the host did not start again: " + e.message); say("stageFailed", "start"); }
 }
 
 async function uninstall(p) {
@@ -1112,7 +1120,12 @@ async function keep(state, authority) {
   // Private to this user: the script sets the umask.
   await new Promise(function (resolve, reject) { server.once("error", reject); server.listen(inRoot(p.keeperSocket), resolve); });
   // server.close deletes whatever has that name, so at the end only while it is still this one. Its number is not used again as long as it is open.
-  var bound = identityOf(p.keeperSocket);
+  // What is no socket of this user's by now is not this one: then nothing there is ever its to delete.
+  var bound = null;
+  try {
+    var made = fs.lstatSync(p.keeperSocket, { bigint: true });
+    if (made.isSocket() && Number(made.uid) === process.getuid()) bound = identity(made);
+  } catch (e) { /* it is gone */ }
   function stillBound() { try { return bound !== null && identityOf(p.keeperSocket) === bound; } catch (e) { return false; } }
 
   var how = null, end;
