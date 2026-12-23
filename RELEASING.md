@@ -211,6 +211,8 @@ Publishing uses npm Trusted Publishing (OIDC) from the `npm-publish` environment
 
 Settings > Remote hosts can install the host on a machine itself ("Set up this host"). It runs that machine's `npm install` of `@nimbalyst/agent-host` at the version in `packages/node/package.json`, so a desktop release must not go out before that version is on npm: until then Set up ends in npm's not-found error for everyone. Check with `npm view @nimbalyst/agent-host version` before tagging a desktop release that changed `packages/node/package.json`.
 
+Setup keeps a format number on the remote machine (`FORMAT` in `packages/electron/src/main/services/remoteHosts/hostSetupHelper.ts`). A desktop that finds a higher number than its own refuses to set up, update, uninstall or start the host there and tells the person to update Nimbalyst; it still connects to a host that is running. Raising the number therefore locks every older desktop out of those actions on that machine, so raise it only when the comment at the constant says to, and say so in the release notes.
+
 ## Troubleshooting
 
 ### Release Notes Not Appearing in GitHub Release
