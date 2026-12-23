@@ -14,9 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+- Remote hosts (alpha): a host's session list keeps its rows, status badges and titles current by itself while its group is shown. A new session the host has not made yet is listed in its group, with Send again once connected.
+- Remote hosts (alpha): a prompt to a host session now runs with the host's default effort and model unless you choose one in the composer. It previously sent effort "high" every time. The composer shows "Default" and the planning tag for Claude Code sessions.
+- Remote hosts (alpha): an older Nimbalyst no longer opens or rewrites a host's saved state written by a newer version. That host shows as unavailable there and can be removed.
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Remote hosts (alpha): an answered question or plan card on a host session could show "Closed" for a moment before its result. It now goes from "Answer sent" to the result, except for an answer given from another device against a host installed before this change.
 - `/restart` resumes the session that requested it even if you switch sessions or leave Nimbalyst before it quits.
 - A link to a local video file, alone on its line, now plays inline in markdown documents instead of showing "This video cannot be played here".
 - YouTube embeds in packaged desktop builds now send the Referer the player requires, which addresses "Error 153".

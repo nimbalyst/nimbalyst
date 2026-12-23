@@ -3,9 +3,11 @@ import { describe, expect, it } from 'vitest';
 import { type RemoteHostButtonId, commandsIn, dismissRemoteHostNotice, pushRemoteHostNotice, REMOTE_HOST_NOTICES_KEPT, removeConfirmText, remoteHostCardView, removedNoticeText, switchedNoticeText, switchRefusedNoticeText, actionFailedNoticeText, useNewHostConfirmText, type RemoteHostAction, type RemoteHostInFlight, type RemoteHostIntent, type RemoteHostNotice } from '../remoteHostCardView';
 import type { HostRouteView } from '../../../AgenticCoding/hostGroupView';
 import { retryActs } from '../../../../../main/services/remoteHosts/retryActs';
-import { STORE_IN_USE, storeOpenFailed } from '../../../../../shared/remoteHostSentences';
+import { laterPromises } from '../../../UnifiedAI/__tests__/cardWords';
+import { reasonGiven, STORE_IN_USE, storeOpenFailed } from '../../../../../shared/remoteHostSentences';
 import { bridgeFailure, classifySshExit, connectCancelledFailure, connectGivenUpFailure, noResponseFailure, sshMissing, validateSshAlias, type SshExitFacts } from '@nimbalyst/runtime/sync/hostSession/sshTransport';
-import { connectTimeoutMessage, hostIncompatibleMessage, storeUnreadableMessage } from '@nimbalyst/runtime/sync/hostSession/hostClient';
+import { connectTimeoutMessage, hostIncompatibleMessage } from '@nimbalyst/runtime/sync/hostSession/hostClient';
+import { HostStoreNewerFormatError } from '@nimbalyst/runtime/sync/hostSession/fileHostClientStore';
 import { openClientLinePipe, type ByteDuplex, type ClientFramingFailure, type HostRouteFailure } from '@nimbalyst/runtime/sync/hostSession/pipe';
 
 /**
@@ -73,15 +75,15 @@ const NO_MARKER: ClientFramingFailure = await (async () => {
 const BARE_FAILURES: Array<{ code: string; message: string }> = [
   { code: 'connectTimeout', message: connectTimeoutMessage() },
   { code: 'connectFailed', message: 'spawn ssh EACCES' },
-  { code: 'storeUnreadable', message: storeUnreadableMessage(ALIAS, 'EIO: i/o error.') },
+  { code: 'storeUnreadable', message: 'EIO: i/o error.' },
 ];
 const INCOMPATIBLE: Array<{ action: 'updateHost' | 'updateClient'; message: string }> = [
   { action: 'updateHost', message: exit({ stdout: 'unknown argument: bridge' }).message },
   { action: 'updateHost', message: hostIncompatibleMessage('updateHost', ALIAS) },
   { action: 'updateClient', message: hostIncompatibleMessage('updateClient', ALIAS) },
 ];
-/** Main's own store sentences. */
-const STORE_SENTENCES = [STORE_IN_USE, storeOpenFailed('EACCES: permission denied')];
+/** Main's own store sentences: in use, unreadable, and saved by a newer Nimbalyst (the store's own words for that). */
+const STORE_SENTENCES = [STORE_IN_USE, storeOpenFailed('EACCES: permission denied'), storeOpenFailed(new HostStoreNewerFormatError('/x', 2, undefined).message)];
 
 const IN_FLIGHT: Array<RemoteHostInFlight | null> = [null, 'retry', 'remove', 'useNewHost'];
 /** A confirmation this window opened (a local intent), as it may stand when another window's change arrives. */
@@ -106,6 +108,7 @@ function states(): Array<{ name: string; route: HostRouteView }> {
   out.push({ name: 'ready, other host name', route: route({ state: 'ready', binding: {} }, { hostName: 'build-01' }) });
   out.push({ name: 'idle', route: route({ state: 'idle' }) });
   out.push({ name: 'stopped', route: route({ state: 'stopped' }) });
+  out.push({ name: 'stopped after a removal that failed', route: route({ state: 'stopped', after: 'removalFailed' }) });
   out.push({ name: 'closed', route: route({ state: 'closed' }) });
   out.push({ name: 'replacedHost', route: route({ state: 'replacedHost', previousHostId: 'h1', hostId: 'h2' }) });
   for (const message of STORE_SENTENCES) out.push({ name: `storeUnavailable "${message}"`, route: route({ state: 'storeUnavailable', message }) });
@@ -125,8 +128,11 @@ function states(): Array<{ name: string; route: HostRouteView }> {
   const withOutbox: Array<{ name: string; route: HostRouteView }> = [];
   for (const { name, route: r } of out) {
     // [total, pending, of the rest belonging to no session]
-    for (const [total, pending, noSession] of [[1, 1, 0], [3, 1, 0], [2, 0, 0], [1, 0, 1], [3, 1, 1], [3, 0, 2]] as const) {
-      withOutbox.push({ name: `${name}, outbox ${total} (${pending} pending, ${noSession} with no session)`, route: { ...r, outbox: total, outboxPending: pending, outboxNoSession: noSession } });
+    for (const [total, pending, noSession] of [[1, 1, 0], [2, 2, 0], [3, 1, 0], [2, 0, 0], [1, 0, 1], [3, 1, 1], [3, 0, 2]] as const) {
+      // Main counts a pending request as idle only on a ready connection: it says there which it is not sending.
+      for (const idle of r.status.state === 'ready' ? new Set([0, 1, pending]) : [0]) if (idle <= pending) {
+        withOutbox.push({ name: `${name}, outbox ${total} (${pending} pending of which ${idle} idle, ${noSession} with no session)`, route: { ...r, outbox: total, outboxPending: pending, outboxNoSession: noSession, outboxIdle: idle } });
+      }
     }
   }
   return [...out, ...withOutbox];
@@ -250,6 +256,9 @@ describe('the Remote hosts card, by state, failure and action in flight', () => 
         for (const text of sentences) for (const control of CARD_CONTROLS) {
           if (control.words.test(text)) expect(control.buttons.some((b) => enabled.has(b)), `${where}: "${text}" points at a control not on the card`).toBe(true);
         }
+        // 4c. Nothing said of the state promises what the state does not make true. The confirmation is not among these:
+        // it says what a press would do, and is gone with the press.
+        for (const text of [view.line.text, view.action, view.hint, view.outboxLine?.text, view.busy]) if (text) expect(laterPromises(text, r.status.state), where).toEqual([]);
         // 4a. Where an instruction helps, it is there when its control is: the store in use says to quit the other
         // one, and to retry when Retry is on the card.
         if (r.status.state === 'storeUnavailable' && (r.status as { message: string }).message === STORE_IN_USE) {
@@ -266,16 +275,26 @@ describe('the Remote hosts card, by state, failure and action in flight', () => 
         expect(view.line.text, where).not.toMatch(/undefined|null|\[object/);
         const failure = (r.status as { lastFailure?: { message: string; action?: string; detail?: string } }).lastFailure;
         if (failure) {
-          expect(view.line.text, where).toContain(failure.message);
-          // The failure's action as published, and at most the card's own instruction after it.
-          if (failure.action) expect([failure.action, `${failure.action} Then retry.`], where).toContain(view.action);
+          // The route's own sentence as it is; what an error or a saved file said only as a quoted past cause.
+          if (failure.message === 'spawn ssh EACCES' || failure.message.startsWith('EIO')) expect(view.line.text, where).toContain(`The reason given was: “${failure.message}”`);
+          else expect(view.line.text, where).toContain(failure.message);
+          // The failure's action as published while the route is connecting, and at most the card's own instruction after
+          // it. Once it gave up, what the route does by itself is not true any more and is not said.
+          const action = r.status.state === 'connecting' ? failure.action : failure.action?.replace(/\s*Nimbalyst (?:keeps trying|reconnects and catches up by itself)\./, '');
+          if (action) expect([action, `${action} Then retry.`], where).toContain(view.action);
           else expect(view.action, where).toBeUndefined();
           expect(view.detail, where).toBe(failure.detail);
+          if (r.status.state !== 'connecting') expect(view.action ?? '', where).not.toMatch(/keeps trying|by itself/);
         }
+        // 5a. No label of a button drawn here gets through in a quoted cause, where it could point at a button that is gone.
+        for (const b of view.buttons.filter((x) => x.enabled)) expect(reasonGiven(`Press ${b.label} to go on.`), `${where}: ${b.label}`).toBe('');
         for (const command of view.commands) expect(view.action ?? '', where).toContain(`"${command}"`);
-        // 6. "Waiting to be sent" only where the client will send it by itself, and only about pending requests.
+        // 6. "Waiting to be sent" only where the client will send it by itself, and only about pending requests it is
+        // sending; one it is not sending on a ready connection is said to be not being sent, as the session's strip does.
         const pending = typeof r.outboxPending === 'number' ? r.outboxPending : 0;
-        expect(/waiting to be sent/.test(view.outboxLine?.text ?? ''), `${where}: "${view.outboxLine?.text}"`).toBe(clientSendsByItself(r) && pending > 0);
+        const idle = typeof r.outboxIdle === 'number' ? r.outboxIdle : 0;
+        expect(/waiting to be sent/.test(view.outboxLine?.text ?? ''), `${where}: "${view.outboxLine?.text}"`).toBe(clientSendsByItself(r) && pending > idle);
+        expect(/not being sent right now/.test(view.outboxLine?.text ?? ''), `${where}: "${view.outboxLine?.text}"`).toBe(clientSendsByItself(r) && idle > 0);
         // On a replaced host, saved requests are for the host reached before and are said not to go to the new one.
         if (r.status.state === 'replacedHost' && typeof r.outbox === 'number' && r.outbox > 0) {
           expect(view.outboxLine?.text, where).toMatch(/reached before/);
@@ -289,17 +308,17 @@ describe('the Remote hosts card, by state, failure and action in flight', () => 
         if ((r.status.state === 'connecting' || r.status.state === 'idle') && inFlight !== 'remove' && inFlight !== 'useNewHost') expect(view.retrySlot, where).not.toBeNull();
         // 8. A page hint names only controls that are on the page: Remove only when offered.
         if (view.hint && /\bremove\b/i.test(view.hint)) expect(view.actions.includes('remove'), `${where}: hint names Remove`).toBe(true);
-        if (r.status.state === 'ready' && r.projectError && !r.projectRegistering) expect(view.line.text, where).toContain(r.projectError);
+        if (r.status.state === 'ready' && r.projectError && !r.projectRegistering) expect(view.line.text, where).toContain(`devbox said: “${r.projectError}”`);
         if (r.outbox === null) expect(view.outboxLine?.tone, where).toBe('problem');
         if (typeof r.outbox === 'number' && r.outbox > 0) expect(view.outboxLine?.text, where).toContain(String(r.outbox));
-        // 9. A sentence points at a session only for saved requests main says belong to one; the others are said to
-        // have no screen yet.
+        // 9. A sentence points at a session only for saved requests main says belong to one; the others, new
+        // sessions the host has not made, are where they are listed.
         const noSession = typeof r.outboxNoSession === 'number' ? r.outboxNoSession : 0;
         const withSession = (typeof r.outbox === 'number' ? r.outbox : 0) - pending - noSession;
         const text = view.outboxLine?.text ?? '';
         if (sendsByItselfState(r)) {
           expect(/in (its|their) sessions?/.test(text), `${where}: "${text}"`).toBe(withSession > 0);
-          expect(/no screen to review/.test(text), `${where}: "${text}"`).toBe(noSession > 0);
+          expect(/listed under devbox in the session list/.test(text), `${where}: "${text}"`).toBe(noSession > 0);
         } else {
           expect(text, where).not.toMatch(/in (its|their) sessions?/);
         }
@@ -374,8 +393,10 @@ describe('the Remote hosts card, by state, failure and action in flight', () => 
       }
       for (const kind of ['retry', 'remove', 'useNewHost'] as const) {
         const text = actionFailedNoticeText(kind, label, REASON);
-        expect(text, text).toContain(REASON);
+        // Main's reason is a quoted past cause, and left out when it names a control or there is none.
+        expect(text, text).toContain(`The reason given was: “${REASON}”`);
         notices.push({ text, own: text.replace(REASON, ''), label });
+        for (const reason of ['Press Retry, then Remove host.', '']) expect(actionFailedNoticeText(kind, label, reason)).toBe(text.replace(` The reason given was: “${REASON}”`, ''));
       }
     }
     for (const { text, own, label } of notices) {
@@ -385,21 +406,47 @@ describe('the Remote hosts card, by state, failure and action in flight', () => 
       expect(own, text).not.toMatch(CONTROL);
       expect(own, text).not.toMatch(/\bhost[_-][0-9a-f]|\bh[0-9]\b/i);
       expect(text, text).not.toMatch(NEVER_SENT);
+      expect(laterPromises(text, null), text).toEqual([]);
+      // A notice is history: what is kept, and what the host is called, may be something else by now.
+      if (/^(?:Removed|Switched)/.test(text)) expect(own, text).not.toMatch(/\b(?:is|are|calls|does)\b/);
       expect(text, text).not.toMatch(/undefined|null|\[object/);
     }
     // The exact sentences.
-    expect(switchedNoticeText('devbox', 'build-b', 2)).toBe('Switched devbox to the host that calls itself build-b. 2 requests the earlier host had not confirmed were kept on this computer; Nimbalyst does not send them to another host.');
+    expect(switchedNoticeText('devbox', 'build-b', 2)).toMatch(/called itself build-b\. 2 requests .* were kept on this computer and were not sent to that host\.$/);
     expect(switchedNoticeText('devbox', undefined, 0)).toBe('Switched devbox to the host it had reached. The earlier host had confirmed every request.');
-    expect(switchedNoticeText('devbox', 'build-b', null)).toBe('Switched devbox to the host that calls itself build-b. Any requests the earlier host had not confirmed were kept on this computer; Nimbalyst does not send them to another host.');
+    expect(switchedNoticeText('devbox', 'build-b', null)).toMatch(/Any requests .* were kept/);
     expect(switchRefusedNoticeText('devbox', 'differentHost')).toBe('Did not switch devbox: by then it had reached another host than the one you confirmed.');
     expect(switchRefusedNoticeText('devbox', 'notReplaced')).toBe('Did not switch devbox: by then it was no longer waiting on a different host.');
-    expect(actionFailedNoticeText('remove', 'devbox', 'Another Nimbalyst window or process is using this host\'s saved state.')).toBe('Removing devbox failed: Another Nimbalyst window or process is using this host\'s saved state.');
-    expect(actionFailedNoticeText('retry', 'devbox', 'no reason given')).toBe('Retrying devbox failed: no reason given.');
   });
 
-  it('a refused create, which belongs to no session, is said to be saved and not sent again with no screen to review it yet, never pointed at a session (review S5)', () => {
-    const view = remoteHostCardView(route({ state: 'ready', binding: {} }, { outbox: 1, outboxPending: 0, outboxNoSession: 1 }), null);
-    expect(view.outboxLine?.text).toBe('1 request is saved on this computer and is not sent again by itself: it belongs to no session (a new session the host refused, say), and there is no screen to review it yet.');
+  it('after a removal that failed, says so and promises no connection by itself, with Connect to go on', () => {
+    const view = remoteHostCardView(route({ state: 'stopped', after: 'removalFailed' }), null);
+    expect(view.line).toMatchObject({ text: expect.stringMatching(/did not finish/), tone: 'problem' });
+    expect(view.line.text).not.toMatch(/It connects|by itself|trying/);
+    expect(view.buttons.map((b) => b.label)).toEqual(['Connect', 'Remove']);
+    expect(remoteHostCardView(route({ state: 'stopped' }), null).line.text).toMatch(/It connects when its sessions are listed/);
+  });
+
+  it('of saved requests for a new session, only a refused one is said to be refused, none is said not to have been made, and nothing is promised about sending', () => {
+    const line = (states: Array<'needsUser' | 'notConfirmed' | 'refused'> | null, outbox = states?.length ?? 1, outboxPending = 0) => remoteHostCardView(route({ state: 'ready', binding: {} }, {
+      outbox, outboxPending, outboxNoSession: states?.length ?? 1,
+      pendingCreates: states && states.map((state, i) => ({ id: `c${i}`, provider: 'claude-code', createdAt: 1, state, active: false })),
+    }), null).outboxLine!.text;
+    for (const state of ['needsUser', 'notConfirmed'] as const) {
+      expect(line([state])).toMatch(/devbox had not confirmed when last asked/);
+      expect(line([state])).not.toMatch(/refused/);
+    }
+    expect(line(['refused'])).toMatch(/devbox refused/);
+    expect(line(['refused'])).not.toMatch(/confirmed/);
+    const mixed = line(['refused', 'needsUser', 'needsUser'], 5, 1);
+    expect(mixed).toMatch(/1 for a new session devbox refused/);
+    expect(mixed).toMatch(/2 for new sessions devbox had not confirmed when last asked/);
+    // What they are cannot be read: neither is claimed.
+    expect(line(null)).not.toMatch(/refused|confirmed/);
+    for (const text of [line(['needsUser']), line(['refused']), mixed, line(null)]) {
+      expect(text).toMatch(/listed under devbox in the session list/);
+      expect(text).not.toMatch(/has not made|by itself/);
+    }
   });
 
   it('finds the terminal commands a failure names, for the failures that need the person at a terminal', () => {
@@ -416,18 +463,15 @@ describe('the Remote hosts card, by state, failure and action in flight', () => 
     notices = pushRemoteHostNotice(notices, removedNoticeText('bad-command', { keptUnconfirmed: 0, keptRecovered: 0 }), 'problem');
     expect(notices.map((n) => n.tone)).toEqual(['problem', 'muted', 'muted']);
     // The one that said something was kept is still there after two more removals.
-    expect(notices.map((n) => n.text)).toEqual([
-      'Removed bad-command.',
-      'Removed missing-folder.',
-      'Removed this-mac. 1 request it had not confirmed stays saved on this computer.',
-    ]);
+    expect(notices.map((n) => n.text.split('.')[0])).toEqual(['Removed bad-command', 'Removed missing-folder', 'Removed this-mac']);
+    expect(notices[2].text).toMatch(/1 request it had not confirmed was kept/);
     expect(new Set(notices.map((n) => n.id)).size).toBe(3);
     notices = dismissRemoteHostNotice(notices, notices[1].id);
-    expect(notices.map((n) => n.text)).toEqual(['Removed bad-command.', 'Removed this-mac. 1 request it had not confirmed stays saved on this computer.']);
+    expect(notices.map((n) => n.text.split('.')[0])).toEqual(['Removed bad-command', 'Removed this-mac']);
     for (let i = 0; i < REMOTE_HOST_NOTICES_KEPT + 3; i++) notices = pushRemoteHostNotice(notices, `Removed h${i}.`);
     expect(notices).toHaveLength(REMOTE_HOST_NOTICES_KEPT);
     expect(notices[0].text).toBe(`Removed h${REMOTE_HOST_NOTICES_KEPT + 2}.`);
-    expect(removedNoticeText('x', { keptUnconfirmed: 2, keptRecovered: 1 })).toBe('Removed x. 2 requests it had not confirmed stay saved on this computer. 1 recovered copy of damaged saved state stays on this computer.');
+    expect(removedNoticeText('x', { keptUnconfirmed: 2, keptRecovered: 1 })).toMatch(/2 requests it had not confirmed were kept.* 1 recovered copy of damaged saved state was kept/);
     for (const n of [0, 1, 2]) expect(removedNoticeText('x', { keptUnconfirmed: n, keptRecovered: 0 })).not.toMatch(NEVER_SENT);
   });
 });

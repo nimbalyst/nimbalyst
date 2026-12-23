@@ -31,6 +31,7 @@ import { useAtom, useAtomValue } from 'jotai';
 import { AlphaBadge } from '../../common/AlphaBadge';
 import { hostProvidersAtom, hostRouteActionAtom, hostRouteAtom, hostRouteIdsAtom, hostSetupAtom } from '../../../store/atoms/hostSessions';
 import { refreshHostProviders, refreshHostSetup } from '../../../store/listeners/remoteHostListeners';
+import { HOST_CONTROLS } from '../../../../shared/remoteHostSentences';
 import type { HostNotRemovedReply, HostSetupReply } from '../../../../shared/remoteHostSetup';
 import { setupDoneNoticeText, setupNotStartedNoticeText, type RemoteHostSetupView } from './remoteHostSetupView';
 import { actionFailedNoticeText, dismissRemoteHostNotice, notRemovedNoticeText, pushRemoteHostNotice, removedNoticeText, remoteHostCardView, switchedNoticeText, switchRefusedNoticeText, type RemoteHostButtonId, type RemoteHostInFlight, type RemoteHostIntent, type RemoteHostLine, type RemoteHostNotice, type RemoteHostNoticeTone } from './remoteHostCardView';
@@ -144,7 +145,7 @@ function RemoteHostAddForm(): React.ReactElement {
       )}
       {refusal && !refusal.field && <p className="text-[12px] text-[var(--nim-error)] mt-2 select-text" role="alert">{refusal.message}</p>}
       <div className="flex items-center gap-2 mt-3">
-        <button type="submit" className={primaryButtonClass} disabled={adding}>{adding ? 'Adding…' : 'Add host'}</button>
+        <button type="submit" className={primaryButtonClass} disabled={adding}>{adding ? 'Adding…' : HOST_CONTROLS.addHost}</button>
       </div>
     </form>
   );
@@ -165,7 +166,7 @@ function CopyCommand({ command }: { command: string }): React.ReactElement {
   return (
     <div className="remote-host-command flex items-center gap-2 mt-1">
       <code className="remote-host-command-text select-text">{command}</code>
-      <button type="button" className={buttonClass} onClick={copy} aria-label={`Copy ${command}`}>{copies > 0 ? 'Copied' : 'Copy'}</button>
+      <button type="button" className={buttonClass} onClick={copy} aria-label={`Copy ${command}`}>{copies > 0 ? 'Copied' : HOST_CONTROLS.copy}</button>
     </div>
   );
 }
@@ -426,7 +427,7 @@ export function RemoteHostsPanel(): React.ReactElement {
             {notices.map((notice) => (
               <li key={notice.id} className="remote-host-notice flex items-start justify-between gap-2">
                 <span className={`remote-host-notice-text text-[12px] leading-relaxed select-text ${TONE_CLASS[notice.tone]}`} role={notice.tone === 'problem' ? 'alert' : 'status'}>{notice.text}</span>
-                <button type="button" className="text-[12px] text-[var(--nim-link)] hover:text-[var(--nim-link-hover)] shrink-0" aria-label={`Dismiss notice: ${notice.text}`} onClick={() => setNotices((list) => dismissRemoteHostNotice(list, notice.id))}>Dismiss</button>
+                <button type="button" className="text-[12px] text-[var(--nim-link)] hover:text-[var(--nim-link-hover)] shrink-0" aria-label={`Dismiss notice: ${notice.text}`} onClick={() => setNotices((list) => dismissRemoteHostNotice(list, notice.id))}>{HOST_CONTROLS.dismiss}</button>
               </li>
             ))}
           </ul>

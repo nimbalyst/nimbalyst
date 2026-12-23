@@ -18,7 +18,8 @@
  * Every repeat is bounded and ends in a visible state: one connect attempt
  * for 30 seconds; reconnect for 30 minutes, counted until a connection has
  * also finished its outbox pass and transcript repair (a route that answers
- * hello and then fails is still failing); same-boot resend on 5 sends; 100
+ * hello and then fails is still failing); same-boot resend on 5 sends; a send
+ * whose record could not be written, 3 more tries on its connection; 100
  * unconfirmed entries drained 16 at a time; a catch-up pull to a fixed head
  * plus 10 pages or 10 minutes, then that session is paused. No bound applies
  * to a person answering a decision.
@@ -150,10 +151,21 @@ export const HOST_CLIENT_REMOVAL_RETRY_ATTEMPTS = 3;
 export const HOST_CLIENT_REMOVAL_RETRY_MS = 1_500;
 
 /**
- * `nudge()` on a ready connection asks the host one cheap question with this
- * deadline. After a sleep ssh can take up to 45 s to notice a dead peer; a
- * probe that times out closes the pipe through the request-timeout path, so the
- * connection is reported dropped and the reconnect starts.
+ * An entry whose send record could not be written (so it was not sent) is
+ * tried again on the same connection this many times, this far apart, before
+ * it waits for Send again or the next connection's pass.
+ */
+export const HOST_CLIENT_SEND_RETRY_ATTEMPTS = 3;
+export const HOST_CLIENT_SEND_RETRY_MS = 1_000;
+
+/**
+ * `nudge()` on a ready connection asks the host one cheap question. After a
+ * sleep ssh can take up to 45 s to notice a dead peer; a probe that times out
+ * closes the pipe through the request-timeout path, so the connection is
+ * reported dropped and the reconnect starts. It times out once no frame of any
+ * kind has arrived for this long, and at `HOST_CLIENT_CONTROL_TIMEOUT_MS`
+ * whatever arrives: on a slow link the reply waits behind the frames already
+ * on their way.
  */
 export const HOST_CLIENT_PROBE_TIMEOUT_MS = 10_000;
 
@@ -288,14 +300,17 @@ export type HostConnectFailure =
    * cannot be read, so the connection is not used: becoming ready on state
    * it cannot confirm could send work to the wrong host or send it twice.
    * Retried on the reconnect schedule; it connects once the file reads.
+   * `message` is the read's own error: whoever shows it says what it is a
+   * cause of.
    */
   | { code: 'storeUnreadable'; message: string };
 
 export type HostClientStatus =
   | { state: 'idle' }
   /**
-   * `waiting`: no attempt is running; the next starts when its delay ends, or
-   * at once on `retry()` or `nudge()`. Absent while an attempt is running.
+   * `waiting`: no attempt is running; the next (`attempt`) starts when its
+   * delay ends, or at once on `retry()` or `nudge()`. Absent while an attempt
+   * is running. A drop or a failed attempt is one status, already waiting.
    */
   | { state: 'connecting'; attempt: number; lastFailure?: HostConnectFailure; waiting?: true }
   | { state: 'ready'; binding: RouteBinding }
@@ -329,8 +344,12 @@ export type HostClientEvent =
    * `countChanged`: an entry may have been added to the store.
    */
   | { type: 'outboxChanged'; sessionId?: string | null; countChanged?: true }
-  /** `replaced`: the range was replaced rather than extended (no cache, or a reset page); a view built from the old one starts over. */
-  | { type: 'transcript'; sessionId: string; range: CachedRange; live: boolean; replaced: boolean }
+  /**
+   * `replaced`: the range was replaced rather than extended (no cache, or a reset page); a view built from the old one starts over.
+   * `caughtUp`: when the host sent these rows it had none newer. False on every page of a catch-up but its last, and on a live
+   * frame the host cut short; a catch-up that ends any other way (paused, unavailable, a lost connection) never says true.
+   */
+  | { type: 'transcript'; sessionId: string; range: CachedRange; live: boolean; replaced: boolean; caughtUp: boolean }
   | { type: 'sessionState'; state: HostSessionState }
   /**
    * The session is no longer kept current: `evicted` when the host paused it
@@ -453,8 +472,9 @@ export class HostOutboxUnconfirmedError extends Error {
  * the store by one rule (see `failedWriteError` in the client):
  * - `notSaved`: no entry. Nothing was kept and nothing will be sent; a retry
  *   under a new id is safe.
- * - `queued`: saved, as a pending entry. It is sent when the host is reached
- *   again, under the same id; or, if the host restarted first and the entry
+ * - `queued`: saved, as a pending entry. It is sent by a retry of the client's
+ *   within seconds or when the host is reached again, under the same id; or, if
+ *   the host restarted first and the entry
  *   had been sent to the earlier boot, it is shown as needing the person's
  *   decision (never resent across a boot by itself). Its outcome arrives as
  *   an outbox event, not to this caller.
@@ -467,9 +487,9 @@ export type HostStoreWriteDisposition = 'notSaved' | 'queued' | 'unchanged' | 'u
 
 const WRITE_FAILURE_TEXT: Record<HostStoreWriteDisposition, (id: string) => string> = {
   notSaved: (id) => `Request ${id} could not be saved, so it was not sent.`,
-  queued: (id) => `Request ${id} is saved and queued, but not sent yet. It is sent when the connection to the host is made again, or, if the host restarted first, it is shown as needing your decision.`,
-  unchanged: (id) => `Request ${id} could not be updated, so it was not sent; it stays as it was.`,
-  unverified: (id) => `Could not confirm whether request ${id} was saved. Check the outbox before sending it again.`,
+  queued: (id) => `Request ${id} was saved on this computer, but it was not sent then.`,
+  unchanged: (id) => `Request ${id} could not be updated, so it was not sent then.`,
+  unverified: (id) => `Could not confirm whether request ${id} was saved.`,
 };
 
 export class HostStoreWriteError extends Error {
@@ -547,10 +567,21 @@ interface ConnectionScope {
   repairs: Map<string, Repair>;
   /** Entries sent to an earlier boot whose status read for a joined caller is in flight on this connection. */
   statusReads: Set<string>;
+  /** Entries whose send record failed on this connection, with the retry each has (`retrySendRecord`). */
+  sendRetries: Map<string, SendRetry>;
+  /** When the last frame arrived, on `now()`; null when none has since the running probe was sent. */
+  lastFrameAt: number | null;
 }
 
+/** The tries one entry life has had after its send record failed. `waiting`: a timer for the next one is armed. */
+interface SendRetry { readonly life: number; tries: number; waiting: boolean }
+
 /** One open of a session. Replaced on reopen, removed on close, eviction or pause. */
-interface OpenToken { readonly sessionId: string }
+interface OpenToken {
+  readonly sessionId: string;
+  /** Whether the host has visible rows older than the held range; null until a page that starts the range says so. Memory only. */
+  hasOlder: boolean | null;
+}
 
 interface Repair { open: OpenToken; again: boolean }
 
@@ -572,10 +603,6 @@ interface Receipt { owned: boolean }
 /** The sentences the client publishes in its own failures and states; exported so a page's tests use them as written. */
 export function connectTimeoutMessage(): string {
   return `No connection within ${HOST_CLIENT_CONNECT_TIMEOUT_MS} ms.`;
-}
-
-export function storeUnreadableMessage(hostLabel: string, cause: string): string {
-  return `${hostLabel} answered, but Nimbalyst could not read what it saved for this host (${cause.replace(/\.$/, '')}), so it does not use the connection yet. It tries again on its usual schedule and connects once that file can be read.`;
 }
 
 export function hostIncompatibleMessage(action: 'updateHost' | 'updateClient', hostLabel: string): string {
@@ -644,8 +671,14 @@ export interface HostClient {
    * `store`, which must be a different store from the old host's (empty, or
    * already bound to the new host). The old host's binding, cached ranges and
    * outbox stay where they are and are never sent to the new host.
+   * `beforeSwitch` runs before anything switches, and only once `store` is
+   * bound to this host on disk: where a caller records which store it chose. If
+   * it throws, nothing has switched. When that binding cannot be written it is
+   * not called: the switch still happens, and what the caller recorded before
+   * stays, so its next run asks about the host again instead of opening a store
+   * that the next host to answer could take.
    */
-  confirmReplacedHost(store: HostClientStore): void;
+  confirmReplacedHost(store: HostClientStore, beforeSwitch?: () => void): void;
 
   request<T = unknown>(frame: Record<string, unknown> & { type: string }): Promise<T>;
   createSession(input: Omit<HostCreateSessionRequest, 'type' | 'reqId' | 'epoch' | 'requestId'> & { requestId?: string }): Promise<HostCreateSessionResult>;
@@ -673,8 +706,9 @@ export interface HostClient {
    *   id replaces it). Memory only, so a restarted client has none; cleared
    *   with the store on a replaced host.
    * - `idle`: neither: nothing sends it until the person's Send again or the
-   *   next connection's pass (no connection, or a send record or
-   *   waiting-state write failed).
+   *   next connection's pass (no connection, or a waiting-state write failed),
+   *   or, after its send record failed, one of the client's few retries on
+   *   this connection.
    * Every change of it is followed by an event (`outboxChanged`, or a
    * settlement).
    */
@@ -693,6 +727,14 @@ export interface HostClient {
   openSession(sessionId: string): void;
   closeSession(sessionId: string): void;
   range(sessionId: string): CachedRange | null;
+  /**
+   * Whether the host has visible rows older than the held range of an open
+   * session. Null while that is not known: before its open is answered, for a
+   * range held from an earlier run (the host then sends only what is newer),
+   * and for a session that is not open. Changes only with a `transcript`
+   * event, or when the session is closed or paused.
+   */
+  hasOlder(sessionId: string): boolean | null;
   /**
    * The visible rows before `beforeSeq`, oldest first, one page, from the
    * host. Not added to the cached range: older history stays on the host.
@@ -963,7 +1005,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
   // -------------------------------------------------------------------------
 
   function createScope(forPipe: HostPipe): ConnectionScope {
-    return { pipe: forPipe, disposed: false, bound: false, sendQueue: [], queued: new Map(), outboxInFlight: 0, timers: new Set(), repairs: new Map(), statusReads: new Set() };
+    return { pipe: forPipe, disposed: false, bound: false, sendQueue: [], queued: new Map(), outboxInFlight: 0, timers: new Set(), repairs: new Map(), statusReads: new Set(), sendRetries: new Map(), lastFrameAt: null };
   }
 
   /** End a connection's work: cancel its timers, finish its queued sends, drop its repairs. */
@@ -1019,8 +1061,8 @@ export function createHostClient(options: HostClientOptions): HostClient {
     }
     attempt += 1;
     reconnectTimer = setTimer(() => transition(() => { reconnectTimer = null; void connectOnce(); }), attempt === 1 ? 0 : reconnectDelay());
-    // Said, so a Retry offered now is one that acts (`attemptNow`).
-    if (status.state === 'connecting') setStatus({ ...status, waiting: true });
+    // The one status of a drop or a failed attempt. `waiting` is said, so a Retry offered now is one that acts (`attemptNow`).
+    if (status.state === 'connecting' || status.state === 'ready') setStatus({ state: 'connecting', attempt, waiting: true, ...(lastFailure ? { lastFailure } : {}) });
   }
 
   /** Waiting out a reconnect delay: start the schedule again from its first step, which attempts at once. */
@@ -1038,8 +1080,15 @@ export function createHostClient(options: HostClientOptions): HostClient {
     const s = readyScope();
     if (!s || probing === s) return;
     probing = s;
+    s.lastFrameAt = null;
+    // Any frame is the host still there: the deadline moves to a full quiet period after the last one, within the total.
+    const extend = (waited: number): number => {
+      if (s.lastFrameAt === null) return 0;
+      const quiet = Math.max(0, now() - s.lastFrameAt);
+      return Math.min(HOST_CLIENT_PROBE_TIMEOUT_MS - quiet, HOST_CLIENT_CONTROL_TIMEOUT_MS - waited);
+    };
     // Any answer, a refusal included, is the host answering. A timeout closes the pipe (`send`).
-    sendOnScope(s, { type: 'listProjects' }, HOST_CLIENT_PROBE_TIMEOUT_MS)
+    sendOnScope(s, { type: 'listProjects' }, HOST_CLIENT_PROBE_TIMEOUT_MS, undefined, extend)
       .catch(() => {})
       .finally(() => { if (probing === s) probing = null; });
   }
@@ -1125,9 +1174,8 @@ export function createHostClient(options: HostClientOptions): HostClient {
           setStatus({ state: 'unreachable', since: failingSince, lastFailure: failure });
           return;
         }
-        // Shown while the schedule continues, so a wrong command or a shell
-        // error on the route is visible, not a bare reconnect loop.
-        setStatus({ state: 'connecting', attempt, lastFailure: failure });
+        // The failure is on the status while the schedule continues, so a wrong
+        // command or a shell error on the route is visible, not a bare reconnect loop.
         scheduleReconnect();
       });
       return;
@@ -1138,7 +1186,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
       if (scope) disposeScope(scope);
       const created = createScope(next);
       scope = created;
-      next.onFrame((frame) => transition(() => onFrame(frame)));
+      next.onFrame((frame) => transition(() => { created.lastFrameAt = now(); onFrame(frame); }));
       next.onClose((reason) => transition(() => onPipeClosed(next, reason)));
       return created;
     });
@@ -1162,13 +1210,12 @@ export function createHostClient(options: HostClientOptions): HostClient {
     // the close says why: `ready` goes here, before any event this close
     // raises, not when the next attempt starts, which may be a minute. A route
     // that knows why it ended (an ssh that exited) says so; otherwise the close
-    // is reported as a dropped connection.
+    // is reported as a dropped connection. Scheduling the next attempt is what
+    // says it, once.
     if (!terminal) {
       const failure = reason.failure ?? (status.state === 'ready' ? droppedFailure(reason) : undefined);
-      if (failure) {
-        lastFailure = failure;
-        if (status.state === 'ready' || status.state === 'connecting') setStatus({ state: 'connecting', attempt, lastFailure: failure });
-      }
+      if (failure) lastFailure = failure;
+      scheduleReconnect();
     }
     for (const [reqId, request] of pending) {
       clearTimer(request.timer);
@@ -1176,8 +1223,6 @@ export function createHostClient(options: HostClientOptions): HostClient {
       pending.delete(reqId);
     }
     if (scope && scope.pipe === closedPipe) { disposeScope(scope); scope = null; }
-    if (terminal) return;
-    scheduleReconnect();
   }
 
   /** A connection that was working ended with no route diagnosis: the client's own timeout, or a plain close. */
@@ -1388,7 +1433,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
     const cause = error instanceof Error ? error : new Error(String(error));
     const failure: HostConnectFailure = {
       code: 'storeUnreadable',
-      message: storeUnreadableMessage(hostLabel, cause.message),
+      message: cause.message,
     };
     lastFailure = failure;
     if (status.state === 'connecting' || status.state === 'idle') setStatus({ state: 'connecting', attempt, lastFailure: failure });
@@ -1412,9 +1457,10 @@ export function createHostClient(options: HostClientOptions): HostClient {
   /**
    * Send a request. `apply`, when given, runs inside the frame listener with
    * the reply, before the pipe dispatches the frame behind it; the returned
-   * promise settles later, in a continuation.
+   * promise settles later, in a continuation. `extend`, when given, is asked at
+   * the deadline with the time waited so far: more than 0 is how much longer.
    */
-  function send(current: HostPipe, frame: Record<string, unknown> & { type: string }, timeoutMs: number, apply?: (frame: HostFrame) => void): Promise<HostFrame> {
+  function send(current: HostPipe, frame: Record<string, unknown> & { type: string }, timeoutMs: number, apply?: (frame: HostFrame) => void, extend?: (waitedMs: number) => number): Promise<HostFrame> {
     const reqId = `r${++reqCounter}`;
     return new Promise<HostFrame>((resolve, reject) => {
       const outcome = current.send({ ...frame, reqId } as unknown as HostFrame);
@@ -1429,20 +1475,28 @@ export function createHostClient(options: HostClientOptions): HostClient {
       // A request that times out on an open pipe means the pipe is broken.
       // There is no per-request retry: the pipe closes and the reconnect path,
       // with its own bound, catches up.
-      const timer = setTimer(() => transition(() => {
-        if (!pending.has(reqId)) return;
+      let waited = timeoutMs;
+      const expire = () => transition(() => {
+        const request = pending.get(reqId);
+        if (!request) return;
+        const more = extend?.(waited) ?? 0;
+        if (more > 0) {
+          waited += more;
+          request.timer = setTimer(expire, more);
+          return;
+        }
         pending.delete(reqId);
         reject(new HostConnectionLostError({ code: 'timeout' }));
-        current.close({ code: 'timeout', message: `No reply to ${frame.type} within ${timeoutMs} ms.` });
-      }), timeoutMs);
-      pending.set(reqId, { resolve, reject, timer, ...(apply ? { apply } : {}) });
+        current.close({ code: 'timeout', message: `No reply to ${frame.type} within ${waited} ms.` });
+      });
+      pending.set(reqId, { resolve, reject, timer: setTimer(expire, timeoutMs), ...(apply ? { apply } : {}) });
     });
   }
 
   /** The client's own sends on a connection, before and after `ready`. Refused once the scope no longer owns it. */
-  function sendOnScope(s: ConnectionScope, frame: Record<string, unknown> & { type: string }, timeoutMs: number, apply?: (frame: HostFrame) => void): Promise<HostFrame> {
+  function sendOnScope(s: ConnectionScope, frame: Record<string, unknown> & { type: string }, timeoutMs: number, apply?: (frame: HostFrame) => void, extend?: (waitedMs: number) => number): Promise<HostFrame> {
     if (!owning(s)) return Promise.reject(new HostConnectionLostError({ code: 'notConnected' }));
-    return send(s.pipe, frame, timeoutMs, apply);
+    return send(s.pipe, frame, timeoutMs, apply, extend);
   }
 
   /** A control request; `receipt`, when given, records whether its reply arrived while `s` owned the connection. */
@@ -1834,8 +1888,10 @@ export function createHostClient(options: HostClientOptions): HostClient {
         finishItem(s, item);
         // Not sent. What the caller is told comes from what the store holds (pending: queued).
         settleOutbox(item.id, { ok: false, error: failedWriteError(item.id, error) });
+        retrySendRecord(s, item, error);
         continue;
       }
+      s.sendRetries.delete(item.id);
       if (!decided) { finishItem(s, item); continue; }
       if (decided.kind === 'otherBoot') {
         // Sent to an earlier boot and still pending (its outcome could not be
@@ -1854,6 +1910,42 @@ export function createHostClient(options: HostClientOptions): HostClient {
       s.outboxInFlight += 1;
       void transmit(s, item, sending, current, ref);
     }
+  }
+
+  /** A send of the entry is queued, in flight or waiting out a busy reply on `s`, or a status read for it is out. */
+  function onItsWay(s: ConnectionScope, id: string): boolean {
+    const item = s.queued.get(id);
+    return (!!item && !item.finished) || s.statusReads.has(id);
+  }
+
+  /**
+   * The send record failed, so the entry was not sent and nothing on this
+   * connection would send it: queue it again shortly, a bounded number of
+   * times per entry life. Owned by the connection, like a busy wait: a drop,
+   * `close()` or a replaced host ends it, and the next connection's pass sends
+   * the entry by the resend rules. When it comes due the entry must still be
+   * the same life in the same store, neither owed its removal nor on its way;
+   * `pumpOutbox` then decides from the entry as stored. Not for a store this
+   * client may no longer write.
+   */
+  function retrySendRecord(s: ConnectionScope, item: SendItem, error: unknown): void {
+    const name = (error as { name?: unknown } | null)?.name;
+    if (name === 'HostStoreLockedError' || name === 'HostStoreClosedError' || error instanceof RouteReplacedError) return;
+    const { id, life, sessionId } = item;
+    const known = s.sendRetries.get(id);
+    const retry: SendRetry = known?.life === life ? known : { life, tries: 0, waiting: false };
+    s.sendRetries.set(id, retry);
+    if (retry.waiting || retry.tries >= HOST_CLIENT_SEND_RETRY_ATTEMPTS) return;
+    retry.tries += 1;
+    retry.waiting = true;
+    const gen = storeGen;
+    scopeTimer(s, HOST_CLIENT_SEND_RETRY_MS, () => {
+      // Send again since: that send, and its own retry, decide.
+      if (s.sendRetries.get(id) !== retry) return;
+      retry.waiting = false;
+      if (readyScope() !== s || storeGen !== gen || removalOwed.has(id) || stampOf(id).life !== life || onItsWay(s, id)) return;
+      void queueTransmit(id, sessionId);
+    }, () => {});
   }
 
   /**
@@ -2122,9 +2214,19 @@ export function createHostClient(options: HostClientOptions): HostClient {
   }
 
   /** A transcript event, delivered only if the session is still open with the same token by then. */
-  function emitTranscript(sessionId: string, range: CachedRange, live: boolean, replaced = false): void {
+  function emitTranscript(sessionId: string, range: CachedRange, what: { live: boolean; replaced: boolean; caughtUp: boolean }): void {
     const open = openSessions.get(sessionId);
-    emit({ type: 'transcript', sessionId, range, live, replaced }, () => open !== undefined && openSessions.get(sessionId) === open);
+    emit({ type: 'transcript', sessionId, range, ...what }, () => open !== undefined && openSessions.get(sessionId) === open);
+  }
+
+  /** Store a range and return what the store kept, which may be fewer rows: rows it trimmed from the front are older rows the host has. */
+  function keepRange(sessionId: string, range: CachedRange): CachedRange {
+    const front = range.rows[0]?.seq ?? 0;
+    store.setRange(sessionId, range);
+    const kept = store.getRange(sessionId) ?? range;
+    const open = openSessions.get(sessionId);
+    if (open && (kept.rows[0]?.seq ?? 0) > front) open.hasOlder = true;
+    return kept;
   }
 
   /** Open (or reopen) a session and catch it up. Resolves when that has an answer, the pipe went, or the session was closed. */
@@ -2167,12 +2269,14 @@ export function createHostClient(options: HostClientOptions): HostClient {
       range = emptyRange(frame.epoch);
       range.tailSeq = frame.oldestSeq;
       appendRows(range, frame.messages);
+      // Only a page that starts the range says what is before it: an anchored page's `hasOlder` counts the rows held here.
+      const open = openSessions.get(sessionId);
+      if (open) open.hasOlder = frame.hasOlder;
     } else {
       range = latest;
       appendRows(range, frame.messages);
     }
-    store.setRange(sessionId, range);
-    emitTranscript(sessionId, store.getRange(sessionId) ?? range, false, replaced);
+    emitTranscript(sessionId, keepRange(sessionId, range), { live: false, replaced, caughtUp: !frame.hasNewer });
   }
 
   /** Install one newer page. Runs in the frame listener, like `applyOpenReply`. */
@@ -2185,8 +2289,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
     // rows at or below the cursor are already applied.
     const before = latest.cursor;
     appendRows(latest, frame.messages);
-    store.setRange(sessionId, latest);
-    emitTranscript(sessionId, store.getRange(sessionId) ?? latest, false);
+    emitTranscript(sessionId, keepRange(sessionId, latest), { live: false, replaced: false, caughtUp: !frame.hasNewer });
     return { hasNewer: frame.hasNewer, advanced: latest.cursor > before, cursor: latest.cursor, headSeq: frame.headSeq };
   }
 
@@ -2284,9 +2387,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
       return;
     }
     appendRows(range, frame.messages);
-    store.setRange(frame.sessionId, range);
-    // What the store kept, which may be fewer rows than were appended.
-    emitTranscript(frame.sessionId, store.getRange(frame.sessionId) ?? range, true);
+    emitTranscript(frame.sessionId, keepRange(frame.sessionId, range), { live: true, replaced: false, caughtUp: frame.more !== true });
   }
 
   // -------------------------------------------------------------------------
@@ -2355,7 +2456,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
         scheduleReconnect();
       });
     },
-    confirmReplacedHost(nextStore: HostClientStore): void {
+    confirmReplacedHost(nextStore: HostClientStore, beforeSwitch?: () => void): void {
       transition(() => {
         if (terminal || status.state !== 'replacedHost' || !pendingReplacement) return;
         // One store holds one host's binding, ranges and outbox. Reusing the old
@@ -2375,7 +2476,19 @@ export function createHostClient(options: HostClientOptions): HostClient {
           // anything switches, so a different next peer is a new replacement and never ready in it. On a live
           // pipe the binding step below writes it within this call.
           nextStore.update((state) => (state.binding ? { result: undefined } : { next: { ...state, binding: pendingReplacement! }, result: undefined }));
+        } else if (!nextBinding && beforeSwitch) {
+          // The caller is about to record its choice, and may only name a store that is this host's on disk: the
+          // process can die at any point after it does, and an unbound store is taken by the next host to answer.
+          // A failure refuses nothing, since the binding step below writes it again; the choice is not recorded.
+          try {
+            nextStore.update((state) => (state.binding ? { result: undefined } : { next: { ...state, binding: pendingReplacement! }, result: undefined }));
+          } catch (error) {
+            reportStoreError('setBinding', undefined, error);
+            beforeSwitch = undefined;
+          }
         }
+        // Throws: nothing has switched, and the replacement still waits to be confirmed.
+        beforeSwitch?.();
         const next = pendingReplacement;
         pendingReplacement = null;
         // The old store is left as it is: still bound to the old host, with its
@@ -2395,6 +2508,8 @@ export function createHostClient(options: HostClientOptions): HostClient {
         removalAttempts = 0;
         storeUnknown = false;
         lastState.clear();
+        // The new store holds other ranges.
+        for (const open of openSessions.values()) open.hasOlder = null;
         const s = scope;
         if (!s || !owning(s) || s.pipe.closed) {
           // The pipe that brought the new host went meanwhile: connect again,
@@ -2497,6 +2612,8 @@ export function createHostClient(options: HostClientOptions): HostClient {
           emit({ type: 'outboxChanged', sessionId: decided.sessionId });
         }
         const result = waitForOutbox(id);
+        // The person's own try: the bound on retries of a failed send record starts over.
+        scope?.sendRetries.delete(id);
         void queueTransmit(id, decided.sessionId);
         return result;
       });
@@ -2524,8 +2641,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
         // Already on its way (a send queued, in flight or waiting out busy, or
         // a status read for it): that decides. A pending entry that is not on
         // its way (its send record failed) is read like any other.
-        const item = s.queued.get(id);
-        if (entry.state === 'pending' && ((item && !item.finished) || s.statusReads.has(id))) return promise;
+        if (entry.state === 'pending' && onItsWay(s, id)) return promise;
         // Read-only. Whatever the host recorded is adopted; nothing is resent.
         const ref = refTo(id);
         const receipt: Receipt = { owned: false };
@@ -2547,18 +2663,15 @@ export function createHostClient(options: HostClientOptions): HostClient {
     outboxLife(id: string): HostOutboxLife {
       if (removalOwed.has(id)) return 'removalOwed';
       const s = scope;
-      if (s && !s.disposed && owning(s)) {
-        const item = s.queued.get(id);
-        if ((item && !item.finished) || s.statusReads.has(id)) return 'active';
-      }
-      return 'idle';
+      return s && !s.disposed && owning(s) && onItsWay(s, id) ? 'active' : 'idle';
     },
 
     openSession(sessionId: string): void {
       transition(() => {
         if (terminal) return;
         // A new token: a reply or repair still in flight for an earlier open ends.
-        openSessions.set(sessionId, { sessionId });
+        // The range is the same one, so what is known of the rows before it still holds.
+        openSessions.set(sessionId, { sessionId, hasOlder: openSessions.get(sessionId)?.hasOlder ?? null });
         scope?.repairs.delete(sessionId);
         void sendOpen(sessionId);
       });
@@ -2570,6 +2683,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
       });
     },
     range: (sessionId) => store.getRange(sessionId),
+    hasOlder: (sessionId) => openSessions.get(sessionId)?.hasOlder ?? null,
 
     loadOlder(sessionId: string, beforeSeq: number): Promise<HostOlderPage> {
       return transition(() => {

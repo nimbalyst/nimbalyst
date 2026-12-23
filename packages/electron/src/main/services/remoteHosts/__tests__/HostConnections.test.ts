@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -19,7 +19,11 @@ import { startLocalHostLab, type LocalHostLab } from './localHostLab';
  * which can hold it before it is sent or hold what follows its reply (the
  * continuation of the caller's await), to interleave a switch exactly there.
  */
-const clientHooks = vi.hoisted(() => ({ request: null as null | ((frame: Record<string, unknown>, send: () => Promise<unknown>) => Promise<unknown>) }));
+const clientHooks = vi.hoisted(() => ({
+  request: null as null | ((frame: Record<string, unknown>, send: () => Promise<unknown>) => Promise<unknown>),
+  /** Runs in a confirmed host change after whatever the client does before it switches, and before it switches. */
+  beforeSwitch: null as null | (() => void),
+}));
 vi.mock('@nimbalyst/runtime/sync/hostSession/hostClient', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@nimbalyst/runtime/sync/hostSession/hostClient')>();
   return {
@@ -28,6 +32,8 @@ vi.mock('@nimbalyst/runtime/sync/hostSession/hostClient', async (importOriginal)
       const client = actual.createHostClient(...args);
       const request = client.request;
       client.request = ((frame: Record<string, unknown> & { type: string }) => (clientHooks.request ? clientHooks.request(frame, () => request(frame)) : request(frame))) as typeof client.request;
+      const confirm = client.confirmReplacedHost;
+      client.confirmReplacedHost = (store, beforeSwitch) => confirm(store, () => { beforeSwitch?.(); clientHooks.beforeSwitch?.(); });
       return client;
     },
   };
@@ -43,6 +49,7 @@ vi.mock('@nimbalyst/runtime/sync/hostSession/hostClient', async (importOriginal)
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
   clientHooks.request = null;
+  clientHooks.beforeSwitch = null;
   // Every cleanup runs, newest first, even after one fails; the failures are reported together.
   const failures: unknown[] = [];
   for (const cleanup of cleanups.splice(0).reverse()) {
@@ -292,7 +299,8 @@ describe('ref-counted opens and the service lifecycle', () => {
     // The entry's first write lands; the write recording its send does not.
     failAt = 2;
     const outcome = await s.submitPrompt(created.sessionKey, { text: 'queued once', promptId: 'p-queued' });
-    expect(outcome).toMatchObject({ ok: false, id: 'p-queued', state: 'queued', message: expect.stringContaining('sent when the connection') });
+    expect(outcome).toMatchObject({ ok: false, id: 'p-queued', state: 'queued', message: expect.stringMatching(/was saved on this computer, but it was not sent then\./) });
+    expect((outcome as { message: string }).message).not.toMatch(/keeps trying|at the latest|your decision/);
     expect(s.outbox(added.routeId)).toEqual([expect.objectContaining({ id: 'p-queued', state: 'pending' })]);
     expect(l.turns).toEqual([]);
     // The next connection sends it, once; a desktop restart after that sends nothing more.
@@ -330,7 +338,7 @@ describe('ref-counted opens and the service lifecycle', () => {
     const created = await s.createSession(added.routeId, { provider: 'claude-code' });
     fail = true;
     const outcome = await s.submitPrompt(created.sessionKey, { text: 'maybe saved', promptId: 'p-unknown' });
-    expect(outcome).toMatchObject({ ok: false, id: 'p-unknown', state: 'unverified', message: expect.stringContaining('Check the outbox') });
+    expect(outcome).toMatchObject({ ok: false, id: 'p-unknown', state: 'unverified', message: expect.stringMatching(/Could not confirm whether/) });
     // Nothing was sent for it on this call; the saved entry goes out on a later connection.
     expect(l.turns).toEqual([]);
   });
@@ -435,6 +443,36 @@ describe('ref-counted opens and the service lifecycle', () => {
 });
 
 describe('removing a host', () => {
+  it('a removal whose store close throws publishes the stopped route it leaves, says why it is stopped, and can be tried again', async () => {
+    const root = scratch();
+    const l = await lab();
+    const hostList = createMemoryHostList();
+    const shown: Array<{ routeId: string; status: { state: string; after?: string }; retryActs: boolean }> = [];
+    let closeThrows = true;
+    const s = service(root, l, hostList, {
+      broadcastStatus: (view) => shown.push(view as never),
+      openStore: (dir, onReport) => {
+        const store = createFileHostClientStore(dir, { fs: FAST_FS, onReport });
+        const close = store.close.bind(store);
+        store.close = () => { close(); if (closeThrows) throw new Error('EIO: i/o error, close'); };
+        return store;
+      },
+    });
+    const added = await s.add({ sshAlias: 'lab-mac', remoteFolder: l.projectDir });
+    await waitFor('registered', () => s.status(added.routeId).projectId);
+    expect(shown.at(-1)!.status.state).toBe('ready');
+    await expect(s.remove(added.routeId)).rejects.toThrow(/EIO/);
+    expect(shown.at(-1)).toMatchObject({ routeId: added.routeId, status: { state: 'stopped', after: 'removalFailed' }, retryActs: true });
+    // Connecting again is an ordinary connection; stopping for another reason is not a failed removal.
+    s.retry(added.routeId);
+    await waitFor('ready again', () => s.status(added.routeId).status.state === 'ready');
+    closeThrows = false;
+    const said = shown.length;
+    await expect(s.remove(added.routeId)).resolves.toMatchObject({ removed: true });
+    // A removed route is not described again.
+    expect(shown.slice(said)).toEqual([]);
+  });
+
   it('drops its record and cached tails, and keeps client.json while it holds an unsent prompt', async () => {
     const root = scratch();
     const l = await lab();
@@ -649,7 +687,7 @@ describe('snapshots', () => {
     return { pipes, connect };
   }
   const row = (seq: number, text: string) => ({ seq, createdAt: 1_000 + seq, source: 'claude-code', direction: 'input', content: JSON.stringify({ prompt: text }), hidden: false });
-  const page = (reqId: string, rows: ReturnType<typeof row>[], reset: boolean) => ({ type: 'page', reqId, sessionId: 's1', epoch: 'm:e1', messages: rows, oldestSeq: rows[0].seq, newestSeq: rows.at(-1)!.seq, prevSeq: 0, hasOlder: false, hasNewer: false, headSeq: rows.at(-1)!.seq, reset });
+  const page = (reqId: string, rows: ReturnType<typeof row>[], reset: boolean, more: { hasOlder?: boolean; hasNewer?: boolean } = {}) => ({ type: 'page', reqId, sessionId: 's1', epoch: 'm:e1', messages: rows, oldestSeq: rows[0].seq, newestSeq: rows.at(-1)!.seq, prevSeq: 0, hasOlder: false, hasNewer: false, headSeq: rows.at(-1)!.seq, reset, ...more });
 
   it('starts the projection over when the host replaces the range in the same epoch, so no old row survives and none is skipped', async () => {
     const root = scratch();
@@ -713,13 +751,229 @@ describe('snapshots', () => {
   const questionRow = (seq: number) => ({ seq, createdAt: 1_000 + seq, source: 'claude-code', direction: 'output', content: JSON.stringify({ type: 'nimbalyst_tool_use', id: 'toolu_q', name: 'AskUserQuestion', input: QUESTION }), metadata: { decisionId: 'toolu_q', kind: 'askUserQuestion' }, hidden: false });
   const olderPage = (reqId: string, rows: ReturnType<typeof row>[], hasOlder: boolean) => ({ type: 'page', reqId, sessionId: 's1', epoch: 'm:e1', messages: rows, oldestSeq: rows[0]?.seq ?? 0, newestSeq: rows.at(-1)?.seq ?? 0, prevSeq: 0, hasOlder, hasNewer: true, headSeq: 12, reset: false });
 
+  /** One route over scripted hosts, on a clock the test advances: a timer of 0 ms runs by itself, any longer one only when `advance` reaches it. */
+  function clocked(routeId: string, hosts: ReturnType<typeof scriptedHosts>, extra: Partial<HostConnectionsDeps> = {}) {
+    const root = scratch();
+    let at = 1_000_000;
+    let ids = 0;
+    const timers = new Map<number, { due: number; cb: () => void }>();
+    const hostList = createMemoryHostList([{ routeId, label: 'lab', sshAlias: 'lab-mac', remoteFolder: '/work', projectId: 'prj_s', createdAt: 1 }]);
+    const broadcasts: Array<{ routeId: string; titles: string[] }> = [];
+    const s = createHostConnections({
+      root, hostList, connectFor: () => hosts.connect, client: { name: 't', version: '0', instanceId: 't' }, log: () => {}, broadcastStatus: () => {}, snapshotDelayMs: 0, storeOptions: { fs: FAST_FS },
+      now: () => at,
+      setTimer: (cb, ms) => { if (ms <= 0) return setTimeout(cb, 0); timers.set(++ids, { due: at + ms, cb }); return ids; },
+      clearTimer: (handle) => { if (typeof handle === 'number') timers.delete(handle); else clearTimeout(handle as ReturnType<typeof setTimeout>); },
+      broadcastSessions: (id, sessions) => broadcasts.push({ routeId: id, titles: sessions.map((x) => x.title) }),
+      ...extra,
+    });
+    cleanups.push(() => s.shutdown());
+    return {
+      s, root, broadcasts, timers,
+      advance: (ms: number) => { at += ms; for (const [id, t] of [...timers]) if (t.due <= at && timers.delete(id)) t.cb(); },
+    };
+  }
+  const summary = (over: Record<string, unknown> = {}) => ({ sessionId: 's1', projectId: 'prj_s', title: 'Fix the build', provider: 'claude-code', model: 'claude-code:opus', createdAt: 1, updatedAt: 2, status: 'idle', openDecisions: 0, queued: 0, ...over });
+  const statusFrame = (rev: number, status: string) => ({ type: 'sessionState', state: { ...sessionState([], rev).state, status } });
+  /** Time for something that should not happen to happen; what should happen is waited for with `waitFor`. */
+  const quiet = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+  it('does not certify a view until its catch-up has ended: between two pages nothing the host said reads as current', async () => {
+    const routeId = 'rh_00000000-0000-4000-8000-000000000021';
+    let last: (() => void) | null = null;
+    const hosts = scriptedHosts((f, send) => {
+      if (f.type === 'open') {
+        send(page(f.reqId, [row(5, 'five')], false, { hasNewer: true }));
+        send(sessionState([]));
+      }
+      if (f.type === 'pull') last = () => send(page(f.reqId, [row(6, 'six')], false));
+    });
+    const { s } = clocked(routeId, hosts);
+    s.retry(routeId);
+    await waitFor('ready', () => s.status(routeId).status.state === 'ready');
+    const shown: HostSessionSnapshot[] = [];
+    s.watch(`host:${routeId}:s1`, '21:a', (snapshot) => shown.push(snapshot));
+    await waitFor('the first page and the pull for the next', () => last && JSON.stringify(shown.at(-1)?.session.messages ?? []).includes('five'));
+    await quiet();
+    expect(shown.at(-1)!.host).toMatchObject({ state: null, cached: true });
+    last!();
+    await waitFor('the last page', () => JSON.stringify(shown.at(-1)!.session.messages).includes('six'));
+    expect(shown.at(-1)!.host).toMatchObject({ cached: false, state: { status: 'idle' } });
+    expect(shown.filter((x) => x.host.state).every((x) => JSON.stringify(x.session.messages).includes('six'))).toBe(true);
+  });
+
+  it('says there is nothing older when the page a session opened on said so', async () => {
+    const routeId = 'rh_00000000-0000-4000-8000-000000000022';
+    const hosts = scriptedHosts((f, send) => { if (f.type === 'open') { send(page(f.reqId, [row(1, 'one')], false)); send(sessionState([])); } });
+    const { s } = clocked(routeId, hosts);
+    s.retry(routeId);
+    await waitFor('ready', () => s.status(routeId).status.state === 'ready');
+    const shown: HostSessionSnapshot[] = [];
+    s.watch(`host:${routeId}:s1`, '22:a', (snapshot) => shown.push(snapshot));
+    const open = await waitFor('the page', () => shown.find((x) => x.host.state));
+    expect(open.host.older).toEqual({ loaded: 0, oldestSeq: 1, hasOlder: false, limitReached: false });
+  });
+
+  it('a watched session that stops running leads to one list fetch and one broadcast, and the open view takes the title and model the list brought', async () => {
+    const routeId = 'rh_00000000-0000-4000-8000-000000000023';
+    let lists = 0;
+    let push: ((frame: unknown) => void) | null = null;
+    let title = 'New conversation';
+    const hosts = scriptedHosts((f, send) => {
+      if (f.type === 'open') { push = send; send(page(f.reqId, [row(1, 'one')], false)); send(statusFrame(1, 'running')); }
+      if (f.type === 'listSessions') { lists++; send({ type: 'reply', reqId: f.reqId, ok: true, result: { sessions: [summary({ title })] } }); }
+    });
+    const { s, broadcasts, timers, advance } = clocked(routeId, hosts);
+    s.retry(routeId);
+    await waitFor('ready', () => s.status(routeId).status.state === 'ready');
+    s.showList(routeId, 'w1');
+    const shown: HostSessionSnapshot[] = [];
+    s.watch(`host:${routeId}:s1`, '23:a', (snapshot) => shown.push(snapshot));
+    // Opening a session the saved list does not hold asks once; its header stops being a placeholder with nobody touching anything.
+    await waitFor('the title from the first fetch', () => shown.at(-1)?.session.title === 'New conversation' && shown.at(-1)?.session.model === 'claude-code:opus');
+    advance(10_000);
+    // The 30 second timer alone: it is armed again only once no fetch is out, waiting or due.
+    await waitFor('the fetches of the opening to end', () => broadcasts.length === lists && timers.size === 1);
+    const [before, told] = [lists, broadcasts.length];
+    title = 'Fix the build';
+    push!(statusFrame(2, 'idle'));
+    await waitFor('the broadcast', () => broadcasts.length > told);
+    await waitFor('the new title in the open view', () => shown.at(-1)!.session.title === 'Fix the build');
+    advance(5_000);
+    await quiet();
+    expect(lists - before).toBe(1);
+    expect(broadcasts.slice(told)).toEqual([{ routeId, titles: ['Fix the build'] }]);
+    // A burst of changes is one fetch now and at most one more once two seconds have passed.
+    const burst = lists;
+    for (let rev = 3; rev < 9; rev++) {
+      push!(statusFrame(rev, rev % 2 ? 'running' : 'idle'));
+      await waitFor(`state ${rev} in the view`, () => shown.at(-1)!.host.state?.rev === rev);
+    }
+    // The one that waits for the two seconds, beside the 30 second one.
+    await waitFor('the first fetch, and the next one due', () => lists - burst === 1 && timers.size === 2);
+    advance(2_000);
+    await waitFor('the second', () => lists - burst === 2);
+    advance(2_000);
+    await quiet();
+    expect(lists - burst).toBe(2);
+  });
+
+  it('a list request that was waiting when its route was removed ends, and leaves no record of the route\'s list', async () => {
+    const routeId = 'rh_00000000-0000-4000-8000-000000000026';
+    let asked = 0;
+    const hosts = scriptedHosts((f) => { if (f.type === 'listSessions') asked++; });
+    const { s } = clocked(routeId, hosts);
+    s.retry(routeId);
+    await waitFor('ready', () => s.status(routeId).status.state === 'ready');
+    const out = s.listSessions(routeId);
+    await waitFor('the first request', () => asked === 1);
+    const waits = s.listSessions(routeId);
+    await quiet();
+    const removed = s.remove(routeId);
+    // What main keeps per route is in maps keyed by its id; a list record is the one with `watchers`.
+    const records: unknown[] = [];
+    const set = Map.prototype.set;
+    const spy = vi.spyOn(Map.prototype, 'set').mockImplementation(function (this: Map<unknown, unknown>, key, value) {
+      if (key === routeId && value && typeof value === 'object' && 'watchers' in value) records.push(value);
+      return set.call(this, key, value);
+    });
+    try {
+      await removed;
+      await Promise.allSettled([out, waits]);
+      await quiet();
+    } finally { spy.mockRestore(); }
+    expect(records).toEqual([]);
+    expect(asked).toBe(1);
+  });
+
+  it('fetches a shown list every 30 seconds, never two at once, and stops with the last group, the connection or the route', async () => {
+    const routeId = 'rh_00000000-0000-4000-8000-000000000024';
+    let lists = 0;
+    let hold: Array<() => void> | null = null;
+    const hosts = scriptedHosts((f, send) => {
+      if (f.type !== 'listSessions') return;
+      lists++;
+      const reply = () => send({ type: 'reply', reqId: f.reqId, ok: true, result: { sessions: [summary()] } });
+      if (hold) hold.push(reply); else reply();
+    });
+    const { s, broadcasts, timers, advance } = clocked(routeId, hosts);
+    s.retry(routeId);
+    await waitFor('ready', () => s.status(routeId).status.state === 'ready');
+    // Nothing shows the route: no fetch and no timer.
+    advance(120_000);
+    await quiet();
+    expect([lists, timers.size]).toEqual([0, 0]);
+    s.showList(routeId, 'w1');
+    s.showList(routeId, 'w2');
+    advance(30_000);
+    await waitFor('the first', () => broadcasts.length === 1);
+    advance(29_000);
+    await quiet();
+    expect(lists).toBe(1);
+    // The next one's reply is held: no other starts while it is out, however long that is.
+    hold = [];
+    advance(1_000);
+    await waitFor('the second', () => lists === 2);
+    advance(120_000);
+    await quiet();
+    expect(lists).toBe(2);
+    for (const reply of hold.splice(0)) reply();
+    hold = null;
+    await waitFor('its reply', () => broadcasts.length === 2);
+    // One group closing leaves the other's; the last one closing leaves nothing.
+    s.hideList(routeId, 'w1');
+    expect(timers.size).toBe(1);
+    s.hideList(routeId, 'w2');
+    expect(timers.size).toBe(0);
+    // A dropped connection leaves none either, and the route's removal ends it for good.
+    s.showList(routeId, 'w1');
+    expect(timers.size).toBe(1);
+    await s.remove(routeId);
+    expect(timers.size).toBe(0);
+    expect(lists).toBe(2);
+  });
+
+  it('a list asked for while main\'s own fetch is out waits for it and then asks again: every asker gets a list newer than its request, and nothing goes back to the older one', async () => {
+    const routeId = 'rh_00000000-0000-4000-8000-000000000025';
+    const held: Array<(title: string) => void> = [];
+    const hosts = scriptedHosts((f, send) => {
+      if (f.type === 'listSessions') held.push((title) => send({ type: 'reply', reqId: f.reqId, ok: true, result: { sessions: [summary({ title })] } }));
+    });
+    const { s, root, broadcasts, advance } = clocked(routeId, hosts);
+    const saved = () => (JSON.parse(readFileSync(join(root, routeId, 'unbound', 'client.json'), 'utf8')) as { sessions: { sessions: Array<{ title: string }> } | null }).sessions?.sessions[0].title;
+    s.retry(routeId);
+    await waitFor('ready', () => s.status(routeId).status.state === 'ready');
+    s.showList(routeId, 'w1');
+    advance(30_000);
+    await waitFor('main\'s own fetch', () => held.length === 1);
+    // The refresh button here, and another window's first request.
+    const asked = [s.listSessions(routeId), s.listSessions(routeId)];
+    await quiet();
+    held.slice(1).forEach((reply) => reply('new'));
+    await quiet();
+    expect(held).toHaveLength(1);
+    held[0]('old');
+    await waitFor('the one that waited', () => held.length === 2);
+    held[1]('new');
+    for (const reply of await Promise.all(asked)) expect(reply).toMatchObject({ cached: false, sessions: [{ title: 'new' }] });
+    expect(broadcasts.map((b) => b.titles[0])).toEqual(['old', 'new']);
+    expect(saved()).toBe('new');
+    expect(held).toHaveLength(2);
+    // Asked with none out: at once, and every window learns it.
+    const alone = s.listSessions(routeId);
+    await waitFor('its fetch', () => held.length === 3);
+    held[2]('newest');
+    await expect(alone).resolves.toMatchObject({ cached: false, sessions: [{ title: 'newest' }] });
+    expect(broadcasts.at(-1)!.titles).toEqual(['newest']);
+  });
+
   it('pairs a question card with its open decision, and loads older rows into the view until its bound', async () => {
     const root = scratch();
     const routeId = 'rh_00000000-0000-4000-8000-000000000004';
     const hostList = createMemoryHostList([{ routeId, label: 'lab', sshAlias: 'lab-mac', remoteFolder: '/work', projectId: 'prj_s', createdAt: 1 }]);
     const hosts = scriptedHosts((f, send) => {
       if (f.type === 'open') {
-        send(page(f.reqId, [row(10, 'ask me'), questionRow(12)], false));
+        send(page(f.reqId, [row(10, 'ask me'), questionRow(12)], false, { hasOlder: true }));
         send(sessionState([{ decisionId: 'toolu_q', kind: 'askUserQuestion' }]));
       }
       if (f.type === 'pull' && f.direction === 'older') {
@@ -741,7 +995,7 @@ describe('snapshots', () => {
     await expect(s.answerDecision(`host:${routeId}:s1`, { decisionId: 'toolu_x', answer: { type: 'decline' }, card: { toolCallId: 'toolu_q', epoch: 'm:e1' } })).resolves.toMatchObject({ outcome: 'notThisCard' });
     expect(s.outbox(routeId)).toEqual([]);
     expect(first.host.label).toBe('lab');
-    expect(first.host.older).toEqual({ loaded: 0, oldestSeq: 10, hasOlder: null, limitReached: false });
+    expect(first.host.older).toEqual({ loaded: 0, oldestSeq: 10, hasOlder: true, limitReached: false });
 
     const loaded = await s.loadOlder(`host:${routeId}:s1`, 10);
     expect(loaded).toMatchObject({ added: 2, limitReached: false, hasOlder: true });
@@ -1448,6 +1702,243 @@ describe('setting up a host', () => {
     expect(view).toMatchObject({ outbox: 1, outboxPending: 0, outboxNoSession: 1 });
   });
 
+  it('publishes a new session saved while connecting, sends it by itself once, and Send again on a refused one keeps its request id', async () => {
+    const root = scratch();
+    const l = await lab();
+    const s = service(root, l, createMemoryHostList());
+    const added = await s.add({ sshAlias: 'lab-mac', remoteFolder: l.projectDir });
+    await waitFor('registered', () => s.status(added.routeId).projectId);
+    expect(s.status(added.routeId).pendingCreates).toEqual([]);
+    const release = l.holdConnects();
+    l.dropConnection();
+    await waitFor('the drop', () => s.status(added.routeId).status.state === 'connecting');
+    const creating = s.createSession(added.routeId, { provider: 'claude-code', requestId: 'c-one', initialPrompt: { text: 'start here' } });
+    const waiting = await waitFor('the saved request', () => { const v = s.status(added.routeId); return v.pendingCreates?.length === 1 && v; });
+    expect(waiting.pendingCreates).toEqual([{ id: 'c-one', provider: 'claude-code', text: 'start here', createdAt: expect.any(Number), state: 'pending', active: false }]);
+    release();
+    await expect(creating).resolves.toMatchObject({ created: true });
+    expect(s.status(added.routeId).pendingCreates).toEqual([]);
+
+    // The host refuses the next one until something is fixed on it: it stays, says why by code, and is sent again as it was.
+    const sent: string[] = [];
+    l.pairs.at(-1)!.host.onFrame((frame) => { if (frame.type === 'createSession') sent.push((frame as unknown as { requestId: string }).requestId); });
+    let refuse = true;
+    const send = l.pairs.at(-1)!.host.send.bind(l.pairs.at(-1)!.host);
+    const creates = new Set<string>();
+    l.pairs.at(-1)!.host.onFrame((frame) => { if (frame.type === 'createSession') creates.add((frame as unknown as { reqId: string }).reqId); });
+    l.pairs.at(-1)!.host.send = (frame) => (refuse && frame.type === 'reply' && creates.has(frame.reqId) ? send({ type: 'reply', reqId: frame.reqId, ok: false, error: { code: 'providerNotSignedIn', message: 'secret host words', retry: 'afterState' } } as never) : send(frame));
+    await s.createSession(added.routeId, { provider: 'claude-code', requestId: 'c-two' }).catch(() => null);
+    expect(s.status(added.routeId).pendingCreates).toEqual([{ id: 'c-two', provider: 'claude-code', createdAt: expect.any(Number), state: 'refused', active: false, refusalCode: 'providerNotSignedIn' }]);
+    refuse = false;
+    await expect(s.sendAgain(added.routeId, 'c-two')).resolves.toMatchObject({ ok: true });
+    expect(sent).toEqual(['c-two', 'c-two']);
+    expect(s.status(added.routeId).pendingCreates).toEqual([]);
+    expect((await s.listSessions(added.routeId)).sessions).toHaveLength(2);
+  });
+
+  it('counts a saved request the client is not sending now apart from those it sends by itself, and publishes the count when that changes', async () => {
+    const root = scratch();
+    const l = await lab();
+    const shown: Array<{ outbox: number | null; outboxPending: number | null; outboxIdle: number | null }> = [];
+    let failWrites = false;
+    let replacements = 0;
+    const s = service(root, l, createMemoryHostList(), {
+      broadcastStatus: (view) => shown.push(view as never),
+      // The entry is saved; every record of its send fails until the disk is well again.
+      openStore: (dir, onReport) => createFileHostClientStore(dir, { onReport, fs: { ...FAST_FS, renameSync: (from, to) => { if (String(to).endsWith('client.json') && failWrites && ++replacements > 1) throw new Error('EIO: i/o error'); renameSync(from, to); } } }),
+    });
+    const added = await s.add({ sshAlias: 'lab-mac', remoteFolder: l.projectDir });
+    const created = await s.createSession(added.routeId, { provider: 'claude-code' });
+    failWrites = true;
+    await expect(s.submitPrompt(created.sessionKey, { text: 'later', promptId: 'p-idle' })).resolves.toMatchObject({ ok: false, state: 'queued' });
+    await waitFor('the count of what is not being sent', () => shown.at(-1)?.outboxIdle === 1);
+    expect(shown.at(-1)).toMatchObject({ outbox: 1, outboxPending: 1, outboxIdle: 1 });
+    failWrites = false;
+    // The client's own retry sends it: nothing is left to count, and the windows hear of it.
+    await waitFor('the retry', () => l.turns.length === 1, 8_000);
+    await waitFor('an empty outbox', () => shown.at(-1)?.outbox === 0 && shown.at(-1)?.outboxIdle === 0);
+  });
+
+  it('a client.json a newer Nimbalyst wrote: says so, connects nothing, is left as it was by Retry, and the host can be removed', async () => {
+    const root = scratch();
+    const l = await lab();
+    const hostList = createMemoryHostList([{ routeId: 'rh_newer', label: 'lab', sshAlias: 'lab-mac', remoteFolder: l.projectDir, projectId: 'prj_s', createdAt: 1 }]);
+    const dir = join(root, 'rh_newer', 'unbound');
+    mkdirSync(dir, { recursive: true });
+    const text = JSON.stringify({ format: 2, binding: null, outbox: [], sessions: null, later: true });
+    writeFileSync(join(dir, 'client.json'), text);
+    let connects = 0;
+    const s = service(root, l, hostList, { connectFor: () => (signal) => { connects += 1; return l.connect(signal); } });
+    expect(() => s.retry('rh_newer')).toThrow(/newer version/);
+    const view = s.status('rh_newer');
+    expect(view.status).toEqual({ state: 'storeUnavailable', message: 'This host\'s saved state could not be opened. The reason given was: “It was saved by a newer version of Nimbalyst.”' });
+    // What is saved there is not known, which is never said as "nothing".
+    expect(view).toMatchObject({ retryActs: true, outbox: null, outboxPending: null, outboxIdle: null, pendingCreates: null });
+    expect(() => s.retry('rh_newer')).toThrow(/newer version/);
+    expect(readFileSync(join(dir, 'client.json'), 'utf8')).toBe(text);
+    expect(connects).toBe(0);
+    await expect(s.remove('rh_newer')).resolves.toMatchObject({ removed: true });
+    expect(hostList.list()).toEqual([]);
+    expect(readFileSync(join(dir, 'client.json'), 'utf8')).toBe(text);
+  });
+
+  /** A route bound to host A that now reaches B, waiting for the person. */
+  async function reachesAnother(extra: Partial<HostConnectionsDeps> = {}) {
+    const root = scratch();
+    const a = await lab();
+    const b = await lab();
+    let current = a;
+    const hostList = createMemoryHostList();
+    const s = service(root, a, hostList, { connectFor: () => (signal?: AbortSignal) => current.connect(signal), ...extra });
+    const added = await s.add({ sshAlias: 'lab-mac', remoteFolder: a.projectDir });
+    await waitFor('bound to A', () => s.status(added.routeId).projectId);
+    current = b;
+    a.dropConnection();
+    await waitFor('B observed', () => s.status(added.routeId).status.state === 'replacedHost', 8_000);
+    const bHostId = (s.status(added.routeId).status as { hostId: string }).hostId;
+    const pointer = () => (JSON.parse(readFileSync(join(root, added.routeId, 'route.json'), 'utf8')) as { current: string }).current;
+    return { root, a, b, hostList, s, routeId: added.routeId, bHostId, pointer };
+  }
+
+  it('a confirmed host is on disk before the switch: the app dying in between opens the confirmed host at the next launch, bound to it, with no second question', async () => {
+    const { root, b, hostList, s, routeId, bHostId } = await reachesAnother();
+    const crashed = join(scratch(), 'as-it-was');
+    let records: ReturnType<typeof hostList.list> = [];
+    clientHooks.beforeSwitch = () => { cpSync(root, crashed, { recursive: true }); records = hostList.list(); };
+    await expect(s.confirmReplacedHost(routeId, bHostId)).resolves.toMatchObject({ ok: true });
+    await s.shutdown();
+    const seen: string[] = [];
+    const next = service(crashed, b, createMemoryHostList(records), { broadcastStatus: (view) => seen.push(view.status.state) });
+    const dir = (JSON.parse(readFileSync(join(crashed, routeId, 'route.json'), 'utf8')) as { current: string }).current;
+    // Bound already, so another host answering at the next launch would be a question and not a silent choice.
+    expect(JSON.parse(readFileSync(join(crashed, routeId, dir, 'client.json'), 'utf8')).binding.hostId).toBe(bHostId);
+    next.retry(routeId);
+    await waitFor('ready', () => next.status(routeId).status.state === 'ready', 8_000);
+    expect(next.status(routeId).hostId).toBe(bHostId);
+    expect(seen).not.toContain('replacedHost');
+  });
+
+  it('a new host whose binding could not be written is not what the pointer names: the app dying then, and a third host answering next, is asked about and never silently ready', async () => {
+    const crashed = join(scratch(), 'as-it-was');
+    let writes = 0;
+    let died = false;
+    let records: ReturnType<ReturnType<typeof createMemoryHostList>['list']> = [];
+    const { root, hostList, s, routeId, bHostId, pointer } = await reachesAnother({
+      openStore: (dir, onReport) => createFileHostClientStore(dir, {
+        onReport,
+        fs: {
+          ...FAST_FS,
+          renameSync: (from, to) => {
+            if (/host-[0-9a-f]+[\\/]client\.json$/.test(String(to))) {
+              writes += 1;
+              if (writes === 1) throw new Error('EIO: i/o error, rename');
+              // The next write of the new store comes after the pointer would have been written: the app dies before it lands.
+              if (!died) { died = true; cpSync(root, crashed, { recursive: true }); records = hostList.list(); }
+            }
+            renameSync(from, to);
+          },
+        },
+      }),
+    });
+    const before = pointer();
+    // Nothing is refused: the switch holds for this run, and what was not written is logged.
+    await expect(s.confirmReplacedHost(routeId, bHostId)).resolves.toMatchObject({ ok: true });
+    await waitFor('ready on B', () => s.status(routeId).status.state === 'ready' && s.status(routeId).hostId === bHostId);
+    expect(died).toBe(true);
+    const logs = (s as unknown as { logs: string[] }).logs;
+    expect(logs.some((line) => line.startsWith('remote-hosts:store-error') && line.includes('setBinding'))).toBe(true);
+    expect(pointer()).toBe(before);
+    await s.shutdown();
+    const c = await lab();
+    const seen: string[] = [];
+    const next = service(crashed, c, createMemoryHostList(records), { broadcastStatus: (view) => seen.push(view.status.state) });
+    next.retry(routeId);
+    await waitFor('C observed', () => ['ready', 'replacedHost'].includes(next.status(routeId).status.state), 8_000);
+    expect(next.status(routeId).status.state).toBe('replacedHost');
+    expect(seen).not.toContain('ready');
+    await expect(next.confirmReplacedHost(routeId, (next.status(routeId).status as { hostId: string }).hostId)).resolves.toMatchObject({ ok: true });
+  });
+
+  it('a switch that throws leaves the route as it was, on disk too, with the new store closed, and can be confirmed again', async () => {
+    const { s, routeId, bHostId, pointer } = await reachesAnother();
+    clientHooks.beforeSwitch = () => { throw new Error('the switch failed'); };
+    await expect(s.confirmReplacedHost(routeId, bHostId)).rejects.toThrow('the switch failed');
+    expect(s.status(routeId).status.state).toBe('replacedHost');
+    expect(pointer()).toBe('unbound');
+    clientHooks.beforeSwitch = null;
+    await expect(s.confirmReplacedHost(routeId, bHostId)).resolves.toMatchObject({ ok: true });
+    await waitFor('ready on the new host', () => s.status(routeId).status.state === 'ready' && s.status(routeId).hostId === bHostId);
+    expect(pointer()).toMatch(/^host-/);
+  });
+
+  it('a switch that throws, whose pointer then cannot be put back, says that the choice stayed recorded', async () => {
+    const { root, s, routeId, bHostId, pointer } = await reachesAnother();
+    clientHooks.beforeSwitch = () => {
+      // The pointer names B already; its temporary file cannot be written a second time.
+      mkdirSync(join(root, routeId, `route.json.tmp-${process.pid}`, 'in-the-way'), { recursive: true });
+      throw new Error('the switch failed');
+    };
+    await expect(s.confirmReplacedHost(routeId, bHostId)).rejects.toThrow('the switch failed');
+    expect(pointer()).toMatch(/^host-/);
+    expect((s as unknown as { logs: string[] }).logs.filter((line) => line.startsWith('remote-hosts:route-file-failed'))).toEqual([expect.stringContaining('"stillNames":"confirmedHost"')]);
+  });
+
+  it('a failure after the new host\'s store opened and before the client is asked closes that store', async () => {
+    const memory = createMemoryHostList();
+    let failPut = false;
+    const hostList = { ...memory, put: (record: Parameters<typeof memory.put>[0]) => { if (failPut) { failPut = false; throw new Error('EIO: host list'); } memory.put(record); } };
+    const { s, routeId, bHostId } = await reachesAnother({ hostList });
+    failPut = true;
+    await expect(s.confirmReplacedHost(routeId, bHostId)).rejects.toThrow('EIO: host list');
+    expect(s.status(routeId).status.state).toBe('replacedHost');
+    // Left open, its directory would now be reported as in use.
+    await expect(s.confirmReplacedHost(routeId, bHostId)).resolves.toMatchObject({ ok: true });
+  });
+
+  it('a pointer that cannot be written does not refuse the switch: it holds for this run and the failure is logged', async () => {
+    const { root, s, routeId, bHostId } = await reachesAnother();
+    const file = join(root, routeId, 'route.json');
+    rmSync(file);
+    mkdirSync(join(file, 'in-the-way'), { recursive: true });
+    await expect(s.confirmReplacedHost(routeId, bHostId)).resolves.toMatchObject({ ok: true });
+    await waitFor('ready on the new host', () => s.status(routeId).status.state === 'ready' && s.status(routeId).hostId === bHostId);
+    expect((s as unknown as { logs: string[] }).logs.filter((line) => line.startsWith('remote-hosts:route-file-failed'))).toHaveLength(1);
+  });
+
+  it.each([
+    ['damaged', (file: string) => writeFileSync(file, '{"current":')],
+    ['naming no folder', (file: string) => writeFileSync(file, '{"current":"../../elsewhere"}')],
+    ['unreadable', (file: string) => { rmSync(file, { force: true }); mkdirSync(file); }],
+  ])('a route.json %s after a confirmed switch is a saved state that cannot be opened, never the earlier host\'s, until Retry reads it', async (_name, damage) => {
+    const { root, b, hostList, s, routeId, bHostId } = await reachesAnother();
+    await s.confirmReplacedHost(routeId, bHostId);
+    await waitFor('ready on B', () => s.status(routeId).status.state === 'ready');
+    await s.shutdown();
+    const file = join(root, routeId, 'route.json');
+    const good = readFileSync(file, 'utf8');
+    damage(file);
+    const seen: string[] = [];
+    const next = service(root, b, hostList, { broadcastStatus: (view) => seen.push(view.status.state) });
+    next.startAtLaunch();
+    expect(() => next.retry(routeId)).toThrow(/could not be opened/);
+    expect(next.status(routeId)).toMatchObject({ status: { state: 'storeUnavailable', message: expect.stringContaining('route.json') }, retryActs: true });
+    expect((next.status(routeId).status as { message: string }).message).not.toContain(root);
+    rmSync(file, { recursive: true });
+    writeFileSync(file, good);
+    next.retry(routeId);
+    await waitFor('ready', () => next.status(routeId).status.state === 'ready');
+    expect(next.status(routeId).hostId).toBe(bHostId);
+    expect(seen).not.toContain('replacedHost');
+    // Removing works from that state as well.
+    await next.shutdown();
+    rmSync(file);
+    damage(file);
+    const last = service(root, b, hostList);
+    expect(() => last.retry(routeId)).toThrow(/could not be opened/);
+    await expect(last.remove(routeId)).resolves.toMatchObject({ removed: true });
+    expect(existsSync(join(root, routeId))).toBe(false);
+  });
+
   it('a registration that starts clears the previous refusal, and Retry is not offered or acted on while it runs', async () => {
     const root = scratch();
     const l = await lab();
@@ -1567,6 +2058,8 @@ describe('setting up a host', () => {
     const snapshots: HostSessionSnapshot[] = [];
     s.watch(created.sessionKey, 'g26', (snapshot) => snapshots.push(snapshot));
     await waitFor('a current page', () => snapshots.at(-1)?.host.cached === false && snapshots.at(-1)?.host.outbox !== null);
+    // The list main asked for when the session opened gave its header a title.
+    await waitFor('the title', () => snapshots.at(-1)?.session.title !== 'Remote session');
     // An ordinary refresh publishes nothing.
     await s.listSessions(added.routeId);
     const quiet = snapshots.length;

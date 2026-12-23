@@ -31,6 +31,11 @@ const { handlers, sandbox, host, load, electronApp } = vi.hoisted(() => ({
     watch: vi.fn((_key: string, _watcher: string, listener: (snapshot: unknown) => void, onClosed?: () => void) => { host.listener = listener; host.onClosed = onClosed ?? null; return () => { host.unwatched += 1; }; }),
     submitPrompt: vi.fn(async (_key: string, input: { text: string }) => ({ ok: true, id: 'p-host', result: { promptId: 'p-host', status: 'queued', duplicate: false, text: input.text } })),
     stop: vi.fn(async () => ({ stopped: true, status: 'cancelled' })),
+    /** Session lists on screen, as the service is told: `watcher:route`. */
+    lists: new Set<string>(),
+    showList: vi.fn((routeId: string, watcher: string) => { host.lists.add(`${watcher}:${routeId}`); }),
+    hideList: vi.fn((routeId: string | null, watcher: string) => { for (const key of [...host.lists]) if (key.startsWith(`${watcher}:`) && (routeId === null || key === `${watcher}:${routeId}`)) host.lists.delete(key); }),
+    list: vi.fn(() => []),
     listener: null as null | ((snapshot: unknown) => void),
     /** What main calls when it ends the watch itself (route removal). */
     onClosed: null as null | (() => void),
@@ -148,6 +153,48 @@ describe('remote-session channels with the host branch', () => {
     expect(host.unwatched).toBe(1);
     await call('ai:unwatchRemoteSession', sender, 'w-3');
     expect(host.unwatched).toBe(1);
+  });
+
+  it('a session list on screen is kept fresh until its window hides it, starts its page again, or goes', async () => {
+    registerRemoteHostHandlers();
+    const sender = new Sender();
+    await call('remote-hosts:show-list', sender, 'rh_1', true);
+    await call('remote-hosts:show-list', sender, 'rh_2', true);
+    expect([...host.lists]).toEqual(['7:rh_1', '7:rh_2']);
+    expect(sender.listenerCount('destroyed')).toBe(1);
+    await call('remote-hosts:show-list', sender, 'rh_1', false);
+    expect([...host.lists]).toEqual(['7:rh_2']);
+    // A reloaded page asks for the host list first, and shows nothing yet.
+    await call('remote-hosts:list', sender);
+    expect([...host.lists]).toEqual([]);
+    await call('remote-hosts:show-list', sender, 'rh_1', true);
+    expect(sender.listenerCount('destroyed')).toBe(1);
+    sender.destroyed = true;
+    sender.emit('destroyed');
+    expect([...host.lists]).toEqual([]);
+    // A window already gone shows nothing.
+    await call('remote-hosts:show-list', sender, 'rh_1', true);
+    expect([...host.lists]).toEqual([]);
+    await expect(call('remote-hosts:show-list', sender, '', true)).rejects.toThrow(/routeId is required/);
+  });
+
+  it.each([
+    ['its page crashed', (sender: Sender) => sender.emit('render-process-gone', {}, { reason: 'crashed' })],
+    ['its window went to another page', (sender: Sender) => sender.emit('did-navigate', {}, 'file:///crash.html')],
+  ])('a session list on screen is no longer kept fresh once %s, and is again when the next page shows one', async (_name, leave) => {
+    registerRemoteHostHandlers();
+    const sender = new Sender();
+    await call('remote-hosts:show-list', sender, 'rh_1', true);
+    leave(sender);
+    expect([...host.lists]).toEqual([]);
+    await call('remote-hosts:show-list', sender, 'rh_2', true);
+    expect([...host.lists]).toEqual(['7:rh_2']);
+    leave(sender);
+    expect([...host.lists]).toEqual([]);
+    for (const event of ['destroyed', 'render-process-gone', 'did-navigate']) expect(sender.listenerCount(event)).toBe(1);
+    sender.destroyed = true;
+    sender.emit('destroyed');
+    for (const event of ['destroyed', 'render-process-gone', 'did-navigate']) expect(sender.listenerCount(event)).toBe(0);
   });
 
   it('gives a sandbox-only window exactly the mirror calls it had before, and never asks for the host service', async () => {

@@ -1234,6 +1234,13 @@ describe('host session operations across restarts', () => {
     await vi.waitFor(() => expect(c.events.some((event) => event.type === 'sessionState' && event.state.decisions.length === 0)).toBe(true));
     expect(current.fromClients.slice(sentBefore)).not.toContain('getSessionState');
     expect(current.fromClients.slice(sentBefore).filter((type) => type === 'answerDecision')).toHaveLength(1);
+    // Every viewer held the row saying how it closed when it heard that it closed.
+    for (const viewer of [b, c]) {
+      const closedAt = viewer.events.findIndex((event) => event.type === 'sessionState' && event.state.decisions.length === 0);
+      const heldAt = viewer.events.findIndex((event) => event.type === 'transcript' && event.sessionId === sessionId && event.range.rows.some((row) => row.content.includes('"nimbalyst_tool_result"')));
+      expect(heldAt).toBeGreaterThan(-1);
+      expect(heldAt).toBeLessThan(closedAt);
+    }
     b.client.close();
     c.client.close();
     await current.stop();

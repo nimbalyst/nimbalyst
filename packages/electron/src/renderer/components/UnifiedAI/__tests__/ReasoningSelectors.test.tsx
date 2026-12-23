@@ -28,6 +28,17 @@ describe('reasoning selector menu positioning', () => {
     expect(document.activeElement).toBe(screen.getByRole('menuitemradio', { name: 'Low' }));
   });
 
+  it('with no effort chosen shows no level as the current one, and still lets one be chosen from the keyboard', () => {
+    const onLevelChange = vi.fn();
+    render(<EffortLevelSelector level={null} modelId="claude-code:opus" onLevelChange={onLevelChange} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Effort level: Default' }));
+    const options = screen.getAllByRole('menuitemradio');
+    expect(options.map((o) => o.getAttribute('aria-checked'))).not.toContain('true');
+    expect(document.activeElement).toBe(options[0]);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'High' }));
+    expect(onLevelChange).toHaveBeenCalledWith('high');
+  });
+
   it.each([
     {
       name: 'effort',

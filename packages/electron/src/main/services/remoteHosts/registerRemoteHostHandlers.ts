@@ -88,6 +88,40 @@ export async function watchHostSession(event: IpcMainInvokeEvent, sessionKey: st
   return { success: true };
 }
 
+/** Windows that have shown some host's session list group, each with its three page-is-gone listeners on until it closes. */
+const listWindows = new Set<number>();
+
+/**
+ * `remote-hosts:show-list`: whether this window shows a route's group in the
+ * session list. While one does, main keeps the list fresh and sends it on
+ * `remote-hosts:sessions-changed`. A window says it once per route however
+ * many groups it draws for it.
+ */
+export function showHostList(event: IpcMainInvokeEvent, routeId: string, shown: boolean): void {
+  const sender: WebContents = event.sender;
+  const watcher = String(sender.id);
+  if (!shown) { connections().hideList(routeId, watcher); return; }
+  if (sender.isDestroyed()) return;
+  connections().showList(routeId, watcher);
+  if (listWindows.has(sender.id)) return;
+  listWindows.add(sender.id);
+  // A page that crashed or was left for another one draws no group any more, and cannot say so itself.
+  const pageGone = () => connections().hideList(null, watcher);
+  sender.on('render-process-gone', pageGone);
+  sender.on('did-navigate', pageGone);
+  sender.once('destroyed', () => {
+    sender.removeListener('render-process-gone', pageGone);
+    sender.removeListener('did-navigate', pageGone);
+    listWindows.delete(sender.id);
+    pageGone();
+  });
+}
+
+/** A window asks for the host list once, when its page starts: what an earlier page in it showed is no longer shown. */
+function resetShownLists(sender: WebContents | undefined): void {
+  if (sender && listWindows.has(sender.id)) connections().hideList(null, String(sender.id));
+}
+
 /** Ends this window's host watch with this id, if there is one (pending or running). Never loads the service. */
 export function unwatchHostSession(event: IpcMainInvokeEvent, watchId: unknown): void {
   if (typeof watchId !== 'string') return;
@@ -157,7 +191,11 @@ export function registerRemoteHostHandlers(isPackaged: boolean = app.isPackaged)
   });
   // Every window's session list asks this once at start. With no host list
   // file it answers without creating the service, a store or a client.
-  safeHandle('remote-hosts:list', async () => (hostListExists() ? connections().list() : []));
+  safeHandle('remote-hosts:list', async (event) => {
+    resetShownLists(event?.sender);
+    return hostListExists() ? connections().list() : [];
+  });
+  safeHandle('remote-hosts:show-list', async (event, routeId: string, shown: unknown) => showHostList(event, requireString(routeId, 'routeId'), shown === true));
   safeHandle('remote-hosts:status', async (_event, routeId: string) => connections().status(requireString(routeId, 'routeId')));
   // `uninstall`: the program setup put on that machine goes first, and the host stays in the list when that does not work.
   safeHandle('remote-hosts:remove', async (_event, routeId: string, input?: { uninstall?: unknown; node?: unknown }) => {

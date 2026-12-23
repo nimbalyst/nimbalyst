@@ -163,6 +163,13 @@ interface Connection {
   renders: Set<string>;
 }
 
+/**
+ * Live pages sent ahead of a state at once when rows it follows are waiting.
+ * More than this (400 rows, or 2 MiB) committed within one coalescing window
+ * lets the state go first and the rest follow on the live tick.
+ */
+const STATE_MAX_LIVE_PAGES = 4;
+
 const MUTATING = new Set(['createSession', 'submitPrompt', 'cancelPrompt', 'stop', 'answerDecision']);
 const CONTROL_TYPES = new Set([
   'listProjects', 'registerProject', 'listSessions', 'createSession', 'submitPrompt',
@@ -242,6 +249,14 @@ export function createHostResponder(options: HostResponderOptions): HostResponde
 
   // -------------------------------------------------------------------------
   // Live delivery: committed rows, at most every 300 ms, only when subscribed
+  //
+  // Rows committed before a state was read go out ahead of it, up to
+  // `STATE_MAX_LIVE_PAGES` pages, so a client that hears a decision opened or
+  // closed usually holds the row that raised or closed it. Past that bound
+  // the state goes first and the rest of the rows follow on the live tick.
+  // One commit arms both timers with no order between them; whichever comes
+  // due first sends the rows and then the state. A client must not depend on
+  // the order: besides the bound, a host built before this sent either first.
   // -------------------------------------------------------------------------
 
   function hasSubscriber(sessionId: string): boolean {
@@ -256,37 +271,70 @@ export function createHostResponder(options: HostResponderOptions): HostResponde
     liveTimer = setTimer(runLiveTick, HOST_LIVE_TICK_MS);
   }
 
+  /** Send each live subscriber of the session its next page of rows, if it has any. `more`: a visible row was left out for one of them. */
+  function deliverRows(sessionId: string): { sent: boolean; more: boolean } {
+    let sent = false;
+    let more = false;
+    for (const connection of connections) {
+      const sub = connection.subs.get(sessionId);
+      if (!sub?.live) continue;
+      const { body, scanEnd } = readNewerPage(backend.transcript, sessionId, sub.live.scanCursor, HOST_MAX_PAGE_MESSAGES, HOST_MAX_PAGE_BYTES);
+      sub.live.scanCursor = Math.max(sub.live.scanCursor, scanEnd);
+      if (body.hasNewer) more = true;
+      // Only filtered rows: the cursor moved, nothing is sent. Every frame
+      // costs the relay, and nobody would see an empty one.
+      if (body.messages.length === 0) continue;
+      const prevSeq = sub.live.lastDelivered;
+      sub.live.lastDelivered = body.newestSeq;
+      sent = true;
+      send(connection, {
+        type: 'live',
+        sessionId,
+        epoch: backend.epoch(),
+        messages: body.messages,
+        prevSeq,
+        headSeq: body.headSeq,
+        ...(body.hasNewer ? { more: true } : {}),
+      });
+    }
+    return { sent, more };
+  }
+
   function runLiveTick(): void {
     liveTimer = null;
     const sessions = [...dirty];
     dirty.clear();
     for (const sessionId of sessions) {
-      let more = false;
-      for (const connection of connections) {
-        const sub = connection.subs.get(sessionId);
-        if (!sub?.live) continue;
-        const { body, scanEnd } = readNewerPage(backend.transcript, sessionId, sub.live.scanCursor, HOST_MAX_PAGE_MESSAGES, HOST_MAX_PAGE_BYTES);
-        sub.live.scanCursor = Math.max(sub.live.scanCursor, scanEnd);
-        if (body.hasNewer) more = true;
-        // Only filtered rows: the cursor moved, nothing is sent. Every frame
-        // costs the relay, and nobody would see an empty one.
-        if (body.messages.length === 0) continue;
-        const prevSeq = sub.live.lastDelivered;
-        sub.live.lastDelivered = body.newestSeq;
-        send(connection, {
-          type: 'live',
-          sessionId,
-          epoch: backend.epoch(),
-          messages: body.messages,
-          prevSeq,
-          headSeq: body.headSeq,
-          ...(body.hasNewer ? { more: true } : {}),
-        });
-      }
+      const { sent, more } = deliverRows(sessionId);
       // The rest goes out on the next tick; the client does not have to pull.
       if (more) dirty.add(sessionId);
+      // A state waiting for its window goes right behind the last of the rows.
+      else if (sent && stateTimers.has(sessionId)) pushState(sessionId);
     }
     scheduleLive();
+  }
+
+  /** Send the session's waiting rows now, ahead of a state about to be read. Nothing when none are waiting. */
+  function deliverWaitingRows(sessionId: string): void {
+    if (!dirty.has(sessionId)) return;
+    for (let page = 0; page < STATE_MAX_LIVE_PAGES; page++) {
+      if (deliverRows(sessionId).more) continue;
+      dirty.delete(sessionId);
+      break;
+    }
+    // Nothing left for the tick: the next commit arms a whole one.
+    if (dirty.size === 0 && liveTimer !== null) { clearTimer(liveTimer); liveTimer = null; }
+  }
+
+  /** Send the state to every connection that has the session open, ending its coalescing window. */
+  function pushState(sessionId: string): void {
+    const timer = stateTimers.get(sessionId);
+    if (timer !== undefined) { clearTimer(timer); stateTimers.delete(sessionId); }
+    const targets = [...connections].filter((connection) => connection.subs.has(sessionId));
+    if (targets.length === 0) return;
+    const read = nextState(sessionId);
+    if (!read) return;
+    for (const connection of targets) send(connection, { type: 'sessionState', state: stateFor(connection, read) });
   }
 
   function scheduleStatePush(sessionId: string): void {
@@ -296,11 +344,8 @@ export function createHostResponder(options: HostResponderOptions): HostResponde
     if (!anyOpen) return;
     stateTimers.set(sessionId, setTimer(() => {
       stateTimers.delete(sessionId);
-      const targets = [...connections].filter((connection) => connection.subs.has(sessionId));
-      if (targets.length === 0) return;
-      const read = nextState(sessionId);
-      if (!read) return;
-      for (const connection of targets) send(connection, { type: 'sessionState', state: stateFor(connection, read) });
+      deliverWaitingRows(sessionId);
+      pushState(sessionId);
     }, HOST_STATE_COALESCE_MS));
   }
 
@@ -478,6 +523,8 @@ export function createHostResponder(options: HostResponderOptions): HostResponde
         }
         return backend.getOperationStatus(frame);
       case 'getSessionState': {
+        // The same order as a pushed state: this one may show a decision whose row is waiting for the live tick.
+        deliverWaitingRows(frame.sessionId);
         const read = nextState(frame.sessionId);
         if (!read) throw new HostOperationError('unknownSession', 'This session does not exist on this host.');
         return stateFor(connection, read);

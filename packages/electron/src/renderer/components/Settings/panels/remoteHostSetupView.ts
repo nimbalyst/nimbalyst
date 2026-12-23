@@ -21,6 +21,7 @@
  */
 
 import type { HostProviderStatusLike, HostRouteView } from '../../AgenticCoding/hostGroupView';
+import { HOST_CONTROLS } from '../../../../shared/remoteHostSentences';
 import { setupFailureShown, type HostLook, type HostSetupRun, type HostSetupState, type HostSetupStepName } from '../../../../shared/remoteHostSetup';
 
 /** What the card knows of the setup besides the route. */
@@ -261,11 +262,11 @@ export function remoteHostSetupView(route: HostRouteView, { state, providers }: 
   const offersUpdate = !!route.installed && !offersSetup && !desktopTooOld && (tooOld || (version !== null && isUpdate(version, expectedVersion)));
   const changing = running && run?.action !== 'look';
   let offer: RemoteHostSetupView['offer'];
-  if (offersSetup) offer = { action: 'setup', label: 'Set up this host', ...(changing ? {} : { text: setupOfferText(alias, look, state.typedCommand) }) };
+  if (offersSetup) offer = { action: 'setup', label: HOST_CONTROLS.setUp, ...(changing ? {} : { text: setupOfferText(alias, look, state.typedCommand) }) };
   else if (offersUpdate) {
     offer = {
       action: 'update',
-      label: 'Update the host',
+      label: HOST_CONTROLS.update,
       // A version that is not older contradicts a host refused as too old, so it is out of date and not named.
       ...(changing ? {} : { text: `Update installs version ${expectedVersion} on ${alias}${version && isUpdate(version, expectedVersion) ? `, where ${version} is now,` : ''} and restarts the host.${state.interruptsTurns.update ? ' Turns running on that host are interrupted.' : ''}` }),
     };

@@ -5,7 +5,9 @@
  *
  * The parent subscribes to the host ids, each group to its host and its
  * list, and each row to its own session and whether it is the one shown.
- * Clicking a row shows the session in Agent mode through
+ * A group on screen (open, in the mode that shows the list) has its list kept
+ * fresh by main. New sessions the host has not made yet are listed above its
+ * sessions. Clicking a row shows the session in Agent mode through
  * `selectedHostSessionAtom`; nothing about it is written to the database.
  */
 
@@ -14,20 +16,30 @@ import { atom, useAtomValue, useSetAtom, useStore } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { FloatingPortal, useFloatingMenu } from '../../hooks/useFloatingMenu';
 import {
+  hostCreateOutcomesAtom,
+  hostCreatesSendingAtom,
   hostGroupExpandedAtom,
   hostRouteAtom,
   hostRouteIdsAtom,
   hostSessionItemAtom,
   hostSessionListAtom,
   selectedHostSessionAtom,
+  type HostCreateOutcome as KeptCreateOutcome,
 } from '../../store/atoms/hostSessions';
-import { hostRouteToken, refreshHostSessions } from '../../store/listeners/remoteHostListeners';
+import { dropHostCreateOutcome, hostRouteFence, hostRouteToken, keepHostCreateOutcome, refreshHostSessions, showHostList } from '../../store/listeners/remoteHostListeners';
+import { windowModeAtom } from '../../store/atoms/windowMode';
+import { hostFailureSentence, type HostRequestFailure } from '../UnifiedAI/hostRequestWords';
+import { HOST_CONTROLS, reasonGiven } from '../../../shared/remoteHostSentences';
 import {
   hostCreateMessage,
   hostGroupView,
+  hostPendingCreateLines,
   hostProviderChoices,
+  matchingKeys,
+  searchText,
   type HostCreateOutcome,
   type HostGroupLine,
+  type HostPendingCreateLine,
   type HostProviderChoice,
   type HostProviderStatusLike,
 } from './hostGroupView';
@@ -54,6 +66,9 @@ export function HostSessionGroups({ workspacePath, query, otherFilterActive, scr
   );
 }
 
+/** The mode that shows the session list is the one on screen. */
+const agentModeShownAtom = atom((get) => get(windowModeAtom) === 'agent');
+
 const LINE_TONE: Record<HostGroupLine['tone'], string> = {
   pending: 'text-[var(--nim-text-faint)]',
   muted: 'text-[var(--nim-text-faint)]',
@@ -74,13 +89,32 @@ function HostSessionGroup({ routeId, workspacePath, query }: { routeId: string; 
   const list = useAtomValue(hostSessionListAtom(routeId));
   const expanded = useAtomValue(hostGroupExpandedAtom(routeId));
   const setExpanded = useSetAtom(hostGroupExpandedAtom(routeId));
+  const sending = useAtomValue(hostCreatesSendingAtom(routeId));
+  // The session list stays mounted behind the other modes, where nobody sees it.
+  const onScreen = useAtomValue(agentModeShownAtom);
 
-  useEffect(() => { void refreshHostSessions(routeId); }, [routeId]);
+  // Which titles match the search: one value that changes with a title only when the result does, and nothing is read
+  // without a search. Every row reads its own title.
+  const matches = useAtomValue(useMemo(() => atom((get) => {
+    const q = searchText(query);
+    const current = get(hostSessionListAtom(routeId));
+    return q && current.phase === 'loaded' ? matchingKeys(current.keys, q, (key) => get(hostSessionItemAtom(key))?.title).join('\n') : '';
+  }), [routeId, query]));
 
   const view = useMemo(
     () => (route ? hostGroupView(route, list, query, (key) => jotai.get(hostSessionItemAtom(key))?.title) : null),
-    [route, list, query, jotai],
+    // `matches`: the titles are read from the store above.
+    [route, list, query, jotai, matches],
   );
+  const pending = useMemo(() => (route ? hostPendingCreateLines(route, sending) : []), [route, sending]);
+  const outcomes = useAtomValue(hostCreateOutcomesAtom(routeId));
+  // Why a request that main no longer lists went.
+  const ended = outcomes.filter((o) => o.from === 'line' && !pending.some((line) => line.id === o.id));
+
+  useEffect(() => { void refreshHostSessions(routeId); }, [routeId]);
+  // Shown is drawn: a group the search hides shows nothing.
+  const drawn = !!view && !view.hidden && expanded && onScreen;
+  useEffect(() => (drawn ? showHostList(routeId) : undefined), [routeId, drawn]);
   if (!route || !view || view.hidden) return null;
 
   return (
@@ -99,22 +133,90 @@ function HostSessionGroup({ routeId, workspacePath, query }: { routeId: string; 
         </button>
         <button
           className="host-session-group-refresh flex items-center justify-center rounded border-none bg-transparent p-1 text-[var(--nim-text-faint)] cursor-pointer hover:text-[var(--nim-text)]"
-          onClick={() => void refreshHostSessions(routeId)}
+          onClick={() => void refreshHostSessions(routeId, true)}
           title={`Ask ${route.label} for its sessions again`}
           aria-label={`Refresh sessions on ${route.label}`}
           data-testid="host-session-group-refresh"
         >
           <MaterialSymbol icon="refresh" size={14} />
         </button>
-        {view.canCreate && <HostNewSessionButton routeId={routeId} label={route.label} workspacePath={workspacePath} />}
+        {view.canCreate && <HostNewSessionButton key={hostRouteToken(routeId)} routeId={routeId} label={route.label} workspacePath={workspacePath} />}
       </div>
       {expanded && (
         <div className="host-session-group-content">
           {view.connection && <GroupLine line={view.connection} testId="host-session-group-connection" />}
           {view.note && <GroupLine line={view.note} testId="host-session-group-note" />}
+          {pending.map((line) => <HostPendingSession key={line.id} routeId={routeId} label={route.label} line={line} came={outcomes.find((o) => o.from === 'line' && o.id === line.id)?.text ?? null} />)}
+          {ended.map((outcome) => <HostEndedCreate key={outcome.id} routeId={routeId} outcome={outcome} />)}
           {view.keys.map((key) => <HostSessionRow key={key} sessionKey={key} workspacePath={workspacePath} stale={view.stale} />)}
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * A new session the host has not made yet. Send again repeats the saved
+ * request under its own id; the session shows as a row once the host made it,
+ * and is not opened by itself (the person may be reading another by then).
+ */
+function HostPendingSession({ routeId, label, line, came }: { routeId: string; label: string; line: HostPendingCreateLine; /** What this window's last Send again came to, while that stands. */ came: string | null }) {
+  const setSending = useSetAtom(hostCreatesSendingAtom(routeId));
+
+  const sendAgain = async () => {
+    const current = hostRouteFence(routeId);
+    dropHostCreateOutcome(routeId, 'line', line.id);
+    setSending((ids) => [...ids.filter((id) => id !== line.id), line.id]);
+    let failure: HostRequestFailure | null = null;
+    try {
+      const outcome = await window.electronAPI.invoke('remote-hosts:send-again', routeId, line.id) as { ok: true } | ({ ok: false } & HostRequestFailure);
+      // In these states the line itself says what became of it.
+      if (!outcome.ok && !['needsUser', 'notConfirmed', 'refused'].includes(outcome.state)) failure = outcome;
+    } catch (error) {
+      failure = { state: 'threw', cause: error instanceof Error ? error.message : String(error) };
+    }
+    if (!current()) return;
+    setSending((ids) => ids.filter((id) => id !== line.id));
+    if (failure) keepHostCreateOutcome(routeId, { id: line.id, from: 'line', title: line.title, text: hostFailureSentence(failure, 'The request for this session', label) }, failure);
+  };
+
+  return (
+    <div className="host-pending-session flex items-start gap-2 py-1.5 pl-8 pr-3" data-testid="host-pending-session" data-request-id={line.id}>
+      <div className="min-w-0 flex-1">
+        <div className="host-pending-session-title truncate text-[13px] text-[var(--nim-text-muted)]">{line.title}</div>
+        <div className={`host-pending-session-text text-[11px] leading-snug [overflow-wrap:anywhere] ${LINE_TONE[line.tone]}`}>{line.text}</div>
+        {came && <div role="status" className="host-pending-session-note text-[11px] leading-snug text-[var(--nim-warning)] [overflow-wrap:anywhere]">{came}</div>}
+      </div>
+      {line.sendAgain && (
+        <button
+          type="button"
+          className="host-pending-session-send-again shrink-0 rounded border border-[var(--nim-border)] bg-transparent px-2 py-0.5 text-[11px] text-[var(--nim-text)] cursor-pointer hover:bg-[var(--nim-bg-hover)] disabled:cursor-default disabled:opacity-60"
+          disabled={!line.sendAgain.enabled}
+          onClick={() => void sendAgain()}
+          data-testid="host-pending-session-send-again"
+        >
+          {line.sendAgain.label}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Where a new session's line was, once main stopped listing it for a reason the person has not seen: what became of it, until dismissed. */
+function HostEndedCreate({ routeId, outcome }: { routeId: string; outcome: KeptCreateOutcome }) {
+  return (
+    <div className="host-pending-session flex items-start gap-2 py-1.5 pl-8 pr-3" data-testid="host-pending-session" data-request-id={outcome.id}>
+      <div className="min-w-0 flex-1">
+        <div className="host-pending-session-title truncate text-[13px] text-[var(--nim-text-muted)]">{outcome.title}</div>
+        <div role="status" className="host-pending-session-note text-[11px] leading-snug text-[var(--nim-warning)] [overflow-wrap:anywhere]">{outcome.text}</div>
+      </div>
+      <button
+        type="button"
+        className="host-pending-session-dismiss shrink-0 rounded border border-[var(--nim-border)] bg-transparent px-2 py-0.5 text-[11px] text-[var(--nim-text)] cursor-pointer hover:bg-[var(--nim-bg-hover)]"
+        onClick={() => dropHostCreateOutcome(routeId, 'line', outcome.id)}
+      >
+        {HOST_CONTROLS.dismiss}
+      </button>
     </div>
   );
 }
@@ -152,45 +254,48 @@ type ProviderMenuState =
   | { phase: 'loaded'; choices: HostProviderChoice[] }
   | { phase: 'failed'; message: string };
 
+/** Keyed by the route's token: nothing the menu held of one host (its agents, a call out) is there for the next. */
 function HostNewSessionButton({ routeId, label, workspacePath }: { routeId: string; label: string; workspacePath: string }) {
   const menu = useFloatingMenu({ placement: 'bottom-end' });
   const select = useSetAtom(selectedHostSessionAtom(workspacePath));
   const [providers, setProviders] = useState<ProviderMenuState>({ phase: 'loading' });
   const [creating, setCreating] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
+  // What the last request came to, for as long as that stands.
+  const message = useAtomValue(hostCreateOutcomesAtom(routeId)).find((o) => o.from === 'menu')?.text;
 
   const open = () => {
     if (menu.isOpen) { menu.setIsOpen(false); return; }
     menu.setIsOpen(true);
-    setMessage(null);
+    dropHostCreateOutcome(routeId, 'menu');
     setProviders({ phase: 'loading' });
     window.electronAPI.invoke('remote-hosts:list-providers', routeId).then(
       (result: { providers: HostProviderStatusLike[] }) => setProviders({ phase: 'loaded', choices: hostProviderChoices(result.providers, label) }),
-      (error: unknown) => setProviders({ phase: 'failed', message: error instanceof Error ? error.message : String(error) }),
+      (error: unknown) => setProviders({ phase: 'failed', message: reasonGiven(error instanceof Error ? error.message : String(error)) }),
     );
   };
 
   const create = async (provider: string) => {
     setCreating(provider);
-    setMessage(null);
-    // A host removed while this is out takes its reply with it: nothing is
-    // refreshed or selected for a route this window no longer knows.
-    const token = hostRouteToken(routeId);
-    const current = () => token !== undefined && hostRouteToken(routeId) === token;
+    dropHostCreateOutcome(routeId, 'menu');
+    // A host removed or replaced while this is out takes its reply with it,
+    // however it ends: nothing is refreshed, selected or said for another host.
+    const current = hostRouteFence(routeId);
+    const requestId = crypto.randomUUID();
+    // The entry it is about as main lists it when the call ended, before anything else is waited for.
+    const ended = (failure: HostRequestFailure, text: string | null) => { if (text) keepHostCreateOutcome(routeId, { id: requestId, from: 'menu', title: '', text }, failure); };
     try {
-      const outcome = await window.electronAPI.invoke('remote-hosts:create-session', routeId, { provider, requestId: crypto.randomUUID() }) as HostCreateOutcome;
+      const outcome = await window.electronAPI.invoke('remote-hosts:create-session', routeId, { provider, requestId }) as HostCreateOutcome;
       if (!current()) return;
       const shown = hostCreateMessage(outcome, label);
-      await refreshHostSessions(routeId);
+      if (!outcome.ok) ended({ state: outcome.state ?? 'notSaved' }, shown.message);
+      await refreshHostSessions(routeId, true);
       if (!current()) return;
       if (shown.created) {
         select(shown.created);
         menu.setIsOpen(false);
-      } else {
-        setMessage(shown.message);
       }
     } catch (error) {
-      setMessage(`The session was not created: ${error instanceof Error ? error.message : String(error)}`);
+      if (current()) ended({ state: 'threw' }, `This computer could not tell whether the session was created.${reasonGiven(error instanceof Error ? error.message : String(error))}`);
     } finally {
       setCreating(null);
     }
@@ -221,7 +326,7 @@ function HostNewSessionButton({ routeId, label, workspacePath }: { routeId: stri
           >
             <div className="px-3 py-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--nim-text-faint)]">New session on {label}</div>
             {providers.phase === 'loading' && <div className="px-3 py-1.5 text-xs text-[var(--nim-text-faint)]">Asking {label} which agents it has…</div>}
-            {providers.phase === 'failed' && <div className="px-3 py-1.5 text-xs text-[var(--nim-warning)]">Could not ask {label} which agents it has: {providers.message}</div>}
+            {providers.phase === 'failed' && <div className="px-3 py-1.5 text-xs text-[var(--nim-warning)]">Could not ask {label} which agents it has.{providers.message}</div>}
             {providers.phase === 'loaded' && providers.choices.length === 0 && (
               <div className="px-3 py-1.5 text-xs text-[var(--nim-text-faint)]">{label} reports no agents it can run.</div>
             )}

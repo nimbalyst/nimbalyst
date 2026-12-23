@@ -28,6 +28,7 @@ export const DESKTOP_SSH_POLICY: SshPolicy = DEFAULT_SSH_POLICY;
 export const REMOTE_HOSTS_STATUS_CHANNEL = 'remote-hosts:status-changed';
 export const REMOTE_HOSTS_REMOVED_CHANNEL = 'remote-hosts:removed';
 export const REMOTE_HOSTS_REPLACED_CHANNEL = 'remote-hosts:host-replaced';
+export const REMOTE_HOSTS_SESSIONS_CHANNEL = 'remote-hosts:sessions-changed';
 
 let instance: HostConnections | null = null;
 let setup: HostSetup | null = null;
@@ -79,6 +80,7 @@ export function getHostConnections(): HostConnections {
       broadcastToAllWindows(REMOTE_HOSTS_REMOVED_CHANNEL, { routeId });
       setup?.onRouteRemoved(routeId);
     },
+    broadcastSessions: (routeId, sessions) => broadcastToAllWindows(REMOTE_HOSTS_SESSIONS_CHANNEL, { routeId, sessions }),
     broadcastHostReplaced: (routeId) => broadcastToAllWindows(REMOTE_HOSTS_REPLACED_CHANNEL, { routeId }),
     // Wake, unlock and an online edge: a waiting route attempts now, a ready one checks it is still connected.
     onNetworkAvailable,

@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HostError, HostFrame, HostTranscriptEntry } from '@nimbalyst/collab-protocol';
-import { createHostClient, createMemoryHostClientStore, type HostClient, type HostClientStore, type OutboxEntry, type RouteBinding } from '../hostClient';
+import { createHostClient, createMemoryHostClientStore, HOST_CLIENT_SEND_RETRY_MS, type HostClient, type HostClientStore, type OutboxEntry, type RouteBinding } from '../hostClient';
 import { createMemoryPipePair, type HostPipe } from '../pipe';
 import { createHostResponder, type HostBackend } from '../hostResponder';
 import { createFileHostClientStore, hostStoreHasOutbox, HostStoreLockedError, removeHostStore, type FileHostClientStore, type FileHostClientStoreOptions, type FileStoreFs, type FileStoreReport } from '../fileHostClientStore';
@@ -82,6 +82,56 @@ describe('file host client store', () => {
     expect(second.read().binding).toEqual(binding);
     expect(second.read().outbox.map((e) => e.id)).toEqual(['p2']);
     expect(second.reports).toEqual([]);
+  });
+});
+
+describe('a client.json a newer Nimbalyst wrote', () => {
+  /** A directory as a newer version left it: its format, a field this version does not know, a cached tail, and a temp of its own. */
+  function newerDir(contents: Record<string, unknown> = { format: 2, binding, outbox: [entry('typed')], sessions: null, more: {} }): { dir: string; files: () => Record<string, string> } {
+    const dir = scratch();
+    mkdirSync(path.join(dir, 'ranges'), { recursive: true });
+    writeFileSync(path.join(dir, 'client.json'), JSON.stringify(contents));
+    writeFileSync(path.join(dir, 'client.json.tmp-999-1'), '{"format":2');
+    writeFileSync(path.join(dir, 'ranges', 'czE.json'), '{}');
+    return { dir, files: () => Object.fromEntries([...filesUnder(dir)].map(([file, text]) => [path.relative(dir, file), text])) };
+  }
+
+  it('is not opened, and nothing in its directory is written, moved or removed, however often it is tried', () => {
+    const { dir, files } = newerDir();
+    const before = files();
+    const reports: FileStoreReport[] = [];
+    for (let i = 0; i < 2; i++) {
+      // Released each time: the refusal is about the file, not a directory left claimed.
+      expect(() => storeAt(dir, { onReport: (report) => reports.push(report) })).toThrow(expect.objectContaining({ name: 'HostStoreNewerFormatError', format: 2, message: 'It was saved by a newer version of Nimbalyst.' }));
+      expect(files()).toEqual(before);
+    }
+    expect(reports).toEqual([]);
+    // The launch check counts it as work, so the route is opened at launch and says why it cannot be used.
+    expect(hostStoreHasOutbox(dir)).toBe(true);
+    // Upgraded again: the file is as the newer version left it, and one this version can read opens.
+    writeFileSync(path.join(dir, 'client.json'), JSON.stringify({ format: 1, binding, outbox: [entry('typed')], sessions: null }));
+    expect(storeAt(dir).read().outbox.map((e) => e.id)).toEqual(['typed']);
+  });
+
+  it('can still be removed with its host: its cached tails go, and the file and what it holds stay', () => {
+    const { dir, files } = newerDir();
+    const { 'ranges/czE.json': _tail, ...rest } = files();
+    expect(removeHostStore(dir, { fs: FAST_FS })).toEqual({ removedDir: false, keptUnsent: 1, keptRecovered: 0, reports: [] });
+    expect(files()).toEqual(rest);
+    // The claim is released.
+    expect(removeHostStore(dir, { fs: FAST_FS })).toMatchObject({ removedDir: false });
+  });
+
+  it.each([
+    ['an older format', { format: 0, binding, outbox: [entry('typed')], sessions: null }],
+    ['a format that is not a whole number', { format: '2', binding, outbox: [entry('typed')], sessions: null }],
+    ['an unknown key in this format', { format: 1, binding, outbox: [entry('typed')], sessions: null, more: 1 }],
+  ])('changes nothing for %s: kept in recovered/ and started empty', (_name, contents) => {
+    const { dir } = newerDir(contents);
+    const store = storeAt(dir);
+    expect(store.read()).toEqual({ binding: null, outbox: [] });
+    expect(store.reports.map((r) => [r.kind, r.unsentRequests])).toContainEqual(['invalidEnvelope', 1]);
+    expect(recoveredFiles(dir).map((file) => readFileSync(file, 'utf8'))).toContain(JSON.stringify(contents));
   });
 });
 
@@ -375,9 +425,9 @@ const CONDITIONS: Record<string, (dir: string) => void> = {
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, 'client.json'), JSON.stringify({ format: 1, binding, outbox: { 'new-1': NEW_ENTRY }, sessions: null }));
   },
-  'a client.json of another format': (dir) => {
+  'a client.json of an older format': (dir) => {
     mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, 'client.json'), JSON.stringify({ format: 2, binding, outbox: [OLD_ENTRY], sessions: L1, more: NEW_TEXT }));
+    writeFileSync(path.join(dir, 'client.json'), JSON.stringify({ format: 0, binding, outbox: [OLD_ENTRY], sessions: L1, more: NEW_TEXT }));
   },
   'a valid client.json with one invalid entry': (dir) => {
     mkdirSync(dir, { recursive: true });
@@ -1447,7 +1497,7 @@ describe('what a caller is told after a failed write', () => {
       expect(clock).toBeGreaterThanOrEqual(30 * 60_000);
       const stopped = client.status();
       expect(stopped).toMatchObject({ state: 'unreachable', lastFailure: { code: 'storeUnreadable' } });
-      expect((stopped as { lastFailure: { message: string } }).lastFailure.message).toContain('could not read what it saved for this host');
+      expect((stopped as { lastFailure: { message: string } }).lastFailure.message).not.toMatch(/tries again|connects once/);
       expect(host.sentTo).toEqual([]);
       // Readable again: Retry restarts the schedule and the saved prompt goes out once.
       unreadable();
@@ -1641,13 +1691,14 @@ describe('what a caller is told after a failed write', () => {
   });
 
   /** A client on a clock this test moves: a timer that fires does so at once and adds its delay. */
-  function clockedClient(store: FileHostClientStore, host: ContractHost) {
-    const clock = { now: 0, live: 0 };
+  /** Every timer is due at once, except those of `holdMs`: they wait in `held` until the test runs them. */
+  function clockedClient(store: FileHostClientStore, host: ContractHost, holdMs?: number) {
+    const clock = { now: 0, live: 0, held: new Set<() => void>() };
     const client = createHostClient({
       connect: host.connect, store, client: { name: 't', version: '0', instanceId: 't' }, hostLabel: 'lab', onStoreError: () => {},
       now: () => clock.now,
-      setTimer: (cb, ms) => { clock.live += 1; return setTimeout(() => { clock.live -= 1; clock.now += ms; cb(); }, 0); },
-      clearTimer: (h) => { if (h) { clock.live -= 1; clearTimeout(h as ReturnType<typeof setTimeout>); } },
+      setTimer: (cb, ms) => { if (ms === holdMs) { clock.held.add(cb); return cb; } clock.live += 1; return setTimeout(() => { clock.live -= 1; clock.now += ms; cb(); }, 0); },
+      clearTimer: (h) => { if (typeof h === 'function') { clock.held.delete(h as () => void); return; } if (h) { clock.live -= 1; clearTimeout(h as ReturnType<typeof setTimeout>); } },
     });
     return { client, clock };
   }
@@ -1711,7 +1762,8 @@ describe('what a caller is told after a failed write', () => {
     const shim = faultFs();
     const store = createFileHostClientStore(dir, { fs: shim.fs, flushDelayMs: 60_000 });
     open.push(store);
-    const { client, clock } = clockedClient(store, host);
+    // The client tries a failed send record again after a second; until then nothing sends the entry.
+    const { client, clock } = clockedClient(store, host, HOST_CLIENT_SEND_RETRY_MS);
     try {
       client.start();
       expect(told(await settled(client.whenReady(), 200))).toBe('resolved');
@@ -1720,7 +1772,10 @@ describe('what a caller is told after a failed write', () => {
       expect(told(await settled(call(client, 'submitPrompt', 'not-on-its-way')))).toBe('queued');
       const checked = settled(client.checkStatus('not-on-its-way'), 200);
       clock.now += 31 * 60_000;
-      expect({ checked: told(await checked), status: client.status().state, liveTimers: clock.live }).toEqual({ checked: 'HostOutboxUnconfirmedError:needsUser', status: 'ready', liveTimers: 0 });
+      expect({ checked: told(await checked), status: client.status().state, liveTimers: clock.live, retries: clock.held.size }).toEqual({ checked: 'HostOutboxUnconfirmedError:needsUser', status: 'ready', liveTimers: 0, retries: 1 });
+      // That try comes due now: the entry waits for the person, so it sends nothing.
+      for (const due of [...clock.held]) { clock.held.delete(due); clock.now += HOST_CLIENT_SEND_RETRY_MS; due(); }
+      for (let i = 0; i < 20; i++) await turn();
       expect(host.sentTo).toEqual([]);
       expect(diskEntry(dir, 'not-on-its-way')?.state).toBe('needsUser');
     } finally {

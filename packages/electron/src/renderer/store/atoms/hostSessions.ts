@@ -11,6 +11,7 @@ import { atomFamily } from '../debug/atomFamilyRegistry';
 import { activeWorkspacePathAtom } from './openProjects';
 import { EMPTY_HOST_INTENTS, type HostIntentsState } from '../../components/UnifiedAI/hostSessionOutbox';
 import type { HostSetupState } from '../../../shared/remoteHostSetup';
+import type { KeptHostOutcome } from '../../components/UnifiedAI/hostRequestWords';
 import type { HostProviderStatusLike, HostRouteView, HostSessionListState, HostSessionRowData } from '../../components/AgenticCoding/hostGroupView';
 import type { RemoteHostInFlight } from '../../components/Settings/panels/remoteHostCardView';
 
@@ -47,6 +48,26 @@ export interface HostRouteAction {
   id: number;
 }
 export const hostRouteActionAtom = atomFamily((_routeId: string) => atom<HostRouteAction | null>(null));
+
+/** Saved new-session requests this window is sending again, by request id, per host: only until each call answers. */
+export const hostCreatesSendingAtom = atomFamily((_routeId: string) => atom<readonly string[]>([]));
+
+/**
+ * What finished calls about new sessions on one host came to: `line`, a Send
+ * again on one listed in the group; `menu`, the New session menu's last
+ * request. Kept here and not by the line or menu, which can go before the
+ * person has read why. One goes when main's later publications show its
+ * request changed (`putRoute`), when it is dismissed or asked again, when the
+ * route is bound to another host, and with the route. Memory only.
+ */
+export interface HostCreateOutcome {
+  id: string;
+  from: 'line' | 'menu';
+  title: string;
+  text: string;
+  outcome: KeptHostOutcome;
+}
+export const hostCreateOutcomesAtom = atomFamily((_routeId: string) => atom<readonly HostCreateOutcome[]>([]));
 
 /** Whether a host's group is open in the list (memory only). */
 export const hostGroupExpandedAtom = atomFamily((_routeId: string) => atom<boolean>(true));

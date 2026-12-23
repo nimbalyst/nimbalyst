@@ -84,7 +84,7 @@ describe('Remote hosts panel, two windows', () => {
     });
     clickIn(within(card()).getByRole('group'), 'Use the new host');
     expect(invoke).toHaveBeenCalledWith('remote-hosts:confirm-replaced-host', 'rh_1', 'host_c');
-    await waitFor(() => expect(noticeList()).toEqual([{ text: 'Switched devbox to the host that calls itself build-c. The earlier host had confirmed every request.', role: 'status' }]));
+    await waitFor(() => expect(noticeList()).toEqual([{ text: 'Switched devbox to the host that called itself build-c. The earlier host had confirmed every request.', role: 'status' }]));
     expect(card().textContent).not.toMatch(/Switched|Now using/);
     // D arrives: the card describes the replacement and offers its choice; nothing on it claims C or D is in use.
     publish(replaced('host_d', 'build-d'));
@@ -103,7 +103,7 @@ describe('Remote hosts panel, two windows', () => {
     expect(screen.queryByText(/had reached another host than the one confirmed\./)).toBeNull();
     // Dismissing one leaves the other.
     clickIn(screen.getByRole('list', { name: 'Notices' }), 'Dismiss notice: Did not switch devbox: by then it had reached another host than the one you confirmed.');
-    expect(noticeList().map((n) => n.text)).toEqual(['Switched devbox to the host that calls itself build-c. The earlier host had confirmed every request.']);
+    expect(noticeList().map((n) => n.text)).toEqual(['Switched devbox to the host that called itself build-c. The earlier host had confirmed every request.']);
     // Leaving the page and coming back: the notices were the page's own.
     first.unmount();
     render(panel());
@@ -115,7 +115,7 @@ describe('Remote hosts panel, two windows', () => {
     render(panel());
     invoke.mockRejectedValueOnce(new Error("Error invoking remote method 'remote-hosts:retry': Error: That remote host is not configured."));
     clickIn(card(), 'Retry');
-    await waitFor(() => expect(noticeList()[0]).toEqual({ text: 'Retrying devbox failed: That remote host is not configured.', role: 'alert' }));
+    await waitFor(() => expect(noticeList()[0]).toEqual({ text: 'Retrying devbox failed. The reason given was: “That remote host is not configured.”', role: 'alert' }));
     expect(buttonNames()).toEqual(['Retry', 'Remove']);
     const retry = deferred<unknown>();
     const removal = deferred<unknown>();
@@ -169,7 +169,7 @@ describe('Remote hosts panel, two windows', () => {
     expect(line()).toBe(`${STORE_IN_USE} Quit it.`);
     await act(async () => { removal.reject(new Error(`Error invoking remote method 'remote-hosts:remove': Error: ${STORE_IN_USE}`)); });
     expect(line()).toBe(`${STORE_IN_USE} Quit it, then retry.`);
-    expect(noticeList()[0]).toEqual({ text: `Removing devbox failed: ${STORE_IN_USE}`, role: 'alert' });
+    expect(noticeList()[0]).toEqual({ text: `Removing devbox failed. The reason given was: “${STORE_IN_USE}”`, role: 'alert' });
   });
 
   it('Copy says Copied under StrictMode and goes back after 1.5 s; a copy and a removal that finish after the page was left show nothing later', async () => {

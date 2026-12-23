@@ -53,6 +53,11 @@
  *   `recovered/` and the directory itself when removing a host: membership in
  *   a directory listing, or a `stat` that fails with `ENOENT`, never
  *   `existsSync`.
+ * - A `client.json` whose `format` is a whole number above this version's was
+ *   written by a newer Nimbalyst. It is not damage: opening it throws
+ *   `HostStoreNewerFormatError` before anything in the directory is touched,
+ *   so the newer version finds its file as it left it. Removing the host still
+ *   works and keeps that file.
  * - The whole file is validated before any of it is used: its four fields,
  *   its format number, the binding, the outbox being a list, the session list.
  *   A file that fails is kept whole in `recovered/` and reported, and the store
@@ -133,6 +138,18 @@ export class HostStoreUnverifiedWriteError extends Error {
   constructor(readonly file: string, readonly cause: unknown) {
     super(`Could not tell whether ${path.basename(file)} was written (${cause instanceof Error ? cause.message : String(cause)}).`);
     this.name = 'HostStoreUnverifiedWriteError';
+  }
+}
+
+/**
+ * `client.json` was written by a newer Nimbalyst. This version cannot use it
+ * and does not replace it. The message is a cause a card can show after
+ * "could not be opened:".
+ */
+export class HostStoreNewerFormatError extends Error {
+  constructor(readonly dir: string, readonly format: number, /** Outbox entries in it, when they can be counted. */ readonly unsentRequests: number | undefined) {
+    super('It was saved by a newer version of Nimbalyst.');
+    this.name = 'HostStoreNewerFormatError';
   }
 }
 
@@ -254,6 +271,16 @@ function countEntries(raw: string): number | undefined {
   }
 }
 
+/** The format of a file a newer Nimbalyst wrote; null for any other file, whatever is wrong with it. */
+function newerFormat(raw: string): number | null {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return isRecord(parsed) && Number.isInteger(parsed.format) && (parsed.format as number) > FORMAT ? parsed.format as number : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The whole envelope is checked before any of it is used. */
 function parseClientFile(raw: string): ParsedClientFile {
   let parsed: unknown;
@@ -338,7 +365,7 @@ export function hostStoreHasOutbox(dir: string): boolean {
 export interface HostStoreRemoval {
   /** The directory is gone: nothing the person typed was in it. */
   removedDir: boolean;
-  /** Unsent outbox entries kept in `client.json`. */
+  /** Unsent outbox entries kept in `client.json`. For a file a newer version wrote, those that can be counted. */
   keptUnsent: number;
   /** Files kept in `recovered/` (including any this removal's opening put there). */
   keptRecovered: number;
@@ -350,7 +377,8 @@ export interface HostStoreRemoval {
  * preservation an open does (interrupted writes, unreadable or invalid files)
  * runs and is reported before anything is deleted. Cached tails always go.
  * The directory goes only when its outbox is empty and `recovered/` holds
- * nothing; otherwise `client.json` and `recovered/` stay.
+ * nothing; otherwise `client.json` and `recovered/` stay. A `client.json` a
+ * newer version wrote cannot be read for what was typed, so it always stays.
  */
 export function removeHostStore(dir: string, options: FileHostClientStoreOptions = {}): HostStoreRemoval {
   const fs: FileStoreFs = { ...nodeFs, ...options.fs } as FileStoreFs;
@@ -362,7 +390,15 @@ export function removeHostStore(dir: string, options: FileHostClientStoreOptions
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { removedDir: true, keptUnsent: 0, keptRecovered: 0, reports: [] };
     throw error;
   }
-  const opened = openStore(root, options);
+  let opened: ReturnType<typeof openStore>;
+  try {
+    opened = openStore(root, options);
+  } catch (error) {
+    if (!(error instanceof HostStoreNewerFormatError)) throw error;
+    fs.rmSync(path.join(root, 'ranges'), { recursive: true, force: true });
+    const keptRecovered = fs.readdirSync(root).includes('recovered') ? fs.readdirSync(path.join(root, 'recovered')).length : 0;
+    return { removedDir: false, keptUnsent: error.unsentRequests ?? 0, keptRecovered, reports: [] };
+  }
   return opened.removeContents();
 }
 
@@ -529,6 +565,7 @@ function openStore(dir: string, options: FileHostClientStoreOptions): { store: F
   let state: ClientFile;
   try {
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+    refuseNewerFormat();
     preserveLeftovers();
     state = readClientFile();
     cleanRangeTemps();
@@ -536,6 +573,13 @@ function openStore(dir: string, options: FileHostClientStoreOptions): { store: F
     closed = true;
     release();
     throw error;
+  }
+
+  /** Before anything here is kept, replaced or removed. Reading fails as `readClientFile` does. */
+  function refuseNewerFormat(): void {
+    const raw = readClientBytes()?.toString('utf8');
+    const format = raw === undefined ? null : newerFormat(raw);
+    if (format !== null) throw new HostStoreNewerFormatError(root, format, countEntries(raw!));
   }
 
   function preserveLeftovers(): void {

@@ -6,10 +6,12 @@ vi.mock('@nimbalyst/runtime/ui/icons/MaterialSymbol', () => ({ MaterialSymbol: (
 import { store } from '@nimbalyst/runtime/store';
 import { HostSessionGroups } from '../HostSessionGroups';
 import { initRemoteHostListeners } from '../../../store/listeners/remoteHostListeners';
-import { hostRouteActionAtom, hostRouteIdsAtom, hostSessionItemAtom, hostSessionListAtom, selectedHostSessionAtom } from '../../../store/atoms/hostSessions';
+import { hostGroupExpandedAtom, hostIntentsAtom, hostRouteActionAtom, hostRouteIdsAtom, hostSessionItemAtom, hostSessionListAtom, selectedHostSessionAtom } from '../../../store/atoms/hostSessions';
 import { acquireRemoteSession } from '../../../store/listeners/remoteSessionViews';
 import { dispatchHostCards, hostCardsAtom } from '../../../store/atoms/hostCardsStore';
 import { EMPTY_HOST_CARDS } from '../../UnifiedAI/hostCards';
+import { EMPTY_HOST_INTENTS } from '../../UnifiedAI/hostSessionOutbox';
+import { windowModeAtom } from '../../../store/atoms/windowMode';
 import { useAtomValue } from 'jotai';
 import { setSelectedWorkstreamAtom } from '../../../store/atoms/sessions';
 import { initWorkstreamState } from '../../../store/atoms/workstreamState';
@@ -20,7 +22,7 @@ import type { HostPipe } from '@nimbalyst/runtime/sync/hostSession/pipe';
 import { createHostConnections, type HostConnections, type HostConnectionsDeps, type HostSessionSnapshot } from '../../../../main/services/remoteHosts/HostConnections';
 import { createMemoryHostList } from '../../../../main/services/remoteHosts/hostList';
 import { startLocalHostLab, type LocalHostLab } from '../../../../main/services/remoteHosts/__tests__/localHostLab';
-import { refreshHostProviders, refreshHostSessions, refreshHostSetup } from '../../../store/listeners/remoteHostListeners';
+import { refreshHostProviders, refreshHostSessions, refreshHostSetup, showHostList } from '../../../store/listeners/remoteHostListeners';
 import { hostProvidersAtom, hostRouteAtom, hostSetupAtom } from '../../../store/atoms/hostSessions';
 import { initRemoteSessionListeners, remoteSessionSnapshotAtom } from '../../../store/listeners/remoteSessionViews';
 
@@ -68,6 +70,7 @@ afterEach(() => {
   stopListeners();
   store.set(hostRouteIdsAtom, []);
   store.set(selectedHostSessionAtom('/project'), null);
+  store.set(windowModeAtom, 'files');
 });
 
 const channels = () => calls.map(([channel]) => channel);
@@ -114,6 +117,180 @@ describe('host groups in the session list', () => {
     act(() => statusListener!({ routeId: 'rh_2', label: 'box', status: { state: 'connecting', attempt: 1 } }));
     expect(store.get(hostRouteIdsAtom)).toEqual(['rh_2']);
     await waitFor(() => expect(screen.getAllByTestId('host-session-group').length).toBe(1));
+  });
+
+  it('a removed host leaves no state of its own behind: its group, rows of sessions no longer listed, and prompts sent to its sessions', async () => {
+    handlers['remote-hosts:list'] = () => [route, { ...route, routeId: 'rh_2', label: 'box' }];
+    handlers['remote-hosts:list-sessions'] = () => ({ sessions: [], cached: false });
+    const own = (routeId: string) => {
+      store.set(hostGroupExpandedAtom(routeId), false);
+      store.set(hostSessionItemAtom(`host:${routeId}:gone`), { ...row(`host:${routeId}:gone`), routeId });
+      store.set(hostIntentsAtom(`host:${routeId}:gone`), { ...EMPTY_HOST_INTENTS, done: ['p1'] });
+    };
+    const held = () => [hostGroupExpandedAtom, hostSessionItemAtom, hostIntentsAtom].map((family) => known(family as never).filter((key) => key.includes('rh_')));
+    stopListeners = initRemoteHostListeners();
+    await waitFor(() => expect(store.get(hostRouteIdsAtom)).toEqual(['rh_1', 'rh_2']));
+    own('rh_1');
+    own('rh_2');
+    removedListener!({ routeId: 'rh_1' });
+    expect(held()).toEqual([['rh_2'], ['host:rh_2:gone'], ['host:rh_2:gone']]);
+    stopListeners();
+    stopListeners = () => {};
+    expect(held()).toEqual([[], [], []]);
+  });
+
+  it('asks main to keep a host\'s list fresh only while its group is on screen, once however many groups show it, and shows what main then sends', async () => {
+    handlers['remote-hosts:list'] = () => [{ ...route, projectId: 'prj_1' }];
+    handlers['remote-hosts:list-sessions'] = () => ({ sessions: [row('host:rh_1:a'), row('host:rh_1:b')], cached: false });
+    const shows = () => calls.filter(([channel]) => channel === 'remote-hosts:show-list').map(([, routeId, on]) => [routeId, on]);
+    const lists = () => channels().filter((c) => c === 'remote-hosts:list-sessions').length;
+    act(() => store.set(windowModeAtom, 'agent'));
+    stopListeners = initRemoteHostListeners();
+    const first = renderGroups();
+    const second = renderGroups();
+    await waitFor(() => expect(screen.getAllByTestId('host-session-row')).toHaveLength(4));
+    expect(shows()).toEqual([['rh_1', true]]);
+
+    // Main's own fetch: the changed row changes, the other keeps its object, and nothing is asked for.
+    const [asked, rowA, rowB, list] = [lists(), store.get(hostSessionItemAtom('host:rh_1:a')), store.get(hostSessionItemAtom('host:rh_1:b')), store.get(hostSessionListAtom('rh_1'))];
+    const publish = (sessions: unknown[], routeId = 'rh_1') => act(() => channelListeners.get('remote-hosts:sessions-changed')!({ routeId, sessions }));
+    publish([{ ...row('host:rh_1:a'), status: 'running' }, row('host:rh_1:b')]);
+    expect(screen.getAllByTestId('host-session-row')[0].textContent).toBe('Fix the parserWorking');
+    expect(store.get(hostSessionItemAtom('host:rh_1:a'))).not.toBe(rowA);
+    expect(store.get(hostSessionItemAtom('host:rh_1:b'))).toBe(rowB);
+    expect(store.get(hostSessionListAtom('rh_1'))).toBe(list);
+    publish([row('host:rh_1:new')]);
+    expect(screen.getAllByTestId('host-session-row').map((r) => r.getAttribute('data-session-key'))).toEqual(['host:rh_1:new', 'host:rh_1:new']);
+    expect(known(hostSessionItemAtom)).not.toContain('host:rh_1:a');
+    // For a host this window does not know, nothing is written.
+    publish([{ ...row('host:rh_9:a'), routeId: 'rh_9' }], 'rh_9');
+    expect(known(hostSessionItemAtom)).not.toContain('host:rh_9:a');
+    expect(lists()).toBe(asked);
+
+    // One of two groups goes: still shown. Collapsed, or another mode on screen: not shown.
+    second.unmount();
+    expect(shows()).toHaveLength(1);
+    const toggle = () => fireEvent.click(screen.getByLabelText(/^lab group/));
+    toggle();
+    expect(shows().slice(1)).toEqual([['rh_1', false]]);
+    // Shown again: what changed meanwhile is asked for once.
+    toggle();
+    expect(shows().slice(2)).toEqual([['rh_1', true]]);
+    await waitFor(() => expect(lists()).toBe(asked + 1));
+    act(() => store.set(windowModeAtom, 'files'));
+    expect(shows().slice(3)).toEqual([['rh_1', false]]);
+    act(() => store.set(windowModeAtom, 'agent'));
+    first.unmount();
+    expect(shows().slice(4)).toEqual([['rh_1', true], ['rh_1', false]]);
+  });
+
+  it('lists a new session the host has not taken, and Send again re-sends that one', async () => {
+    const reply = deferred<unknown>();
+    const waiting = (extra: Record<string, unknown> = {}) => ({ ...route, projectId: 'prj_1', pendingCreates: [{ id: 'c-1', provider: 'claude-code', text: 'Fix the parser', createdAt: 1, state: 'needsUser', active: false, ...extra }] });
+    handlers['remote-hosts:list'] = () => [waiting()];
+    handlers['remote-hosts:list-sessions'] = () => ({ sessions: [], cached: false });
+    handlers['remote-hosts:send-again'] = () => reply.promise;
+    stopListeners = initRemoteHostListeners();
+    renderGroups();
+    const again = () => screen.queryByTestId('host-pending-session-send-again') as HTMLButtonElement | null;
+    await waitFor(() => expect(again()).not.toBeNull());
+    expect(screen.getByTestId('host-pending-session').textContent).toContain('Fix the parser');
+    fireEvent.click(again()!);
+    expect(calls.filter(([channel]) => channel === 'remote-hosts:send-again')).toEqual([['remote-hosts:send-again', 'rh_1', 'c-1']]);
+    expect(again()!.disabled).toBe(true);
+    // The call comes back without the session made: main's words for the entry stand, and it can be sent again.
+    await act(async () => { reply.resolve({ ok: false, id: 'c-1', state: 'notConfirmed', message: 'x' }); await reply.promise; });
+    expect(again()!.disabled).toBe(false);
+    // Sent again, and the call threw: whether it went through is not known, until main says the entry is something else.
+    handlers['remote-hosts:send-again'] = () => { throw new Error('the window lost main'); };
+    await act(async () => { fireEvent.click(again()!); });
+    const line = () => screen.getByTestId('host-pending-session').textContent;
+    await waitFor(() => expect(line()).toMatch(/could not tell whether that went through/));
+    act(() => statusListener!(waiting({ state: 'pending', active: true })));
+    expect(line()).not.toMatch(/could not tell/);
+    // Made: main's next status does not list it, and nothing is selected for the person.
+    act(() => statusListener!({ ...waiting(), pendingCreates: [] }));
+    expect(screen.queryByTestId('host-pending-session')).toBeNull();
+    expect(store.get(selectedHostSessionAtom('/project'))).toBeNull();
+    expect(channels()).not.toContain('remote-hosts:create-session');
+  });
+
+  it.each([['its reply', false], ['main\'s next status', true]])('a new session refused for good keeps why after main stops listing it (%s first), until it is dismissed', async (_first, statusFirst) => {
+    const create = { id: 'c-1', provider: 'claude-code', text: 'Fix the parser', createdAt: 1, state: 'needsUser', active: false };
+    const reply = deferred<unknown>();
+    handlers['remote-hosts:list'] = () => [{ ...route, pendingCreates: [create] }];
+    handlers['remote-hosts:list-sessions'] = () => ({ sessions: [], cached: false });
+    handlers['remote-hosts:send-again'] = () => reply.promise;
+    stopListeners = initRemoteHostListeners();
+    renderGroups();
+    fireEvent.click(await screen.findByTestId('host-pending-session-send-again'));
+    const steps = [
+      async () => { await act(async () => { reply.resolve({ ok: false, id: 'c-1', state: 'failed', message: 'x', refusal: { code: 'unknownProject', message: 'x' } }); await reply.promise; }); },
+      async () => { act(() => statusListener!({ ...route, pendingCreates: [] })); },
+    ];
+    for (const step of statusFirst ? steps.reverse() : steps) await step();
+    const line = () => screen.queryByTestId('host-pending-session');
+    expect(line()!.textContent).toMatch(/Fix the parser.*lab did not have this folder open/);
+    expect(screen.queryByTestId('host-pending-session-send-again')).toBeNull();
+    // It is not the line's to lose: the group closed and opened, and another status.
+    const toggle = () => fireEvent.click(screen.getByLabelText(/^lab group/));
+    toggle(); toggle();
+    act(() => statusListener!({ ...route, pendingCreates: [] }));
+    expect(line()!.textContent).toMatch(/did not have this folder open/);
+    fireEvent.click(screen.getByText('Dismiss'));
+    expect(line()).toBeNull();
+  });
+
+  it('what became of a new session on the earlier host goes with a confirmed replacement, and a call still out then is never shown for the new one', async () => {
+    const create = (id: string) => ({ id, provider: 'claude-code', text: `ask ${id}`, createdAt: 1, state: 'needsUser', active: false });
+    let rejectAgain!: (error: Error) => void;
+    let rejectCreate!: (error: Error) => void;
+    handlers['remote-hosts:list'] = () => [{ ...route, pendingCreates: [create('c-1'), create('c-2')] }];
+    handlers['remote-hosts:list-sessions'] = () => ({ sessions: [], cached: false });
+    handlers['remote-hosts:list-providers'] = () => ({ providers: [{ provider: 'claude-code', installed: true, signIn: 'signedIn' }] });
+    handlers['remote-hosts:send-again'] = (_routeId: string, id: string) => (id === 'c-1' ? { ok: false, id, state: 'failed', message: 'x', refusal: { code: 'unknownProject', message: 'x' } } : new Promise((_resolve, reject) => { rejectAgain = reject; }));
+    handlers['remote-hosts:create-session'] = () => new Promise((_resolve, reject) => { rejectCreate = reject; });
+    stopListeners = initRemoteHostListeners();
+    renderGroups();
+    const again = await screen.findAllByTestId('host-pending-session-send-again');
+    await act(async () => { fireEvent.click(again[0]); fireEvent.click(again[1]); });
+    act(() => statusListener!({ ...route, pendingCreates: [create('c-2')] }));
+    expect(screen.getAllByTestId('host-pending-session')).toHaveLength(2);
+    fireEvent.click(screen.getByTestId('host-session-group-new'));
+    fireEvent.click(await screen.findByTestId('host-session-new-choice'));
+    // Another window confirms the new host. Its saved requests are its own.
+    act(() => { channelListeners.get('remote-hosts:host-replaced')!({ routeId: 'rh_1' }); statusListener!({ ...route, pendingCreates: [create('c-2')] }); });
+    await act(async () => { rejectAgain(new Error('old host failed')); rejectCreate(new Error('old host failed')); await Promise.resolve(); });
+    expect(document.body.textContent).not.toMatch(/old host failed|did not have this folder|could not tell/);
+    expect(screen.getAllByTestId('host-pending-session')).toHaveLength(1);
+    // Nor does the call that was out hold the new host's button.
+    expect((screen.getByTestId('host-pending-session-send-again') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('Refresh asks for itself although a request is out, and the older reply never replaces what it brought; a group that only needs a list shares one', async () => {
+    const asked: Array<ReturnType<typeof deferred<unknown>>> = [];
+    const titled = (title: string) => ({ sessions: [{ ...row('host:rh_1:a'), title }], cached: false });
+    handlers['remote-hosts:list'] = () => [route];
+    handlers['remote-hosts:list-sessions'] = () => { const d = deferred<unknown>(); asked.push(d); return d.promise; };
+    stopListeners = initRemoteHostListeners();
+    renderGroups();
+    renderGroups();
+    await waitFor(() => expect(asked).toHaveLength(1));
+    fireEvent.click(screen.getAllByTestId('host-session-group-refresh')[0]);
+    expect(asked).toHaveLength(2);
+    const shown = () => screen.queryAllByTestId('host-session-row').map((r) => r.textContent);
+    await act(async () => { asked[1].resolve(titled('After the click')); await asked[1].promise; });
+    expect(shown()).toEqual(['After the click', 'After the click']);
+    await act(async () => { asked[0].resolve(titled('Before the click')); await asked[0].promise; });
+    expect(shown()).toEqual(['After the click', 'After the click']);
+    // In order, the older one shows until the newer one lands.
+    fireEvent.click(screen.getAllByTestId('host-session-group-refresh')[0]);
+    fireEvent.click(screen.getAllByTestId('host-session-group-refresh')[0]);
+    expect(asked).toHaveLength(4);
+    await act(async () => { asked[2].resolve(titled('Third')); await asked[2].promise; });
+    expect(shown()[0]).toBe('Third');
+    await act(async () => { asked[3].resolve(titled('Fourth')); await asked[3].promise; });
+    expect(shown()[0]).toBe('Fourth');
   });
 
   it('stopping the listeners drops each host\'s running-call state too, as a removal does', async () => {
@@ -193,7 +370,7 @@ describe('host groups in the session list', () => {
     handlers['remote-hosts:list-sessions'] = () => reply;
     stopListeners = initRemoteHostListeners();
     renderGroups();
-    await waitFor(() => expect(screen.getByTestId('host-session-group-note').textContent).toBe('Cannot tell which sessions lab has: /srv/missing does not exist on this host.'));
+    await waitFor(() => expect(screen.getByTestId('host-session-group-note').textContent).toBe('Cannot tell which sessions lab has. The reason given was: “/srv/missing does not exist on this host.”'));
     const asked = channels().filter((c) => c === 'remote-hosts:list-sessions').length;
     // Retry on the settings page registered the folder: main's next status says so, with the host still ready.
     reply = { sessions: [row('host:rh_1:a')], cached: false };
@@ -299,6 +476,39 @@ describe('host groups in the session list', () => {
     expect(screen.queryByTestId('host-session-groups')).toBeNull();
   });
 
+  it('a title main sends changes what a search shows, both ways, and a group the search hides is not said to be on screen', async () => {
+    const shows = () => calls.filter(([channel]) => channel === 'remote-hosts:show-list').map(([, , on]) => on);
+    const publish = (title: string) => act(() => channelListeners.get('remote-hosts:sessions-changed')!({ routeId: 'rh_1', sessions: [{ ...row('host:rh_1:a'), title }] }));
+    const shown = () => screen.queryAllByTestId('host-session-row').map((r) => r.textContent);
+    handlers['remote-hosts:list'] = () => [{ ...route, projectId: 'prj_1' }];
+    handlers['remote-hosts:list-sessions'] = () => ({ sessions: [row('host:rh_1:a')], cached: false });
+    act(() => store.set(windowModeAtom, 'agent'));
+    stopListeners = initRemoteHostListeners();
+    renderGroups('parser');
+    await waitFor(() => expect(shown()).toEqual(['Fix the parser']));
+    expect(shows()).toEqual([true]);
+    publish('Write docs');
+    expect(shown()).toEqual([]);
+    expect(screen.queryByTestId('host-session-group')).toBeNull();
+    expect(shows()).toEqual([true, false]);
+    publish('Parser again');
+    expect(shown()).toEqual(['Parser again']);
+    expect(shows()).toEqual([true, false, true]);
+  });
+
+  it('stopping the listeners says of every list it had said is on screen that it is not', async () => {
+    const shows = () => calls.filter(([channel]) => channel === 'remote-hosts:show-list').map(([, routeId, on]) => [routeId, on]);
+    handlers['remote-hosts:list'] = () => [route, { ...route, routeId: 'rh_2', label: 'box' }];
+    handlers['remote-hosts:list-sessions'] = () => ({ sessions: [], cached: false });
+    act(() => store.set(windowModeAtom, 'agent'));
+    stopListeners = initRemoteHostListeners();
+    renderGroups();
+    await waitFor(() => expect(shows()).toHaveLength(2));
+    act(() => { stopListeners(); });
+    stopListeners = () => {};
+    expect(shows().slice(2).sort()).toEqual([['rh_1', false], ['rh_2', false]]);
+  });
+
   it('creates a session with a provider the host offers, shows the reason for one it does not, and opens the new session', async () => {
     let sessions: unknown[] = [];
     handlers['remote-hosts:list'] = () => [{ routeId: 'rh_1', label: 'lab', status: { state: 'ready' } }];
@@ -319,7 +529,7 @@ describe('host groups in the session list', () => {
     await waitFor(() => expect(screen.getAllByTestId('host-session-new-choice')).toHaveLength(2));
     const [claude, codex] = screen.getAllByTestId('host-session-new-choice') as HTMLButtonElement[];
     expect(codex.disabled).toBe(true);
-    expect(codex.textContent).toContain('Run `codex login` on lab.');
+    expect(codex.textContent).toContain('lab said: “Run `codex login` on lab.”');
     expect(claude.disabled).toBe(false);
 
     fireEvent.click(claude);
@@ -342,8 +552,15 @@ describe('host groups in the session list', () => {
     fireEvent.click(screen.getByTestId('host-session-group-new'));
     await waitFor(() => screen.getByTestId('host-session-new-choice'));
     fireEvent.click(screen.getByTestId('host-session-new-choice'));
-    await waitFor(() => expect(screen.getByTestId('host-session-new-message').textContent).toBe('Saved on this computer; it may not have reached lab yet.'));
+    await waitFor(() => expect(screen.getByTestId('host-session-new-message').textContent).toMatch(/was not sent then/));
     expect(store.get(selectedHostSessionAtom('/project'))).toBeNull();
+    // Main lists the request, then says it is being sent: the group's line speaks for it, and the menu says nothing old.
+    const id = (calls.find(([channel]) => channel === 'remote-hosts:create-session')![2] as { requestId: string }).requestId;
+    const publish = (active: boolean) => act(() => statusListener!({ ...route, pendingCreates: [{ id, provider: 'claude-code', createdAt: 1, state: 'pending', active }] }));
+    publish(false);
+    expect(screen.queryByTestId('host-session-new-message')).not.toBeNull();
+    publish(true);
+    expect(screen.queryByTestId('host-session-new-message')).toBeNull();
   });
 });
 
@@ -419,6 +636,7 @@ describe('two routes to one host, through the real main service (G34)', () => {
       client: { name: 'desktop-test', version: '0', instanceId: 'test' }, log: () => {},
       broadcastStatus: (view) => channelListeners.get('remote-hosts:status-changed')?.(view),
       broadcastRemoved: (routeId: string) => channelListeners.get('remote-hosts:removed')?.({ routeId }),
+      broadcastSessions: (routeId, sessions) => channelListeners.get('remote-hosts:sessions-changed')?.({ routeId, sessions }),
       snapshotDelayMs: 0, readyTimeoutMs: 4_000,
     } as HostConnectionsDeps);
     routeCleanups.push(() => s.shutdown());
@@ -426,6 +644,7 @@ describe('two routes to one host, through the real main service (G34)', () => {
     const watches = new Map<string, () => void>();
     handlers['remote-hosts:list'] = () => s.list();
     handlers['remote-hosts:list-sessions'] = (routeId: string) => s.listSessions(routeId);
+    handlers['remote-hosts:show-list'] = (routeId: string, on: boolean) => (on ? s.showList(routeId, 'w') : s.hideList(routeId, 'w'));
     handlers['ai:watchRemoteSession'] = (key: string, _workspacePath: string, watchId: string) => {
       const watch = s.watch as unknown as (key: string, watcherKey: string, listener: (snapshot: HostSessionSnapshot) => void, onClosed: () => void) => () => void;
       watches.set(watchId, watch(key, watchId, (snapshot) => channelListeners.get('ai:remoteSessionSnapshot')?.({ watchId, snapshot }), () => watches.delete(watchId)));
@@ -479,6 +698,23 @@ describe('two routes to one host, through the real main service (G34)', () => {
     await t.s.submitPrompt(t.keyB, { text: 'after removal' });
     await until('B\'s view to show the new turn', () => JSON.stringify(snap(t.keyB)?.session.messages ?? []).includes('done: after removal'));
   });
+
+  it('a row follows its session while the group is on screen, with no list asked for by the window', async () => {
+    const t = await twoRoutes();
+    routeCleanups.push(showHostList(t.a.routeId), acquireRemoteSession(t.keyA, '/pa'));
+    await until('A\'s view from the host', () => snap(t.keyA)?.host.cached === false);
+    const before = store.get(hostSessionItemAtom(t.keyA))!;
+    const other = store.get(hostSessionItemAtom(t.keyB));
+    // Showing the group asks once, now; from here on main does.
+    await refreshHostSessions(t.a.routeId);
+    const asked = channels().filter((c) => c === 'remote-hosts:list-sessions').length;
+    await t.s.submitPrompt(t.keyA, { text: 'work' });
+    await until('the turn to run', () => t.lab.turns.some((turn) => turn.prompt === 'work' && turn.outcome === 'completed'));
+    await until('the row to say the session changed', () => store.get(hostSessionItemAtom(t.keyA))!.updatedAt > before.updatedAt, 15_000);
+    await until('the row to say the turn ended', () => store.get(hostSessionItemAtom(t.keyA))!.status === 'idle', 15_000);
+    expect(channels().filter((c) => c === 'remote-hosts:list-sessions')).toHaveLength(asked);
+    expect(store.get(hostSessionItemAtom(t.keyB))).toBe(other);
+  }, 40_000);
 
   it('R3: every action on B\'s session goes through route B, while route A is down', async () => {
     const t = await twoRoutes();
