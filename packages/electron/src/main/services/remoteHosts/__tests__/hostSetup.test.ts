@@ -655,7 +655,7 @@ describe('start on connect', () => {
   });
 
   it('asks once until the route has connected again, whatever the machine answered, and as the person after Retry', async () => {
-    for (const start of [undefined, failure('start', 'startSpent'), failure('start', 'connectionLost', { uncertain: true })]) {
+    for (const start of [undefined, failure('start', 'startSpent'), failure('start', 'newerSetup'), failure('start', 'connectionLost', { uncertain: true })]) {
       const l = setupLab([MANAGED], { ...(start ? { start } : {}) });
       // Only an attempt that ended and says so counts.
       l.view(l.notRunning);

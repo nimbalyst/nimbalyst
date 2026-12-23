@@ -457,7 +457,6 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
   it.for<[string, string]>([
     ['the config came to name data in the program', 'after((from) => { if (LAST) config("./install/node_modules/data/db.sqlite"); });'],
     ['the config came to name that data through a link', 'after((from) => { if (LAST) config("./data/db.sqlite"); });'],
-    ['the config came to name data in the folder it was set aside in', 'after((from, to) => { if (LAST) config(to.replace("nimbalyst-setup.json", "node_modules/data/db.sqlite")); });'],
     ['the rename that would have committed it failed', 'before((from, to) => { if (action === "uninstall" && to.includes("/.nimbalyst-gone-")) throw new Error("EIO"); });'],
     ['a file could not be renamed', 'before((from) => { if (action === "uninstall" && from === install + "/package.json") throw new Error("EIO"); });'],
   ])('puts everything back and starts the host again when %s (R5-01)', async ([, code], context) => {
@@ -475,12 +474,76 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
     expect(snapshot(m.install)).toEqual(before);
     expect(leftovers(m.state)).toEqual([]);
     expect((await m.lastHost()).alive()).toBe(true);
-    // Where the config names data in a folder that is gone, because that went back, it is still that data.
-    if (code.includes('to.replace(')) for (const action of ['uninstall', 'update'] as const) {
-      const again = await m.run(action);
-      expect(again.facts, action).toMatchObject({ outcome: 'failed', reason: 'protectedData', message: expect.stringContaining(`is now ${join(m.install, 'node_modules/data/db.sqlite')}`) });
-      expect(snapshot(m.install)).toEqual(before);
+  });
+
+  /** Whether this disk takes either case for a name; the helper has to find the same. */
+  const FOLDS = existsSync(__filename.toUpperCase());
+  const NAMED = (at: string) => `config(${at} + "/node_modules/data/db.sqlite")`;
+  it.for<[string, 'uninstall' | 'update', string]>([
+    ['by an uninstall', 'uninstall', `after((from, to) => { if (${SET_ASIDE} && once("named")) ${NAMED('to.replace("/nimbalyst-setup.json", "")')}; });`],
+    ['by an uninstall, in capitals', 'uninstall', `after((from, to) => { if (${SET_ASIDE} && once("named")) config(to.replace("nimbalyst-setup.json", "node_modules/data/db.sqlite").replace(".nimbalyst-old-", ".NIMBALYST-OLD-")); });`],
+    ['by an uninstall that could not commit', 'uninstall', `before((from, to) => { if (action === "uninstall" && to.includes("/.nimbalyst-gone-") && once("named")) { ${NAMED('from')}; throw new Error("EIO"); } });`],
+    ['by an update', 'update', 'after((from, to) => { if (action === "update" && from === install + "/node_modules" && once("named")) config(to + "/data/db.sqlite"); });'],
+    ['by an update that could not put the new one in place', 'update', 'before((from, to) => { if (action === "update" && from === install + "/next/nimbalyst-node" && once("named")) { config(real.readdirSync(state).filter((name) => name.startsWith(".nimbalyst-old-")).map((name) => state + "/" + name)[0] + "/node_modules/data/db.sqlite"); throw new Error("EIO"); } });'],
+  ])('moves nothing back, and starts nothing, when the config came to name data in the folder it was set aside in %s (R8-01)', async ([how, action, code], context) => {
+    const m = machine(context, { replace: withFs(code) });
+    await m.run('setup');
+    mkdirSync(join(m.install, 'node_modules/data'));
+    writeFileSync(join(m.install, 'node_modules/data/db.sqlite'), 'sessions');
+    const refused = await m.run(action);
+    if (how.includes('capitals') && !FOLDS) { expect(refused.facts).toMatchObject({ outcome: 'ok' }); return; }
+    expect(refused.facts, refused.stdout).toMatchObject({ outcome: 'failed', reason: 'protectedData', stopped: 'yes', failedStage: action === 'update' ? 'install' : 'uninstall' });
+    expect(refused.facts).not.toHaveProperty('started');
+    const [left] = leftovers(m.state);
+    expect(leftovers(m.state)).toEqual([left]);
+    const { databasePath: data } = JSON.parse(readFileSync(join(m.state, 'config.json'), 'utf8')) as { databasePath: string };
+    const aside = snapshot(join(m.state, left));
+    expect(readFileSync(data, 'utf8')).toBe('sessions');
+    for (const authority of ['person', 'connect']) expect((await m.run('start', { authority })).facts).toMatchObject({ outcome: 'failed', reason: 'notInstalled' });
+    expect(snapshot(join(m.state, left))).toEqual(aside);
+    const setup = await m.run('setup');
+    expect(setup.facts, setup.stdout).toMatchObject({ outcome: 'ok', started: 'yes' });
+    for (const next of ['update', 'uninstall', 'uninstall'] as const) {
+      const { facts, stdout } = await m.run(next);
+      expect(facts, stdout).toMatchObject({ outcome: 'ok' });
+      expect(readFileSync(data, 'utf8'), next).toBe('sessions');
+      expect(leftovers(m.state)).toEqual([left]);
     }
+  });
+
+  it.for([['the old program', 'aside'], ['the new one alone', 'new']] as const)('keeps the new program and its host when the config came to name data in %s as that host started (R8-01)', async ([, where], context) => {
+    const m = machine(context);
+    await m.run('setup');
+    writeFileSync(join(m.install, 'node_modules/a'), 'sessions');
+    // In the second, that host ends as well, so without the data in it the old program would come back.
+    if (where === 'new') writeFileSync(join(m.state, 'fails-once'), '');
+    writeFileSync(join(m.state, 'on-start.js'), where === 'new' ? MOVES_DATA('install/node_modules/data/db.sqlite')
+      : `const fs = require('fs'), left = fs.readdirSync(__dirname).find((name) => name.startsWith('.nimbalyst-old-')); fs.writeFileSync(__dirname + '/config.json', JSON.stringify({ databasePath: './' + left + '/node_modules/a' }));`);
+    const update = await m.run('update');
+    expect(update.facts, update.stdout).toMatchObject({ outcome: 'failed', reason: 'protectedData', failedStage: 'start', installedVersion: '0.1.0', started: where === 'new' ? 'yes' : 'already', hostFrom: 'setup' });
+    // On the card "install" failed and "start" done means that the old program runs again.
+    expect(update.facts).not.toHaveProperty('stageFailed');
+    const [left] = leftovers(m.state);
+    expect(readFileSync(join(m.state, left, 'node_modules/a'), 'utf8')).toBe('sessions');
+    expect(existsSync(join(m.install, 'node_modules/a'))).toBe(false);
+    if (where === 'new') expect(readFileSync(join(m.install, 'node_modules/data/db.sqlite'), 'utf8')).toBe('sessions');
+    expect((await m.lastHost()).alive()).toBe(true);
+  });
+
+  it('leaves what it set aside where it is while the config cannot be read, and puts it back when it can', async (context) => {
+    const m = machine(context, { replace: withFs(`after((from) => { if (${SET_ASIDE} && once("unreadable")) { real.renameSync(state + "/config.json", state + "/config.mine"); real.mkdirSync(state + "/config.json"); } });`) });
+    await m.run('setup');
+    const before = snapshot(m.install);
+    expect((await m.run('uninstall')).facts).toMatchObject({ outcome: 'failed', reason: 'stepFailed', failedStage: 'uninstall' });
+    expect(leftovers(m.state)).toHaveLength(1);
+    rmSync(join(m.state, 'config.json'), { recursive: true });
+    renameSync(join(m.state, 'config.mine'), join(m.state, 'config.json'));
+    expect((await m.run('start')).facts).toMatchObject({ outcome: 'ok', started: 'yes' });
+    expect(snapshot(m.install)).toEqual(before);
+    // All that is left is the manifest, of which install had got a copy.
+    expect(leftovers(m.state).flatMap((name) => readdirSync(join(m.state, name))).sort()).toEqual(['nimbalyst-aside.json', 'nimbalyst-setup.json']);
+    expect((await m.run('uninstall')).facts).toMatchObject({ outcome: 'ok', uninstalled: 'yes' });
+    expect(leftovers(m.state)).toEqual([]);
   });
 
   it('puts back what it can of a refused uninstall, and never over a file that has come meanwhile', async (context) => {
@@ -950,6 +1013,125 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
     expect(leftovers(m.state)).toEqual([]);
   });
 
+  it.for([['an update that was killed', 'KILL'], ['an update that failed at it', 'EIO']] as const)('puts the old program back also when %s had deleted npm\'s own folder but not its mark (R8-02)', async ([, how], context) => {
+    const m = machine(context, { replace: withFs(`before((from, to) => { if (action === "update" && from.includes("/.nimbalyst-old-") && to === install + "/node_modules" && once("eio")) throw new Error("EIO"); });
+      fs.rmSync = (file, ...more) => { let part = file.split("/").pop(), last = action === "update" && real.existsSync(state + "/../../once-eio"); if (last && (part === "nimbalyst-scratch.json" || (part === "nimbalyst-aside.json" && file.includes("-gone-"))) && once("cut")) { ${how === 'KILL' ? KILL : 'throw new Error("EIO: mark")'}; } real.rmSync(file, ...more); };`) });
+    await m.run('setup');
+    writeFileSync(join(m.install, 'node_modules/a'), '');
+    writeFileSync(join(m.state, 'fails-once'), '');
+    const update = await m.run('update');
+    if (how === 'KILL') expect(update.facts).not.toHaveProperty('outcome');
+    else expect(update.facts).toMatchObject({ outcome: 'failed', reason: 'hostDidNotStart' });
+    const scratch = leftovers(m.state).filter((name) => !name.startsWith('.nimbalyst-old-'));
+    expect(scratch).toHaveLength(1);
+    expect(readdirSync(join(m.state, scratch[0]))).toHaveLength(1);
+    expect((await m.run('start')).facts).toMatchObject({ outcome: 'ok', started: 'yes' });
+    expect(existsSync(join(m.install, 'node_modules/a'))).toBe(true);
+    expect(leftovers(m.state)).toEqual(scratch);
+    expect((await m.run('update')).facts).toMatchObject({ outcome: 'ok', started: 'yes' });
+    expect(leftovers(m.state)).toEqual([]);
+  });
+
+  it('deletes no folder named as npm\'s that is not whole as such, and says so (R8-02)', async (context) => {
+    const m = machine(context);
+    await m.run('setup');
+    const mark = '{ "name": "nimbalyst-agent-host-aside", "kind": "scratch" }';
+    const folders: Record<string, Record<string, string>> = {
+      program: { 'nimbalyst-scratch.json': mark, 'next/x': '', 'node_modules/a': '' },
+      own: { 'nimbalyst-scratch.json': mark, 'next/x': '', 'notes.txt': 'mine' },
+      unmarked: { 'next/x': '' },
+      otherwise: { 'nimbalyst-scratch.json': mark.replace('scratch', 'program'), 'next/x': '' },
+      whole: { 'nimbalyst-scratch.json': mark, 'next/x': '' },
+      named: { 'nimbalyst-scratch.json': mark, 'next/db.sqlite': 'sessions' },
+    };
+    for (const [name, files] of Object.entries(folders)) for (const [file, text] of Object.entries(files)) {
+      const at = join(m.state, `.nimbalyst-scratch-${name}`, file);
+      mkdirSync(dirname(at), { recursive: true });
+      writeFileSync(at, text);
+    }
+    // A whole one, by its contents, but not a folder of that name.
+    cpSync(join(m.state, '.nimbalyst-scratch-whole'), join(m.state, 'mine'), { recursive: true });
+    symlinkSync(join(m.state, 'mine'), join(m.state, '.nimbalyst-scratch-link'));
+    writeFileSync(join(m.state, 'config.json'), JSON.stringify({ databasePath: './.nimbalyst-scratch-named/next/db.sqlite' }));
+    const before = leftovers(m.state).filter((name) => !name.endsWith('whole'));
+    const contents = () => before.flatMap((name) => (name.endsWith('link') ? [] : snapshot(join(m.state, name))));
+    const were = contents();
+    for (const action of ['update', 'uninstall'] as const) {
+      const { facts, stdout } = await m.run(action);
+      expect(facts, stdout).toMatchObject({ outcome: 'ok' });
+      for (const name of before) expect(stdout).toContain(`note=${join(m.state, name)} was not deleted: `);
+      expect(leftovers(m.state)).toEqual(before);
+      expect(contents()).toEqual(were);
+      expect(existsSync(join(m.state, 'mine/next/x'))).toBe(true);
+    }
+  });
+
+  it.for<[string, string, 'back' | 'aside']>([
+    ['goes back when the config came to name data in it', 'after((from, to) => { if (NEXT) { real.writeFileSync(to + "/db.sqlite", "sessions"); config("./install/next/db.sqlite"); } });', 'back'],
+    ['goes back when it is not the one that was looked at', 'before((from) => { if (NEXT) { real.renameSync(from, state + "/npms"); real.mkdirSync(from); real.writeFileSync(from + "/db.sqlite", "sessions"); } });', 'back'],
+    ['stays where the config came to name data in it', 'after((from, to) => { if (NEXT) { real.writeFileSync(to + "/db.sqlite", "sessions"); config(to + "/db.sqlite"); } });', 'aside'],
+  ])('npm\'s own folder, on its way out, %s', async ([, code, where], context) => {
+    const m = machine(context, { replace: withFs(code.replace('NEXT', 'action === "update" && from === install + "/next" && once("named")')) });
+    await m.run('setup');
+    m.mode('npm-fails');
+    const update = await m.run('update');
+    expect(update.facts).toMatchObject({ outcome: 'failed', reason: 'npmFailed' });
+    expect(update.stdout).toContain(`note=something was left in ${m.install}`);
+    const left = leftovers(m.state);
+    expect(left).toHaveLength(where === 'back' ? 0 : 1);
+    const data = where === 'back' ? join(m.install, 'next/db.sqlite') : join(m.state, left[0], 'next/db.sqlite');
+    expect(readFileSync(data, 'utf8')).toBe('sessions');
+    if (where === 'back') return;
+    // Nor is it npm's to delete later, whatever the config says then.
+    writeFileSync(join(m.state, 'config.json'), '{ "databasePath": "./nimbalyst.sqlite" }');
+    m.mode('npm-fails', false);
+    expect((await m.run('update')).facts).toMatchObject({ outcome: 'ok' });
+    expect(readFileSync(data, 'utf8')).toBe('sessions');
+  });
+
+  const FORMAT = (m: ReturnType<typeof machine>) => { const db = new Database(join(m.state, 'setup.lock'), { readOnly: true }); try { return (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version; } finally { db.close(); } };
+  const ENTRIES = [['setup', 'person'], ['update', 'person'], ['uninstall', 'person'], ['start', 'person'], ['start', 'connect']] as const;
+
+  it.for(['with its host running', 'with a program set aside', 'with an install it does not know'] as const)('changes nothing on a machine a newer Nimbalyst set up, %s, and still looks at it', async (how, context) => {
+    const m = machine(context, { replace: withFs(`after((from) => { if (action === "uninstall" && from === install + "/nimbalyst-node" && once("killed")) ${KILL}; });`) });
+    await m.run('setup');
+    const host = await m.lastHost();
+    if (how.includes('aside')) { await m.run('uninstall'); expect(leftovers(m.state)).toHaveLength(1); }
+    if (how.includes('not know')) writeFileSync(join(m.install, 'nimbalyst-setup.json'), '{ "name": "another" }');
+    // A newer one need not have the tables this one makes, either.
+    inRecord(m, `${how.includes('not know') ? 'DROP TABLE committed; ' : ''}PRAGMA user_version = 2`);
+    const all = () => [m.state, ...readdirSync(m.state, { recursive: true, encoding: 'utf8' }).sort().map((name) => join(m.state, name))].map((file) => { const { ino, size, mtimeMs, ctimeMs, mode } = lstatSync(file); return [file, ino, size, mtimeMs, ctimeMs, mode].join(' '); });
+    const [before, bytes, hosts] = [all(), snapshot(m.state), m.calls('host').length];
+    for (const [action, authority] of ENTRIES) {
+      const { facts, stages } = await m.run(action, { authority });
+      expect(facts, action).toMatchObject({ outcome: 'failed', reason: 'newerSetup', message: 'This machine was set up by a newer version of Nimbalyst. Update Nimbalyst on this computer to change the host there.' });
+      expect(stages).toEqual([]);
+      expect(all(), action).toEqual(before);
+    }
+    expect(snapshot(m.state)).toEqual(bytes);
+    expect(m.calls('host')).toHaveLength(hosts);
+    expect(m.calls('npm')).toHaveLength(1);
+    expect(host.alive()).toBe(!how.includes('aside'));
+    expect((await m.run('look')).facts).toMatchObject({ outcome: 'ok', host: how.includes('aside') ? 'notServing' : 'serving' });
+    expect(all()).toEqual(before);
+    if (!how.includes('aside')) return;
+    // With its own number, or none, the same action does all of it.
+    inRecord(m, 'PRAGMA user_version = 0');
+    expect((await m.run('start', { authority: 'connect' })).facts).toMatchObject({ outcome: 'ok', started: 'yes' });
+    expect(leftovers(m.state)).toEqual([]);
+  });
+
+  it('writes the number of its format where there is none, or a lower one', async (context) => {
+    const m = machine(context);
+    await m.run('setup');
+    expect(FORMAT(m)).toBe(1);
+    for (const lower of ['PRAGMA user_version = 0', 'PRAGMA user_version = -1', 'DROP TABLE committed; PRAGMA user_version = 0']) {
+      inRecord(m, lower);
+      expect((await m.run('start')).facts).toMatchObject({ outcome: 'ok', started: 'already' });
+      expect(FORMAT(m), lower).toBe(1);
+    }
+  });
+
   it('puts back what was set aside after the clock was set back', async (context) => {
     const m = machine(context, { replace: withFs(`after((from) => { if (action === "uninstall" && from === install + "/nimbalyst-node" && once("one")) ${KILL}; });`) });
     await m.run('setup');
@@ -1081,6 +1263,15 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
     expect(leftovers(m.state)).toEqual([]);
   });
 
+  it('sets a machine up again after such an uninstall also when someone has deleted the lock file', async (context) => {
+    const m = machine(context, { replace: withFs(`after((from) => { if (${SET_ASIDE} && once("killed")) ${KILL}; });`) });
+    await m.run('setup');
+    await m.run('uninstall');
+    rmSync(join(m.state, 'setup.lock'));
+    expect((await m.run('setup')).facts).toMatchObject({ outcome: 'ok', started: 'yes' });
+    expect(leftovers(m.state)).toEqual([]);
+  });
+
   it('never deletes a program it set aside earlier while there is no other, nor data the config names in it', async (context) => {
     const m = machine(context, { replace: withFs('after((from) => { if (action === "uninstall" && from === install + "/node_modules" && once("killed")) process.kill(process.pid, "SIGKILL"); });') });
     await m.run('setup');
@@ -1143,6 +1334,30 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
     expect((await m.run('uninstall')).facts).toMatchObject({ outcome: 'ok', stopped: 'yes', uninstalled: 'yes' });
     await stubborn.heard('SIGTERM');
     expect(stubborn.alive()).toBe(false);
+  });
+
+  it('deletes nothing that has come to be where its own socket was, at the end or before it makes a new one', async (context) => {
+    const m = machine(context);
+    await m.run('setup');
+    const host = await m.stub('host'), socket = join(m.state, 'keep.sock');
+    rmSync(socket);
+    writeFileSync(socket, 'mine');
+    host.tell('crash');
+    await m.free(join(m.state, 'keeper.lock'));
+    // Until the keeper has ended, however it does.
+    for (const until = Date.now() + 10_000; Date.now() < until;) { try { process.kill(host.ppid, 0); } catch { break; } await new Promise((resolve) => setTimeout(resolve, 20)); }
+    expect(() => process.kill(host.ppid, 0)).toThrow();
+    expect(readFileSync(socket, 'utf8')).toBe('mine');
+    expect(readFileSync(join(m.state, 'host.log'), 'utf8')).toContain(`${socket} is not this process's any more`);
+    const refused = await m.run('start', { authority: 'connect' });
+    expect(refused.facts).toMatchObject({ outcome: 'failed', reason: 'notOurDirectory', message: expect.stringContaining(socket) });
+    expect(readFileSync(socket, 'utf8')).toBe('mine');
+    // That was no start: the one an outage gets is still there.
+    rmSync(socket);
+    expect((await m.run('start', { authority: 'connect' })).facts).toMatchObject({ outcome: 'ok', started: 'yes' });
+    // Its own it takes with it.
+    expect((await m.run('uninstall')).facts).toMatchObject({ outcome: 'ok', stopped: 'yes' });
+    expect(existsSync(socket)).toBe(false);
   });
 
   it('lets one action at a time change a machine, however its state directory is spelled (R4-03)', async (context) => {
@@ -1526,7 +1741,7 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
 });
 
 interface HelperPaths { state: string; install: string; config: string; modules: string; next: string }
-interface Helper { paths(state: string): HelperPaths; checkProtected(p: HelperPaths): void; checkHeld(p: HelperPaths, dir: string): void; discard(p: HelperPaths, folders: string[]): void }
+interface Helper { paths(state: string): HelperPaths; checkProtected(p: HelperPaths): void; checkHeld(p: HelperPaths, dir: string): void; under(p: HelperPaths, file: string, folder: string): string | null; discard(p: HelperPaths, folders: string[]): void }
 
 type Fs = Record<string, unknown>;
 /** `require` for those functions: these modules and `path`, and nothing that could change a file or start a program. */
@@ -1573,13 +1788,13 @@ function confined(folder: string, real: Fs, instead: () => Fs = () => ({})): Fs 
 }
 
 describe('what the config names as data (R4-01)', () => {
-  /** The helper's own functions on a folder setup made, with `fs` as given. */
-  function installed(fsOf: (p: HelperPaths) => object = () => ({})) {
+  /** The helper's own functions on a folder setup made, with `fs` as given; what only reads is taken at the start, so it comes in `reads`. */
+  function installed(fsOf: (p: HelperPaths) => object = () => ({}), reads: Fs = {}) {
     const state = realpathSync(mkdtempSync('/tmp/e16s-data-'));
     onTestFinished(() => rmSync(state, { recursive: true, force: true }));
     let p: HelperPaths | undefined;
-    const fs = confined(state, require_('node:fs'), () => (p ? fsOf(p) as Fs : {}));
-    const helper = new Function('require', `${HOST_SETUP_HELPER_FUNCTIONS}; return { paths: paths, checkProtected: checkProtected, checkHeld: checkHeld, discard: discard };`)(only({ fs })) as Helper;
+    const fs = confined(state, require_('node:fs'), () => ({ ...reads, ...(p ? fsOf(p) : {}) }));
+    const helper = new Function('require', `${HOST_SETUP_HELPER_FUNCTIONS}; return { paths: paths, checkProtected: checkProtected, checkHeld: checkHeld, under: under, discard: discard };`)(only({ fs })) as Helper;
     const at = helper.paths(state);
     mkdirSync(join(at.modules, 'data'), { recursive: true });
     writeFileSync(join(at.install, 'nimbalyst-setup.json'), '{ "name": "nimbalyst-agent-host-install" }');
@@ -1640,19 +1855,26 @@ describe('what the config names as data (R4-01)', () => {
     expect(readFileSync(join(p.state, 'data/db.sqlite'), 'utf8')).toBe('sessions');
   });
 
-  it('follows data the config names in a folder it was moved out of again (R7-01)', () => {
-    const { helper, p } = installed();
-    const names = (file: string) => writeFileSync(p.config, JSON.stringify({ databasePath: `./.nimbalyst-old-before/node_modules/${file}` }));
+  it.for(['this disk\'s', 'either case', 'one case'] as const)('compares a path with its own by the rule of the file system: %s (R8-01)', (rule) => {
+    const missing = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
+    // The only name it asks about to find out.
+    const { helper, p } = installed(undefined, rule === 'this disk\'s' ? {} : { lstatSync: (file: string, ...more: []) => (basename(file) !== 'CONFIG.JSON' ? lstatSync(file, ...more) : rule === 'either case' ? lstatSync(join(dirname(file), 'config.json'), ...more) : missing()) });
+    writeFileSync(p.config, '{}');
+    const folds = rule === 'this disk\'s' ? existsSync(join(p.state, 'CONFIG.JSON')) : rule === 'either case';
     const now = join(p.state, '.nimbalyst-old-now');
     cpSync(p.modules, join(now, 'node_modules'), { recursive: true });
-    names('data/db.sqlite');
-    expect([refusal(() => helper.checkProtected(p)), refusal(() => helper.checkHeld(p, now))]).toEqual(['protectedData', 'protectedData']);
-    // Not a file that is in neither, nor one that is where the config says.
-    names('data/other.sqlite');
-    expect([refusal(() => helper.checkProtected(p)), refusal(() => helper.checkHeld(p, now))]).toEqual([null, null]);
-    names('data/db.sqlite');
-    cpSync(p.modules, join(p.state, '.nimbalyst-old-before/node_modules'), { recursive: true });
-    expect([refusal(() => helper.checkProtected(p)), refusal(() => helper.checkHeld(p, now))]).toEqual([null, null]);
+    // As this disk has it, while there is something by that name to ask about.
+    if (rule === 'this disk\'s') for (const name of ['NODE_MODULES', 'node_module\u017f', 'node_modules ', 'node_modulesx']) expect(helper.under(p, join(p.install, name, 'x'), join(p.install, 'node_modules')) !== null, name).toBe(existsSync(join(p.install, name)));
+    rmSync(p.modules, { recursive: true });
+    const names = (file: string) => { writeFileSync(p.config, JSON.stringify({ databasePath: file })); return [refusal(() => helper.checkProtected(p)), refusal(() => helper.checkHeld(p, now))]; };
+    // Nothing is there by these names now: only the rule says whether they are ours.
+    expect(names('./install/node_modules/data/db.sqlite')).toEqual(['protectedData', 'protectedData']);
+    for (const name of ['NODE_MODULES', 'Node_Modules', 'node_module\u017f']) expect(names(`./install/${name}/data/db.sqlite`), name).toEqual(folds ? ['protectedData', 'protectedData'] : [null, null]);
+    for (const name of ['node_modules2', 'node_module', '../.nimbalyst-old-never/node_modules']) expect(names(`./install/${name}/data/db.sqlite`), name).toEqual([null, null]);
+    expect(names('./.nimbalyst-old-now/node_modules/data/db.sqlite')).toEqual([null, 'protectedData']);
+    const other = names('./.NIMBALYST-OLD-now/node_modules/data/db.sqlite');
+    // Where it exists by that name as well, the disk says so whatever the rule.
+    expect(other).toEqual([null, folds || existsSync(join(p.state, '.NIMBALYST-OLD-now')) ? 'protectedData' : null]);
   });
 
   it('deletes nothing once the state directory is open to others or leads somewhere else', () => {

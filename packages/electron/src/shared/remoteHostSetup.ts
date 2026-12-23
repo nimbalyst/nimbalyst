@@ -53,7 +53,8 @@ export interface HostSetupFailure {
    * From the machine: `noNode`, `nodeNotUsable`, `nodeTooOld`, `noNpm`, `npmFailed`, `installIncomplete`,
    * `noStateDir`, `stateDirNotOwned`, `notInstalled`, `noConfig`, `hostDidNotStart`, `hostDidNotStop`, `stepFailed`;
    * `busy` (another setup action is changing that machine, or an npm it left is still running); `startSpent` (an
-   * automatic start, already used for this outage); and three refusals to touch what is not setup's, each with
+   * automatic start, already used for this outage); `newerSetup` (a newer Nimbalyst set that machine up, so this one only
+   * looks at it and connects to it: nothing was changed); and three refusals to touch what is not setup's, each with
    * nothing changed: `notOurDirectory`, `hostNotKeeperOwned`, `protectedData`.
    * From here: `noResponse` (nothing within the connect bound), `stepSilent`, `stepTooLong`, `connectionLost`,
    * `cancelled`, `notSaved`, or one of the ssh route's own codes (`authRefused`, `hostKeyUnknown`, `cannotConnect`, ...).
