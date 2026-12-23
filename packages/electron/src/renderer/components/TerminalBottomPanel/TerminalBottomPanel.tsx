@@ -16,6 +16,7 @@ import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { store } from '@nimbalyst/runtime/store';
 import { TerminalPanel } from '../Terminal/TerminalPanel';
 import { TerminalTab } from './TerminalTab';
+import { NewTerminalButton, type PickedShell } from './NewTerminalButton';
 import {
   terminalListAtom,
   terminalListWorkspaceAtom,
@@ -168,13 +169,14 @@ export const TerminalBottomPanel: React.FC<TerminalBottomPanelProps> = ({
     }
   }, [visible, workspacePath, terminals.length]);
 
-  // Create new terminal
-  const handleCreateTerminal = useCallback(async () => {
+  // Create new terminal; without a picked shell the preferred one is used
+  const handleCreateTerminal = useCallback(async (shell?: PickedShell) => {
     try {
       const result = await window.electronAPI.terminal.create(workspacePath, {
         cwd: workspacePath,
-        title: `Terminal ${terminals.length + 1}`,
+        title: shell?.title ?? `Terminal ${terminals.length + 1}`,
         source: 'panel',
+        shellPath: shell?.path,
       });
 
       if (result.success && result.instance) {
@@ -346,44 +348,40 @@ export const TerminalBottomPanel: React.FC<TerminalBottomPanelProps> = ({
       />
       <div className="terminal-bottom-panel flex flex-col h-full bg-[var(--nim-bg)] overflow-hidden">
         <div className="terminal-bottom-panel-header flex items-center justify-between h-8 px-1.5 bg-[var(--nim-bg-secondary)] border-b border-[var(--nim-border)] shrink-0">
-          <div className="terminal-bottom-panel-tabs flex gap-0.5 items-center overflow-x-auto flex-1 min-w-0 [&::-webkit-scrollbar]:h-1 [&::-webkit-scrollbar-thumb]:bg-[var(--nim-bg-tertiary)] [&::-webkit-scrollbar-thumb]:rounded-sm">
-            {ownerPanels.map((panel) => (
-              <button
-                key={panel.id}
-                className="terminal-bottom-panel-owner-tab flex items-center gap-1.5 px-2 py-1 border-none bg-transparent text-xs text-[var(--nim-text-muted)] cursor-pointer rounded whitespace-nowrap shrink-0 transition-colors duration-150 hover:bg-[var(--nim-bg-hover)] hover:text-[var(--nim-text)]"
-                onClick={() => handleOpenOwnerPanel(panel.id)}
-                title={`Back to ${panel.title}`}
-                data-panel-id={panel.id}
-              >
-                <MaterialSymbol icon={panel.icon} size={14} />
-                {panel.title}
-              </button>
-            ))}
-            {ownerPanels.length > 0 && <TabSeparator />}
-            {terminals.map((terminal, index) => (
-              <React.Fragment key={terminal.id}>
-              {index === pinnedCount && pinnedCount > 0 && <TabSeparator />}
-              <TerminalTabWrapper
-                terminal={terminal}
-                isActive={activeTerminalId === terminal.id}
-                isActiveWorktree={!!activeWorktreeId && terminal.worktreeId === activeWorktreeId}
-                terminalIndex={index}
-                terminalCount={terminals.length}
-                onSelect={() => handleSelectTerminal(terminal.id)}
-                onClose={() => handleCloseTerminal(terminal.id)}
-                onCloseOthers={() => handleCloseOthers(terminal.id)}
-                onCloseAll={handleCloseAll}
-                onCloseToRight={() => handleCloseToRight(terminal.id)}
-              />
-              </React.Fragment>
-            ))}
-            <button
-              className="terminal-bottom-panel-new-tab flex items-center justify-center w-6 h-6 p-0 bg-transparent border-none text-[var(--nim-text-muted)] cursor-pointer rounded shrink-0 transition-colors duration-150 hover:bg-[var(--nim-bg-hover)] hover:text-[var(--nim-text)]"
-              onClick={handleCreateTerminal}
-              title="New Terminal"
-            >
-              <MaterialSymbol icon="add" size={16} />
-            </button>
+          <div className="flex items-center gap-0.5 flex-1 min-w-0">
+            <div className="terminal-bottom-panel-tabs flex gap-0.5 items-center overflow-x-auto min-w-0 [&::-webkit-scrollbar]:h-1 [&::-webkit-scrollbar-thumb]:bg-[var(--nim-bg-tertiary)] [&::-webkit-scrollbar-thumb]:rounded-sm">
+              {ownerPanels.map((panel) => (
+                <button
+                  key={panel.id}
+                  className="terminal-bottom-panel-owner-tab flex items-center gap-1.5 px-2 py-1 border-none bg-transparent text-xs text-[var(--nim-text-muted)] cursor-pointer rounded whitespace-nowrap shrink-0 transition-colors duration-150 hover:bg-[var(--nim-bg-hover)] hover:text-[var(--nim-text)]"
+                  onClick={() => handleOpenOwnerPanel(panel.id)}
+                  title={`Back to ${panel.title}`}
+                  data-panel-id={panel.id}
+                >
+                  <MaterialSymbol icon={panel.icon} size={14} />
+                  {panel.title}
+                </button>
+              ))}
+              {ownerPanels.length > 0 && <TabSeparator />}
+              {terminals.map((terminal, index) => (
+                <React.Fragment key={terminal.id}>
+                {index === pinnedCount && pinnedCount > 0 && <TabSeparator />}
+                <TerminalTabWrapper
+                  terminal={terminal}
+                  isActive={activeTerminalId === terminal.id}
+                  isActiveWorktree={!!activeWorktreeId && terminal.worktreeId === activeWorktreeId}
+                  terminalIndex={index}
+                  terminalCount={terminals.length}
+                  onSelect={() => handleSelectTerminal(terminal.id)}
+                  onClose={() => handleCloseTerminal(terminal.id)}
+                  onCloseOthers={() => handleCloseOthers(terminal.id)}
+                  onCloseAll={handleCloseAll}
+                  onCloseToRight={() => handleCloseToRight(terminal.id)}
+                />
+                </React.Fragment>
+              ))}
+            </div>
+            <NewTerminalButton onCreate={handleCreateTerminal} />
           </div>
           <button
             className="terminal-bottom-panel-close flex items-center justify-center w-6 h-6 p-0 bg-transparent border-none text-[var(--nim-text-muted)] cursor-pointer rounded ml-2 shrink-0 transition-colors duration-150 hover:bg-[var(--nim-bg-hover)] hover:text-[var(--nim-text)]"
@@ -416,7 +414,7 @@ export const TerminalBottomPanel: React.FC<TerminalBottomPanelProps> = ({
               <p>No terminals open</p>
               <button
                 className="flex items-center gap-1.5 px-4 py-2 bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] rounded-md text-[var(--nim-text)] text-[13px] cursor-pointer transition-colors duration-150 hover:bg-[var(--nim-bg-tertiary)] hover:border-[var(--nim-primary)]"
-                onClick={handleCreateTerminal}
+                onClick={() => handleCreateTerminal()}
               >
                 <MaterialSymbol icon="terminal" size={16} />
                 New Terminal
