@@ -33,6 +33,7 @@ import {
 } from '../../../../shared/cloudflareSandbox';
 import { invokeSandbox } from './CloudflareSandboxClient';
 import { CloudflareSandboxStatusCard } from './CloudflareSandboxStatusCard';
+import { SelfHostedNodeSection } from './SelfHostedNodeSection';
 
 type PendingOperation = 'none' | 'signing-in' | 'planning' | 'deploying';
 
@@ -598,6 +599,7 @@ function CloudflareSandboxesContent({ workspacePath }: { workspacePath?: string 
         />
       )}
 
+      <SelfHostedNodeSection workspacePath={workspacePath} />
     </div>
   );
 }

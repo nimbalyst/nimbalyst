@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- Settings → Cloudflare Sandboxes (developer mode) has an **Add your own server** option that exports ready-to-copy settings and a systemd unit for running a headless Nimbalyst node on your own Linux server, and lists your servers with a Remove button that revokes their access.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
