@@ -1785,6 +1785,32 @@ describe('host framing and the local socket', () => {
     await reused.close();
     rmSync(root, { recursive: true, force: true });
   });
+
+  it('a stopping host leaves the socket name alone once a later host has it', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'nimbalyst-sock-later-'));
+    const stateDir = join(root, 'state');
+    mkdirSync(stateDir, { mode: 0o700 });
+    const old = await listenLocalSocket({ stateDir, onPipe: () => {} });
+    // The directory's files were removed while the old host ran, and a later host bound the same name.
+    rmSync(old.socketPath);
+    const later = net.createServer((socket) => socket.end('later'));
+    await new Promise<void>((resolve) => later.listen(old.socketPath, resolve));
+    try {
+      await old.close();
+      expect(existsSync(old.socketPath)).toBe(true);
+      const said = await new Promise<string>((resolve, reject) => {
+        const socket = net.connect(old.socketPath);
+        let text = '';
+        socket.on('data', (chunk) => { text += chunk.toString(); });
+        socket.once('close', () => resolve(text));
+        socket.once('error', reject);
+      });
+      expect(said).toBe('later');
+    } finally {
+      await new Promise<void>((resolve) => later.close(() => resolve()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('local socket disposal', () => {
