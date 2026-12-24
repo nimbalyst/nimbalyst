@@ -130,6 +130,33 @@ export class ClaudeSettingsManager {
   }
 
   /**
+   * Read a settings file that is about to be changed and written back.
+   * Returns undefined only when the file does not exist. Any other read or
+   * parse failure throws, so a write never replaces a file it could not read.
+   */
+  private async readSettingsFileForUpdate(filePath: string): Promise<ClaudeSettings | undefined> {
+    let content: string;
+    try {
+      content = await fs.readFile(filePath, 'utf-8');
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw error;
+    }
+    // An empty file holds nothing to lose; treat it like a missing one.
+    if (content.trim() === '') return undefined;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(content);
+    } catch (error) {
+      throw new Error(`Cannot parse ${filePath}; not changing it so its contents are kept: ${String(error)}`);
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new Error(`${filePath} does not hold a JSON object; not changing it so its contents are kept`);
+    }
+    return parsed as ClaudeSettings;
+  }
+
+  /**
    * Write a settings file, creating directories if needed
    */
   private async writeSettingsFile(filePath: string, settings: ClaudeSettings): Promise<void> {
@@ -263,7 +290,7 @@ export class ClaudeSettingsManager {
     // Resolve worktree paths to parent project
     const resolvedPath = await resolveWorkspacePathForPermissions(workspacePath);
     const filePath = this.getProjectLocalPath(resolvedPath);
-    const settings = (await this.readSettingsFile(filePath)) || {};
+    const settings = (await this.readSettingsFileForUpdate(filePath)) || {};
 
     if (!settings.permissions) {
       settings.permissions = { allow: [], deny: [], ask: [] };
@@ -285,7 +312,7 @@ export class ClaudeSettingsManager {
     // Resolve worktree paths to parent project
     const resolvedPath = await resolveWorkspacePathForPermissions(workspacePath);
     const filePath = this.getProjectLocalPath(resolvedPath);
-    const settings = await this.readSettingsFile(filePath);
+    const settings = await this.readSettingsFileForUpdate(filePath);
 
     if (settings?.permissions?.allow) {
       settings.permissions.allow = settings.permissions.allow.filter((p) => p !== pattern);
@@ -302,7 +329,7 @@ export class ClaudeSettingsManager {
     // Resolve worktree paths to parent project
     const resolvedPath = await resolveWorkspacePathForPermissions(workspacePath);
     const filePath = this.getProjectLocalPath(resolvedPath);
-    const settings = (await this.readSettingsFile(filePath)) || {};
+    const settings = (await this.readSettingsFileForUpdate(filePath)) || {};
 
     if (!settings.permissions) {
       settings.permissions = { allow: [], deny: [], ask: [] };
@@ -327,7 +354,7 @@ export class ClaudeSettingsManager {
     // Resolve worktree paths to parent project
     const resolvedPath = await resolveWorkspacePathForPermissions(workspacePath);
     const filePath = this.getProjectLocalPath(resolvedPath);
-    const settings = await this.readSettingsFile(filePath);
+    const settings = await this.readSettingsFileForUpdate(filePath);
 
     if (settings?.permissions?.additionalDirectories) {
       settings.permissions.additionalDirectories = settings.permissions.additionalDirectories.filter(
@@ -485,7 +512,7 @@ export class ClaudeSettingsManager {
    */
   async setUserLevelEnv(env: Record<string, string>): Promise<void> {
     const filePath = this.getUserLevelPath();
-    const settings = (await this.readSettingsFile(filePath)) || {};
+    const settings = (await this.readSettingsFileForUpdate(filePath)) || {};
     settings.env = env;
     await this.writeSettingsFile(filePath, settings);
   }
