@@ -18,6 +18,8 @@ export interface UsageProviderUi {
   /** `ProviderIcon` provider key and its color class. */
   icon: { provider: string; className: string };
   statusPage?: { label: string; url: string };
+  /** Draw one ring per visible meter, outermost first, instead of only the ring meter. */
+  nestedRings?: boolean;
   /** Ask main for a read each time the popover opens (Gemini has no poll). */
   refreshOnOpen?: boolean;
   /** Provider-only detail, rendered after the meters, and also beside an error when there are no meters. */
@@ -41,6 +43,7 @@ export const USAGE_PROVIDER_UI: Record<UsageProviderId, UsageProviderUi> = {
     gutterItemId: 'claude-usage',
     icon: { provider: 'claude-code', className: 'text-amber-500' },
     statusPage: { label: 'Anthropic Status Page', url: 'https://status.anthropic.com' },
+    nestedRings: true,
     isVisible: hasUsageMetersOrError,
   },
   codex: {
