@@ -651,6 +651,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - AI usage report with historical graph and activity heatmap
 - Year in Review report (Window -> Year in Review) with cross-agent activity grid (colored by dominant agent or classic green/blue), monthly profanity/politeness trend, model scoreboard, tool breakdown, achievements, and animated GIF / Markdown export
 - Claude model-specific weekly usage percentages and reset times, including Fable
+- Optional Ollama Cloud usage in the project gutter, enabled per project in OpenAI-compatible endpoint settings. Shows included and purchased credits, reported resets, and seven-day requests by model.
 - Weekly usage history in the Claude, Codex and Gemini usage popovers: a chart of utilization across a selected week against an even-pace line, and each past week's final percentage (weekly, per-model and per-quota-group weekly limits, recorded locally while the app runs, kept indefinitely; weeks without a reading near their reset show as a lower bound)
 - Per-project usage breakdown
 - Per-tool usage tracking (local counters for built-in and MCP/extension tools) surfaced as a Tools section in the AI usage report (top tools, built-in vs MCP split, over-time, per-provider) and as a targeting signal for contextual tips; backfill from past claude-code and codex sessions

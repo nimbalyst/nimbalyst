@@ -11,9 +11,9 @@
 
 import type { UsageWeekRecord } from './usageHistory';
 
-export type UsageProviderId = 'claude' | 'codex' | 'gemini';
+export type UsageProviderId = 'claude' | 'codex' | 'gemini' | 'ollama';
 
-export const USAGE_PROVIDER_IDS: readonly UsageProviderId[] = ['claude', 'codex', 'gemini'];
+export const USAGE_PROVIDER_IDS: readonly UsageProviderId[] = ['claude', 'codex', 'gemini', 'ollama'];
 
 export const FIVE_HOUR_MS = 5 * 60 * 60 * 1000;
 export const SEVEN_DAY_MS = 7 * 24 * 60 * 60 * 1000;
@@ -95,6 +95,17 @@ export interface CodexUsageExtras {
 /** Provider-only detail, typed per provider. A new provider adds its own key. */
 export interface ProviderUsageExtras {
   codex?: CodexUsageExtras;
+  ollama?: OllamaUsageExtras;
+}
+
+export interface OllamaUsageExtras {
+  includedBalance?: number;
+  includedAllowance?: number;
+  purchasedBalance?: number;
+  history?: {
+    requestCount: number;
+    models: { name: string; requestCount: number }[];
+  };
 }
 
 export interface ProviderUsageSnapshot {

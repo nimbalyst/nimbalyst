@@ -1,3 +1,4 @@
+import { BrowserWindow } from "electron";
 import { safeHandle } from "../utils/ipcRegistry";
 import { getProviderCredentials } from "../services/credentials/providerCredentials";
 import { getSettingsService } from "../services/SettingsService";
@@ -12,7 +13,7 @@ import type { OpenAICompatibleEndpoint } from "@nimbalyst/runtime/ai/server/prov
 
 let store: OpenAICompatibleEndpointStore | null = null;
 
-function getStore(): OpenAICompatibleEndpointStore {
+export function getOpenAICompatibleEndpointStore(): OpenAICompatibleEndpointStore {
   return (store ??= createOpenAICompatibleEndpointStore({
     readEndpoints: () => getSettingsService().get("ai.openAICompatible.endpoints"),
     writeEndpoints: (endpoints: OpenAICompatibleEndpoint[]) =>
@@ -22,8 +23,19 @@ function getStore(): OpenAICompatibleEndpointStore {
       getProviderCredentials().snapshot().credentials.some((c) => c.name === name && !c.workspacePath),
     setKey: (name, value) => getProviderCredentials().set(name, value),
     deleteKey: (name) => getProviderCredentials().delete(name),
-    onChanged: () => ModelRegistry.clearCache("openai-compatible"),
+    onChanged: () => {
+      ModelRegistry.clearCache("openai-compatible");
+      notifyOllamaUsageSettingsChanged();
+    },
   }));
+}
+
+export function notifyOllamaUsageSettingsChanged(): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+      window.webContents.send('ollama-usage:settings-changed');
+    }
+  }
 }
 
 /**
@@ -32,6 +44,7 @@ function getStore(): OpenAICompatibleEndpointStore {
  * discovery read the same endpoints and keys.
  */
 export function registerOpenAICompatibleHandlers(): void {
+  const getStore = getOpenAICompatibleEndpointStore;
   OpenAICompatibleProvider.configureEndpoints({
     list: async () => getStore().listResolved(),
     resolve: async (endpointId) => getStore().resolve(endpointId),
