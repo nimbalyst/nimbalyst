@@ -1,5 +1,5 @@
 /**
- * Per-launch bearer token authentication for the internal MCP HTTP servers.
+ * Bearer token authentication for the internal MCP HTTP servers.
  *
  * The five Nimbalyst MCP HTTP servers (`httpServer`, `sessionNamingServer`,
  * `extensionDevServer`, `sessionContextServer`, `metaAgentServer`) all listen on
@@ -10,12 +10,19 @@
  *
  * Why: every browser tab the user has open shares the loopback interface with
  * the MCP servers. Bearer-token auth (a known SDK feature on the Claude Agent
- * SDK and Codex SDK) is the standard mitigation. The token is generated in
- * memory at startup, shared across all five servers (same process), and
- * plumbed to the SDK subprocesses through the existing `headers` field on the
- * MCP server config. It is never persisted -- it dies with the process.
+ * SDK and Codex SDK) is the standard mitigation.
+ *
+ * The launch token is generated in memory at startup and shared by the servers
+ * (same process). Agents never receive it. Each gets a token signed with it that
+ * names the session and project it was made for, so the server knows who is
+ * calling without taking the caller's word for it. Nothing is stored, and every
+ * token stops working at restart, when the launch token changes.
+ *
+ * This identifies an agent acting through its tools. It does not contain one
+ * with unrestricted shell access, which runs as the user and can read the launch
+ * token from the CLI's endpoint descriptor.
  */
-import { randomBytes, timingSafeEqual } from "crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { IncomingMessage } from "http";
 
 let mcpAuthToken: string | null = null;
@@ -44,8 +51,53 @@ export function setMcpAuthTokenForTest(token: string | null): void {
   mcpAuthToken = token;
 }
 
+/** Who a request comes from, as established by its token. */
+export type McpPrincipal =
+  /** The launch token: the `nim` CLI. Names its project per connection. */
+  | { kind: "app" }
+  /** One agent session. */
+  | { kind: "session"; sessionId: string; workspacePath: string }
+  /**
+   * Any agent session of one project. For a provider that keeps one MCP
+   * registration for all of them, where a session token would name whichever
+   * session registered last.
+   */
+  | { kind: "workspace"; workspacePath: string };
+
+export interface McpTokenScope {
+  sessionId?: string;
+  workspacePath?: string;
+  sharedRegistration?: boolean;
+}
+
+const TOKEN_PREFIX = "nimt1";
+
+function sign(launchToken: string, payload: string): string {
+  return createHmac("sha256", launchToken).update(`mcp-principal:${payload}`).digest("hex");
+}
+
+/** Make the token an agent's MCP config carries. Null before the launch token exists. */
+export function mintMcpToken(scope: McpTokenScope): string | null {
+  const { sessionId, workspacePath = "", sharedRegistration } = scope;
+  if (!mcpAuthToken || (!sessionId && !workspacePath)) return null;
+  const principal: McpPrincipal =
+    sessionId && !sharedRegistration
+      ? { kind: "session", sessionId, workspacePath }
+      : { kind: "workspace", workspacePath };
+  const payload = Buffer.from(JSON.stringify(principal), "utf8").toString("base64url");
+  return `${TOKEN_PREFIX}.${payload}.${sign(mcpAuthToken, payload)}`;
+}
+
+export function sameMcpPrincipal(a: McpPrincipal, b: McpPrincipal): boolean {
+  if (a.kind === "session" && b.kind === "session") {
+    return a.sessionId === b.sessionId && a.workspacePath === b.workspacePath;
+  }
+  if (a.kind === "workspace" && b.kind === "workspace") return a.workspacePath === b.workspacePath;
+  return a.kind === "app" && b.kind === "app";
+}
+
 /**
- * Validate that a request carries the configured bearer token.
+ * Identify the caller from the request's bearer token, or null to refuse it.
  *
  * Accepts the token in either:
  *   1. `Authorization: Bearer <token>` header (preferred, used by SDK clients)
@@ -53,21 +105,28 @@ export function setMcpAuthTokenForTest(token: string | null): void {
  *      headers across reconnects)
  *
  * Uses `timingSafeEqual` to avoid leaking token length / prefix via timing.
- * Returns `false` if the server has not yet generated a token (defense in
+ * Returns null if the server has not yet generated a token (defense in
  * depth -- callers should never reach the MCP servers before startup wires the
  * token, but if it happens, fail closed).
  */
-export function requireMcpAuth(req: IncomingMessage): boolean {
+export function authenticateMcpRequest(req: IncomingMessage): McpPrincipal | null {
   if (!mcpAuthToken) {
-    return false;
+    return null;
   }
 
   const provided = extractToken(req);
   if (!provided) {
-    return false;
+    return null;
+  }
+  if (constantTimeEquals(provided, mcpAuthToken)) {
+    return { kind: "app" };
   }
 
-  return constantTimeEquals(provided, mcpAuthToken);
+  const [prefix, payload, signature, ...rest] = provided.split(".");
+  if (prefix !== TOKEN_PREFIX || !payload || !signature || rest.length > 0) return null;
+  if (!constantTimeEquals(signature, sign(mcpAuthToken, payload))) return null;
+  // The signature is ours, so the payload is what mintMcpToken wrote.
+  return JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as McpPrincipal;
 }
 
 function extractToken(req: IncomingMessage): string | null {

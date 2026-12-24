@@ -622,8 +622,16 @@ describe('headless commands (real processes)', () => {
   }, 15_000);
 
   it('escalates to SIGKILL for a command that ignores SIGTERM, and stays owned until the group is gone', async () => {
-    const { terminalId, pid } = await startHeadless("trap '' TERM; sleep 30; sleep 30");
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    // The shell says when its trap is in place. A fixed pause here let a loaded machine send SIGTERM before the
+    // trap existed, so the command simply died and nothing was escalated.
+    const { terminalId, pid } = await startHeadless("trap '' TERM; echo trapped; sleep 30; sleep 30");
+    const until = Date.now() + 8000;
+    for (;;) {
+      const read = (await dispatchBackendTerminalsOp(realOwner(), 'read', { terminalId })) as { text: string };
+      if (read.text.includes('trapped')) break;
+      if (Date.now() > until) throw new Error('timed out waiting for the trap');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
     const result = await dispatchBackendTerminalsOp(realOwner(), 'stop', { terminalId, graceMs: 300 });
     expect(result).toMatchObject({ escalated: true, groupGone: true });
     expect(alive(pid)).toBe(false);

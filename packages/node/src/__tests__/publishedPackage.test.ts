@@ -49,7 +49,8 @@ describe('published package build', () => {
       'packages/node/src/serve/sshBridge.ts',
       'packages/node/src/serve/localSocket.ts',
       'packages/runtime/src/sync/hostSession/pipe.ts',
-      'packages/collab-protocol/src/',
+      // One file of the protocol, not the package: its index names every protocol there is.
+      'packages/collab-protocol/src/hostSession.ts',
     ];
     // The command's own static imports load first, then the bridge's chunk and anything it can load later.
     const loaded = new Set([

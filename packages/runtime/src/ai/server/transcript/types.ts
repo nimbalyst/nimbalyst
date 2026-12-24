@@ -1,3 +1,4 @@
+import type { AgentSessionPromptSource } from '../promptAttribution';
 import type { ExtensionPanelPromptSource, ExtensionWidgetPromptSource, McpAppPromptSource, PromptActor } from '../types';
 
 /**
@@ -39,6 +40,8 @@ export interface UserMessagePayload {
   extensionWidget?: Pick<ExtensionWidgetPromptSource, 'extensionId' | 'toolCallId'>;
   extensionPanel?: Pick<ExtensionPanelPromptSource, 'extensionId' | 'panelId'>;
   mcpApp?: Pick<McpAppPromptSource, 'serverName' | 'toolCallId'>;
+  /** The session that sent an agent's prompt. Absent when several sessions share the turn. */
+  agentSession?: AgentSessionPromptSource;
   /**
    * In memory only: the `ai_agent_messages` row id of the prompt's input row.
    * A fork from this message uses it as its boundary (#2117).

@@ -27,6 +27,7 @@ packages:
   - packages/opencode-plugin
   - packages/browser-extension
   - packages/cloudflare-sandbox
+  - packages/personal-sync
 
 # Flat node_modules like npm's. electron-builder packaging, the extraResources
 # list, and several build scripts still expect one hoisted tree.

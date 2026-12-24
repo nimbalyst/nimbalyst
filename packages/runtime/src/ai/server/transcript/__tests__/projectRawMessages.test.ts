@@ -34,6 +34,25 @@ describe('projectRawMessagesToViewMessages', () => {
     expect(vms).toEqual([]);
   });
 
+  // The host raises these cards itself, so there is no provider tool call to
+  // render from. A parser that drops the row leaves the call waiting unseen.
+  it.each(['claude-code', 'claude-code-cli', 'openai-codex', 'openai-codex-acp', 'copilot-cli', 'opencode', 'grok-build', 'cursor-agent', 'antigravity-gemini-agent'])(
+    'renders and closes a host confirmation card for %s',
+    async (provider) => {
+      const id = 'host-confirm-abc';
+      const use = raw({ id: 1, content: JSON.stringify({ type: 'nimbalyst_tool_use', id, name: 'PromptForUserInput', input: { title: 'Change trust?' } }) });
+      const result = raw({ id: 2, content: JSON.stringify({ type: 'nimbalyst_tool_result', tool_use_id: id, result: '{"cancelled":true}', is_error: true }) });
+
+      const [open] = await projectRawMessagesToViewMessages([use], provider);
+      expect(open.toolCall).toMatchObject({ toolName: 'PromptForUserInput', providerToolCallId: id, arguments: { title: 'Change trust?' } });
+      expect(open.toolCall?.result).toBeUndefined();
+
+      const closed = await projectRawMessagesToViewMessages([use, result], provider);
+      expect(closed).toHaveLength(1);
+      expect(closed[0].toolCall?.result).toBe('{"cancelled":true}');
+    },
+  );
+
   describe('Codex provider', () => {
     it('projects a user prompt followed by an assistant text response', async () => {
       const messages: RawMessage[] = [

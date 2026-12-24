@@ -27,6 +27,7 @@ import { OpenCodeRawParser } from './parsers/OpenCodeRawParser';
 import { HeadlessAgentRawParser } from './parsers/HeadlessAgentRawParser';
 import { GeminiAntigravityRawParser } from './parsers/GeminiAntigravityRawParser';
 import { VoiceRawParser } from './parsers/VoiceRawParser';
+import { parseRawMessage } from './parsers/interactivePromptRows';
 import type {
   IRawMessageParser,
   ParseContext,
@@ -364,7 +365,7 @@ export class TranscriptTransformer {
       for await (const page of this.rawPagesFrom(sessionId, firstPage)) {
         for (const msg of page) {
           try {
-            const descriptors = await parser.parseMessage(msg, context);
+            const descriptors = await parseRawMessage(parser, msg, context);
             stampDescriptorSources(descriptors, msg);
             for (const desc of descriptors) {
               const event = await this.processDescriptor(
@@ -693,7 +694,7 @@ export class TranscriptTransformer {
     for await (const page of pages) {
       for (const msg of page) {
         try {
-          const descriptors = await parser.parseMessage(msg, context);
+          const descriptors = await parseRawMessage(parser, msg, context);
           stampDescriptorSources(descriptors, msg);
           for (const desc of descriptors) {
             const event = await this.processDescriptor(writer, sessionId, desc, toolEventIds, subagentEventIds, targetStore);

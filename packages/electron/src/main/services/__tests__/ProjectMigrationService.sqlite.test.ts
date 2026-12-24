@@ -83,6 +83,7 @@ import { SQLiteDatabase } from '../../database/sqlite/SQLiteDatabase';
 import { ProjectMigrationService } from '../ProjectMigrationService';
 import { encodeWorkspaceDir } from '../ClaudeCodeSessionScanner';
 import PrivateSettingsStore from '../../utils/privateSettingsStore';
+import { setOrchestrationProject, addInboundProject, getProjectOrchestration } from '../agentInboundProjects';
 
 const SCHEMA_DIR = path.resolve(__dirname, '..', '..', 'database', 'sqlite', 'schemas');
 
@@ -263,6 +264,8 @@ describe('ProjectMigrationService.moveProject with worktrees (SQLite backend)', 
 
   it('moves a project with an archived worktree and keeps the worktree linked to git', async () => {
     const { projectPath } = await makeProjectWithWorktree();
+    await setOrchestrationProject(projectPath);
+    await addInboundProject(path.join(projectPath, 'nested-project'), projectPath);
     const service = new ProjectMigrationService(db);
 
     expect(await service.canMoveProject(projectPath)).toEqual({ canMove: true });
@@ -272,6 +275,7 @@ describe('ProjectMigrationService.moveProject with worktrees (SQLite backend)', 
     const newWorktreePath = path.join(tmp, 'dest', 'proj_worktrees', 'wt1');
     const result = await service.moveProject(projectPath, newPath);
     expect(result).toMatchObject({ success: true, newPath });
+    expect(getProjectOrchestration()).toEqual({ project: newPath, targets: [path.join(newPath, 'nested-project')] });
 
     expect(fs.existsSync(path.join(newWorktreePath, 'a.txt'))).toBe(true);
     // git sees the worktree from the new main repo, and the worktree resolves its repo.
@@ -443,6 +447,17 @@ describe('ProjectMigrationService.moveProject with worktrees (SQLite backend)', 
       ['w1'],
     );
     expect(wt.rows[0]).toEqual({ workspace_id: projectPath, path: worktreePath });
+  });
+
+  it('rolls back the orchestration project and targets when a later move step fails', async () => {
+    const { projectPath } = await makeProjectWithWorktree();
+    await setOrchestrationProject(projectPath);
+    await addInboundProject(path.join(projectPath, 'nested-project'), projectPath);
+    const service = new ProjectMigrationService(db);
+    vi.spyOn(service as any, 'repairWorktrees').mockRejectedValueOnce(new Error('late move failure'));
+    const result = await service.moveProject(projectPath, path.join(tmp, 'moved-project'));
+    expect(result.success).toBe(false);
+    expect(getProjectOrchestration()).toEqual({ project: projectPath, targets: [path.join(projectPath, 'nested-project')] });
   });
 
   it('copies across volumes, keeps the originals, and links the copied worktree to the copied repo', async () => {

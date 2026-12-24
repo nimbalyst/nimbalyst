@@ -3,9 +3,10 @@ import { createStore, Provider } from 'jotai';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemoteHostsPanel } from '../RemoteHostsPanel';
-import { hostRouteActionAtom, hostRouteAtom, hostRouteIdsAtom } from '../../../../store/atoms/hostSessions';
+import { hostProvidersAtom, hostRouteActionAtom, hostRouteAtom, hostRouteIdsAtom, hostSetupAtom } from '../../../../store/atoms/hostSessions';
 import type { HostRouteView } from '../../../AgenticCoding/hostGroupView';
 import { STORE_IN_USE } from '../../../../../shared/remoteHostSentences';
+import { HOST_SETUP_INTERRUPTS_TURNS, type HostSetupRun, type HostSetupState } from '../../../../../shared/remoteHostSetup';
 
 /**
  * The real panel, with routes delivered through the atoms the way main's
@@ -18,13 +19,13 @@ let store: ReturnType<typeof createStore>;
 
 function publish(route: Partial<HostRouteView> & Pick<HostRouteView, 'status'>): void {
   act(() => {
-    store.set(hostRouteAtom('rh_1'), { routeId: 'rh_1', label: 'devbox', sshAlias: 'devbox', remoteFolder: '/srv/app', projectId: 'prj_1', projectRegistering: false, outbox: 0, outboxPending: 0, outboxNoSession: 0, earlierHostsUnsent: false, retryActs: false, ...route });
+    store.set(hostRouteAtom('rh_1'), { routeId: 'rh_1', label: 'devbox', sshAlias: 'devbox', folders: [{ folderId: 'rh_1', path: '/srv/app', projectId: 'prj_1', registering: false }], outbox: 0, outboxPending: 0, outboxNoSession: 0, earlierHostsUnsent: false, retryActs: false, ...route });
   });
 }
 
 const replaced = (hostId: string, hostName?: string) => ({ status: { state: 'replacedHost', previousHostId: 'host_a', hostId, ...(hostName ? { hostName } : {}) } as HostRouteView['status'] });
 const card = () => screen.getByTestId('remote-host-card');
-const buttonNames = () => within(card()).queryAllByRole('button').map((b) => b.textContent);
+const buttonNames = () => within(card()).queryAllByRole('button').filter((b) => !b.closest('.remote-host-folders')).map((b) => b.textContent);
 /** The page's notices, newest first, with the role each is announced with. */
 const noticeList = () => {
   const list = screen.queryByRole('list', { name: 'Notices' });
@@ -83,7 +84,7 @@ describe('Remote hosts panel, two windows', () => {
     });
     clickIn(within(card()).getByRole('group'), 'Use the new host');
     expect(invoke).toHaveBeenCalledWith('remote-hosts:confirm-replaced-host', 'rh_1', 'host_c');
-    await waitFor(() => expect(noticeList()).toEqual([{ text: 'Switched devbox to the host that calls itself build-c. The earlier host had confirmed every request.', role: 'status' }]));
+    await waitFor(() => expect(noticeList()).toEqual([{ text: 'Switched devbox to the host that called itself build-c. The earlier host had confirmed every request.', role: 'status' }]));
     expect(card().textContent).not.toMatch(/Switched|Now using/);
     // D arrives: the card describes the replacement and offers its choice; nothing on it claims C or D is in use.
     publish(replaced('host_d', 'build-d'));
@@ -102,7 +103,7 @@ describe('Remote hosts panel, two windows', () => {
     expect(screen.queryByText(/had reached another host than the one confirmed\./)).toBeNull();
     // Dismissing one leaves the other.
     clickIn(screen.getByRole('list', { name: 'Notices' }), 'Dismiss notice: Did not switch devbox: by then it had reached another host than the one you confirmed.');
-    expect(noticeList().map((n) => n.text)).toEqual(['Switched devbox to the host that calls itself build-c. The earlier host had confirmed every request.']);
+    expect(noticeList().map((n) => n.text)).toEqual(['Switched devbox to the host that called itself build-c. The earlier host had confirmed every request.']);
     // Leaving the page and coming back: the notices were the page's own.
     first.unmount();
     render(panel());
@@ -114,7 +115,7 @@ describe('Remote hosts panel, two windows', () => {
     render(panel());
     invoke.mockRejectedValueOnce(new Error("Error invoking remote method 'remote-hosts:retry': Error: That remote host is not configured."));
     clickIn(card(), 'Retry');
-    await waitFor(() => expect(noticeList()[0]).toEqual({ text: 'Retrying devbox failed: That remote host is not configured.', role: 'alert' }));
+    await waitFor(() => expect(noticeList()[0]).toEqual({ text: 'Retrying devbox failed. The reason given was: “That remote host is not configured.”', role: 'alert' }));
     expect(buttonNames()).toEqual(['Retry', 'Remove']);
     const retry = deferred<unknown>();
     const removal = deferred<unknown>();
@@ -166,9 +167,9 @@ describe('Remote hosts panel, two windows', () => {
     invoke.mockReturnValueOnce(removal.promise);
     clickIn(card(), 'Remove host');
     expect(line()).toBe(`${STORE_IN_USE} Quit it.`);
-    await act(async () => { removal.reject(new Error(`Error invoking remote method 'remote-hosts:remove': Error: ${STORE_IN_USE}`)); });
+    await act(async () => { removal.resolve({ removed: false, setAside: 1, cause: STORE_IN_USE }); });
     expect(line()).toBe(`${STORE_IN_USE} Quit it, then retry.`);
-    expect(noticeList()[0]).toEqual({ text: `Removing devbox failed: ${STORE_IN_USE}`, role: 'alert' });
+    expect(noticeList()[0]).toEqual({ text: expect.stringMatching(/^Removing devbox failed\. 1 request .* set aside .*Another Nimbalyst window or process/), role: 'alert' });
   });
 
   it('Copy says Copied under StrictMode and goes back after 1.5 s; a copy and a removal that finish after the page was left show nothing later', async () => {
@@ -203,6 +204,79 @@ describe('Remote hosts panel, two windows', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('Remote hosts panel, setting up a machine', () => {
+  const NO_COMMAND = { state: 'unreachable', since: 1, lastFailure: { code: 'commandNotFound', message: 'devbox has no command nimbalyst-node.' } } as HostRouteView['status'];
+  const LOOK = { user: 'me', stateDir: '/home/me/.nimbalyst-node', installedVersion: null, missingAgents: [], programs: { claude: null, codex: null }, host: 'notServing', working: false, problem: { code: 'noNode', message: 'There is no Node on the PATH ssh commands get on devbox.' } } as unknown as HostSetupState['look'];
+  const setupRun = (id: number, action: HostSetupRun['action'], state: HostSetupRun['state'], extra: Partial<HostSetupRun> = {}): HostSetupRun => ({ id, action, startedBy: 'person', state, steps: [{ step: 'look', state: 'done' }], lines: [], startedAt: 1, ...extra });
+  const publishSetup = (state: Partial<HostSetupState>): void => {
+    act(() => { store.set(hostSetupAtom('rh_1'), { routeId: 'rh_1', installed: null, expectedVersion: '0.1.0', run: null, look: null, lookStale: false, lookFailed: null, typedCommand: false, sharedWith: [], interruptsTurns: { ...HOST_SETUP_INTERRUPTS_TURNS }, ...state }); });
+  };
+  const calls = (channel: string) => invoke.mock.calls.filter(([c]) => c === channel);
+
+  it('looks once by itself where there is no host command, hands the typed path to node to Set up, and says when it is done', async () => {
+    invoke.mockImplementation(async (channel: string) => (channel === 'remote-hosts:setup' ? { ok: true, state: { run: setupRun(2, 'setup', 'running') } } : { ok: true }));
+    publish({ status: NO_COMMAND, retryActs: true });
+    render(<React.StrictMode>{panel()}</React.StrictMode>);
+    expect(calls('remote-hosts:setup-look-by-itself')).toEqual([]);
+    publishSetup({});
+    expect(calls('remote-hosts:setup-look-by-itself')[0]).toEqual(['remote-hosts:setup-look-by-itself', 'rh_1']);
+    publishSetup({ run: setupRun(1, 'look', 'running') });
+    publishSetup({ run: setupRun(1, 'look', 'done'), look: LOOK });
+    // Only main says whether it runs; the page never asks as the person.
+    expect(calls('remote-hosts:setup-look')).toEqual([]);
+    const said = card().textContent!;
+    expect(said.indexOf('Set up installs the host')).toBeGreaterThan(said.indexOf('has no command nimbalyst-node'));
+    expect(said.indexOf('Set up installs the host')).toBeLessThan(said.indexOf('remove this host and add it again'));
+    fireEvent.change(within(card()).getByLabelText('Full path to node on that machine'), { target: { value: ' /opt/node ' } });
+    clickIn(card(), 'Set up this host');
+    expect(calls('remote-hosts:setup')).toEqual([['remote-hosts:setup', 'rh_1', { node: '/opt/node' }]]);
+    await act(async () => {});
+    publishSetup({ run: setupRun(2, 'setup', 'running'), look: LOOK });
+    expect(noticeList()).toEqual([]);
+    publishSetup({ run: setupRun(2, 'setup', 'done', { program: 'installed' }), look: LOOK, lookStale: true });
+    expect(noticeList()).toEqual([{ text: 'Set up devbox: the host on that machine was installed and is running.', role: 'status' }]);
+    // A later look or run is not announced again.
+    publishSetup({ run: setupRun(3, 'update', 'done') });
+    expect(noticeList()).toHaveLength(1);
+  });
+
+  it('looks again only when it is pressed, as the person, and says so when main does not begin', async () => {
+    invoke.mockResolvedValue({ ok: false, reason: 'busy', message: 'Nimbalyst is already working on devbox for this entry.' });
+    store.set(hostProvidersAtom('rh_1'), [{ provider: 'claude-code', installed: true, signIn: 'unknown' }]);
+    publish({ status: { state: 'ready', binding: {} } as HostRouteView['status'], installed: { version: '0.1.0', at: 1 } });
+    render(panel());
+    const lookFailed = 'Could not connect to devbox.';
+    publishSetup({ run: setupRun(1, 'look', 'failed'), lookFailed });
+    expect(calls('remote-hosts:setup-look')).toEqual([]);
+    clickIn(card(), 'Look again');
+    expect(calls('remote-hosts:setup-look')).toEqual([['remote-hosts:setup-look', 'rh_1']]);
+    await waitFor(() => expect(noticeList()).toEqual([{ text: 'Did not look at devbox: Nimbalyst is already working on devbox for this entry.', role: 'alert' }]));
+    publishSetup({ run: setupRun(2, 'look', 'running'), lookFailed });
+    publishSetup({ run: setupRun(2, 'look', 'failed'), lookFailed });
+    expect(card().textContent).toContain('for the sign-in commands: Could not connect to devbox.');
+    expect(calls('remote-hosts:setup-look')).toHaveLength(1);
+  });
+
+  it('removes without a word about uninstalling unless it was ticked, and keeps the host when the uninstall failed', async () => {
+    publish({ status: { state: 'ready', binding: {} } as HostRouteView['status'], installed: { version: '0.1.0', at: 1 } });
+    render(panel());
+    invoke.mockResolvedValue({ removed: true, keptUnconfirmed: 0, keptRecovered: 0 });
+    clickIn(card(), 'Remove');
+    clickIn(card(), 'Remove host');
+    await waitFor(() => expect(noticeList()[0].text).toBe('Removed devbox.'));
+    expect(calls('remote-hosts:remove')).toEqual([['remote-hosts:remove', 'rh_1']]);
+    invoke.mockResolvedValue({ removed: false, uninstall: 'failed', message: 'The host there is not ours.' });
+    clickIn(card(), 'Remove');
+    fireEvent.click(within(card()).getByRole('checkbox', { name: 'Also uninstall from devbox' }));
+    clickIn(card(), 'Remove host');
+    expect(calls('remote-hosts:remove').at(-1)).toEqual(['remote-hosts:remove', 'rh_1', { uninstall: true }]);
+    await waitFor(() => expect(noticeList()[0]).toEqual({ text: 'Did not remove devbox, because uninstalling its host failed: The host there is not ours.', role: 'alert' }));
+    // Ticked once is not ticked the next time.
+    clickIn(card(), 'Remove');
+    expect((within(card()).getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
   });
 });
 
@@ -247,5 +321,30 @@ describe('Remote hosts panel, adding a host', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Nimbalyst is quitting.'));
     type(/^Name/, 'Dev box');
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('the folders of a host', () => {
+  it('adds one with main\'s reason under the field when it is refused, and removes one with a notice', async () => {
+    publish({ status: { state: 'ready' } });
+    render(panel());
+    fireEvent.click(within(card()).getByText('Add a folder'));
+    const field = () => within(card()).queryByLabelText('Folder on devbox') as HTMLInputElement | null;
+    fireEvent.change(field()!, { target: { value: ' docs ' } });
+    invoke.mockImplementation(async (channel: string) => (channel === 'remote-hosts:add-folder' ? { ok: false, field: 'remoteFolder', message: 'Enter the folder as a full path.' } : undefined));
+    await act(async () => { fireEvent.click(within(card()).getByText('Add this folder')); });
+    expect(within(card()).getByRole('alert').textContent).toBe('Enter the folder as a full path.');
+    expect(field()!.value).toBe(' docs ');
+    fireEvent.change(field()!, { target: { value: '/srv/docs' } });
+    expect(within(card()).queryByRole('alert')).toBeNull();
+    invoke.mockImplementation(async (channel: string) => (channel === 'remote-hosts:add-folder' ? { ok: true } : undefined));
+    await act(async () => { fireEvent.click(within(card()).getByText('Add this folder')); });
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'remote-hosts:add-folder')).toEqual([['remote-hosts:add-folder', 'rh_1', { path: 'docs' }], ['remote-hosts:add-folder', 'rh_1', { path: '/srv/docs' }]]);
+    expect(field()).toBeNull();
+
+    await act(async () => { fireEvent.click(within(card()).getByLabelText('Remove folder /srv/app')); });
+    expect(invoke).toHaveBeenCalledWith('remote-hosts:remove-folder', 'rh_1', 'rh_1');
+    expect(document.body.textContent).toContain('Removed the folder /srv/app of devbox from this list.');
+    expect(store.get(hostRouteActionAtom('rh_1'))).toBeNull();
   });
 });

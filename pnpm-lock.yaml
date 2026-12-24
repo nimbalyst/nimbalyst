@@ -2039,7 +2039,7 @@ importers:
         version: 6.0.3
       wrangler:
         specifier: 4.156.0
-        version: 4.156.0(@types/node@20.19.43)(bufferutil@4.1.0)(utf-8-validate@5.0.10)
+        version: 4.156.0(@cloudflare/workers-types@5.20260908.1)(@types/node@20.19.43)(bufferutil@4.1.0)(utf-8-validate@5.0.10)
 
   packages/node:
     dependencies:
@@ -2052,6 +2052,9 @@ importers:
       uuid:
         specifier: ^14.0.0
         version: 14.0.0
+      ws:
+        specifier: 8.23.0
+        version: 8.23.0(bufferutil@4.1.0)(utf-8-validate@5.0.10)
     devDependencies:
       '@types/better-sqlite3':
         specifier: ^7.6.12
@@ -2059,6 +2062,9 @@ importers:
       '@types/node':
         specifier: ^20.0.0
         version: 20.19.43
+      '@types/ws':
+        specifier: ^8.18.1
+        version: 8.18.1
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -2068,6 +2074,37 @@ importers:
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
+
+  packages/personal-sync:
+    dependencies:
+      '@nimbalyst/collab-protocol':
+        specifier: workspace:*
+        version: link:../collab-protocol
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: 5.20260908.1
+        version: 5.20260908.1
+      '@types/node':
+        specifier: ^20.0.0
+        version: 20.19.43
+      '@types/ws':
+        specifier: ^8.18.1
+        version: 8.18.1
+      esbuild:
+        specifier: ^0.28.1
+        version: 0.28.2
+      miniflare:
+        specifier: 5.20261023.3-beta
+        version: 5.20261023.3-beta(@types/node@20.19.43)(bufferutil@4.1.0)(utf-8-validate@5.0.10)
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      wrangler:
+        specifier: 4.156.0
+        version: 4.156.0(@cloudflare/workers-types@5.20260908.1)(@types/node@20.19.43)(bufferutil@4.1.0)(utf-8-validate@5.0.10)
+      ws:
+        specifier: 8.23.0
+        version: 8.23.0(bufferutil@4.1.0)(utf-8-validate@5.0.10)
 
   packages/runtime:
     dependencies:
@@ -18521,7 +18558,7 @@ snapshots:
       '@cloudflare/workerd-linux-arm64': 1.20261023.1
       '@cloudflare/workerd-windows-64': 1.20261023.1
 
-  wrangler@4.156.0(@types/node@20.19.43)(bufferutil@4.1.0)(utf-8-validate@5.0.10):
+  wrangler@4.156.0(@cloudflare/workers-types@5.20260908.1)(@types/node@20.19.43)(bufferutil@4.1.0)(utf-8-validate@5.0.10):
     dependencies:
       '@cloudflare/kv-asset-handler': 0.5.0
       '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261023.1)
@@ -18532,6 +18569,7 @@ snapshots:
       unenv: 2.0.0-rc.24
       workerd: 1.20261023.1
     optionalDependencies:
+      '@cloudflare/workers-types': 5.20260908.1
       fsevents: 2.3.3
     transitivePeerDependencies:
       - '@types/node'

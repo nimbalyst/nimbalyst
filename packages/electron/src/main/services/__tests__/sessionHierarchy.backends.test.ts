@@ -11,6 +11,7 @@ import { readSessionSubtree, findSessionTreeRoot, SESSION_SUBTREE_SQL, SESSION_D
 import { migrateSessionTrees } from '../sessionTreeMigration';
 import { healArchivedWorkstreamChildren } from '../healArchivedWorkstreamChildren';
 import { assertChildSpawnCapacity, reserveChildSpawnCapacity, getSpawnedSessionRows } from '../metaAgentSessionQueries';
+import { LIST_ASKED_BY_SQL, readProjectAsk } from '../projectAsk/ProjectAskService';
 import { QueueDriveService } from '../ai/QueueDriveService';
 import { LEGACY_SESSION_TYPES_SQL } from '../../database/legacySessionTypes';
 
@@ -59,6 +60,25 @@ async function openBackend(backend: 'pglite' | 'sqlite') {
   return { db, sqlite: raw instanceof SQLiteDatabase ? raw : undefined,
     close: async () => { await raw.close(); fs.rmSync(temporary, { recursive: true, force: true }); } };
 }
+
+it.each(['sqlite', 'pglite'] as const)('%s keeps an asked session\'s question state across writes and finds it by its source', async backend => {
+  const { db, sqlite, close } = await openBackend(backend);
+  try {
+    const store = createPGLiteSessionStore(sqlite ? createSQLiteStoreAdapter(sqlite) : db);
+    const projectAsk = { sourceSessionId: 'source', sourceProject: '/ws/a', sourceProjectName: 'a', open: [] as string[] };
+    for (const id of ['source', 'asked', 'archived', 'other']) {
+      await store.create({ id, provider: 'claude-code', workspaceId: '/ws/b', title: id,
+        ...(id === 'asked' || id === 'archived' ? { metadata: { projectAsk } } : {}) } as Parameters<typeof store.create>[0]);
+    }
+    await store.updateMetadata('archived', { isArchived: true });
+    await store.updateMetadata('asked', { metadata: { projectAsk: { ...projectAsk, open: ['q1', 'q2'] } } } as Parameters<typeof store.updateMetadata>[1]);
+    await store.updateMetadata('asked', { metadata: { hasUnread: true } } as Parameters<typeof store.updateMetadata>[1]);
+    expect(readProjectAsk((await store.get('asked'))?.metadata)?.open).toEqual(['q1', 'q2']);
+    await store.updateMetadata('asked', { metadata: { projectAsk: { ...projectAsk, open: [] } } } as Parameters<typeof store.updateMetadata>[1]);
+    expect(readProjectAsk((await store.get('asked'))?.metadata)).toEqual(projectAsk);
+    expect((await db.query<{ id: string }>(LIST_ASKED_BY_SQL, ['source'])).rows.map(row => row.id)).toEqual(['asked']);
+  } finally { await close(); }
+});
 
 it.each(['sqlite', 'pglite'] as const)('%s session search keeps a balanced quoted phrase adjacent', async backend => {
   const { db, sqlite, close } = await openBackend(backend);

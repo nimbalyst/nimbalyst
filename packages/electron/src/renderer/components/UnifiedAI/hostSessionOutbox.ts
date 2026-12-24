@@ -24,7 +24,14 @@
  * - A strip action's reply is a one-publication handoff
  *   (`publicationHandoff.ts`): its entry's actions are withheld only until
  *   main's publication built after the reply, and not at all when that
- *   publication was consumed first.
+ *   publication was consumed first. While a call is out, only the button of
+ *   the action that is running says so in its place; the other one stays
+ *   offered. A request the client stopped sending meanwhile shows its button
+ *   again, whether or not the call has answered.
+ * - What a finished action came to is kept (`outcome`) only while main's
+ *   publications show its entry as the call left it.
+ * - What is said of a failure is a fixed sentence (`hostRequestWords.ts`): the
+ *   host's and the saved files' own words are at most quoted after it.
  * - Unknown is not empty. When main cannot read the outbox the view says it
  *   cannot tell, and no item is shown as not saved.
  * - "May or may not be saved" (`unverified`, or a call that failed in a way
@@ -41,6 +48,8 @@
  *   with no outcome for it, says so and has Dismiss.
  */
 
+import { reasonGiven } from '../../../shared/remoteHostSentences';
+import { hostFailureSentence, requestMark, stillStands, type HostRequestFailure, type KeptHostOutcome } from './hostRequestWords';
 import { builtAfter, installsHandoff } from './publicationHandoff';
 
 /** The outcome main returns for a prompt (mirrors `HostRequestOutcome` in main's `HostConnections.ts`). */
@@ -52,6 +61,9 @@ export type HostQueueOutcome =
     afterPubSeq?: number;
     state: 'needsUser' | 'notConfirmed' | 'refused' | 'hostReplaced' | 'notSaved' | 'queued' | 'unchanged' | 'unverified' | 'outboxFull' | 'closed' | 'failed';
     message: string;
+    refusal?: { code: string; message: string };
+    /** The saved-state error behind a failed save. */
+    cause?: string;
   };
 
 export interface HostOutboxEntryView {
@@ -60,6 +72,7 @@ export interface HostOutboxEntryView {
   state: 'pending' | 'needsUser' | 'notConfirmed' | 'refused';
   sessionId: string | null;
   message?: string;
+  refusal?: { code: string; message: string };
   text?: string;
   createdAt: number;
   /** The client is sending it (or reading its status) on its connection now (main's `HostOutboxView.active`). */
@@ -127,12 +140,16 @@ export interface HostIntent {
   id: string;
   text: string;
   phase: HostIntentPhase;
-  message?: string;
+  /** What its last failed call came to. */
+  failure?: HostRequestFailure;
   /** A readable snapshot listed its entry. */
   listed?: boolean;
   /** Main's publication order when its outcome settled: a later readable snapshot that does not list it means it left the outbox. */
   afterPubSeq?: number;
 }
+
+/** What the strip can ask main to do with an entry. */
+export type HostStripAction = 'sendAgain' | 'checkStatus';
 
 export interface HostIntentsState {
   intents: HostIntent[];
@@ -154,21 +171,29 @@ export interface HostIntentsState {
    * held handoff alone (main publishes after every action whose entry it
    * found, so that publication is still owed).
    */
-  acting: ReadonlyArray<{ id: string; afterPubSeq: number }>;
+  acting: ReadonlyArray<{ id: string; afterPubSeq: number; action?: HostStripAction }>;
+  /** Strip actions of this window whose call is out, with the last publication consumed at the click. One per entry and action. */
+  running: ReadonlyArray<{ id: string; action: HostStripAction; fromPubSeq: number }>;
+  /** What the last finished strip action came to, until its entry changes or goes, or the person does something else. */
+  outcome: (KeptHostOutcome & { id: string; afterPubSeq?: number }) | null;
+  /** The entries of the last readable snapshot consumed. */
+  listed: readonly HostOutboxEntryView[];
   /** The highest `pubSeq` of a snapshot consumed; an older snapshot changes nothing. */
   lastPubSeq: number;
 }
 
-export const EMPTY_HOST_INTENTS: HostIntentsState = { intents: [], done: [], failed: [], acting: [], lastPubSeq: 0 };
+export const EMPTY_HOST_INTENTS: HostIntentsState = { intents: [], done: [], failed: [], acting: [], running: [], outcome: null, listed: [], lastPubSeq: 0 };
 
 const DONE_KEPT = 500;
 
 export type HostIntentEvent =
   | { type: 'submit'; id: string; text: string }
+  /** The person pressed a strip action; its call is out until the `outcome` or `rejected` with the same id and action. */
+  | { type: 'act'; id: string; action: HostStripAction }
   /** The result of the send (`via: 'send'`) or of Send again / Check status (`via: 'action'`). */
-  | { type: 'outcome'; outcome: HostQueueOutcome; via: 'send' | 'action' }
+  | { type: 'outcome'; outcome: HostQueueOutcome; via: 'send' | 'action'; action?: HostStripAction }
   /** The call threw: main could not say what happened. */
-  | { type: 'rejected'; id: string; message: string; via: 'send' | 'action' }
+  | { type: 'rejected'; id: string; message: string; via: 'send' | 'action'; action?: HostStripAction }
   | { type: 'snapshot'; view: HostOutboxSnapshotPart }
   | { type: 'dismiss'; id: string }
   /** The view let go of the session: its handoffs end (a new watch starts from main's next publication). */
@@ -178,8 +203,8 @@ export interface HostIntentResult {
   state: HostIntentsState;
   /** Ids whose text left the composer (it was saved or done); the view clears the composer if it still holds that text. */
   clearComposer: string[];
-  /** Shown by the composer: why a send saved nothing (its text is still there). */
-  composerError?: string;
+  /** Why a send saved nothing (its text is still in the composer), for the view to say. */
+  composerFailure?: HostRequestFailure;
 }
 
 /**
@@ -210,18 +235,77 @@ function withoutActing(state: HostIntentsState, id: string): HostIntentsState['a
  * for the same id never shortens it: main publishes after every action whose
  * entry it found, so the newer reply's publication is still owed.
  */
-function withHandoff(state: HostIntentsState, id: string, after: number | undefined): HostIntentsState['acting'] {
+function withHandoff(state: HostIntentsState, id: string, after: number | undefined, done: HostStripAction | undefined): HostIntentsState['acting'] {
   if (typeof after !== 'number' || !installsHandoff(state.lastPubSeq, after)) return state.acting;
   const held = state.acting.find((a) => a.id === id);
   if (held && !builtAfter(after, held.afterPubSeq)) return state.acting;
-  return [...withoutActing(state, id), { id, afterPubSeq: after }];
+  const action = done ?? state.running.find((r) => r.id === id)?.action ?? held?.action;
+  return [...withoutActing(state, id), { id, afterPubSeq: after, ...(action ? { action } : {}) }];
 }
 
 function doneSet(state: HostIntentsState, view?: HostOutboxSnapshotPart): Set<string> {
   return new Set([...state.done, ...(view?.resolvedIds ?? []), ...(view?.recordedIds ?? [])]);
 }
 
-export function reduceHostIntents(state: HostIntentsState, event: HostIntentEvent): HostIntentResult {
+function failureOf(outcome: Extract<HostQueueOutcome, { ok: false }>): HostRequestFailure {
+  // Main's own reason for not saving (a host not reached yet, a prompt too long) is its message.
+  const cause = outcome.cause ?? (outcome.state === 'notSaved' ? outcome.message : undefined);
+  return { state: outcome.state, ...(outcome.refusal ? { refusal: outcome.refusal } : {}), ...(cause ? { cause } : {}) };
+}
+
+export function reduceHostIntents(prior: HostIntentsState, event: HostIntentEvent): HostIntentResult {
+  if (event.type === 'act') {
+    const others = prior.running.filter((r) => r.id !== event.id || r.action !== event.action);
+    return { state: { ...prior, outcome: null, running: [...others, { id: event.id, action: event.action, fromPubSeq: prior.lastPubSeq }] }, clearComposer: [] };
+  }
+  const result = reduceEvent(prior, event);
+  let { state } = result;
+  if (event.type === 'submit' || event.type === 'unwatch') state = withOutcome(state, null);
+  else if (event.type === 'snapshot') {
+    // One main could not read says nothing about any entry; an older one says nothing new.
+    if (event.view.outbox && state !== prior) state = withOutcome({ ...state, listed: event.view.outbox }, outcomeUnder(state.outcome, event.view.outbox, event.view.pubSeq));
+  } else if (event.type !== 'dismiss' && event.via === 'action') {
+    const id = event.type === 'outcome' ? event.outcome.id : event.id;
+    // A call that answered or threw is not out any more; the handoff it installed says the rest.
+    const ended = state.running.find((r) => r.id === id && (event.action === undefined || r.action === event.action));
+    if (ended) state = { ...state, running: state.running.filter((r) => r !== ended) };
+    state = withOutcome(state, outcomeOf(state, event));
+  }
+  return state === result.state ? result : { ...result, state };
+}
+
+function withOutcome(state: HostIntentsState, outcome: HostIntentsState['outcome']): HostIntentsState {
+  return state.outcome === outcome ? state : { ...state, outcome };
+}
+
+/** What a strip action's end leaves to say; nothing for one that worked, or whose prompt is known done. */
+function outcomeOf(state: HostIntentsState, event: Extract<HostIntentEvent, { type: 'outcome' | 'rejected' }>): HostIntentsState['outcome'] {
+  if (event.type === 'rejected') {
+    if (state.done.includes(event.id)) return null;
+    // What the person saw when it threw is what it is compared with: main stamped nothing.
+    const entry = state.listed.find((e) => e.id === event.id);
+    return { id: event.id, failure: { state: 'threw', cause: event.message }, mark: entry ? requestMark(entry) : null };
+  }
+  const { outcome } = event;
+  if (outcome.ok || state.done.includes(outcome.id)) return null;
+  const kept = { id: outcome.id, failure: failureOf(outcome), mark: null, ...(typeof outcome.afterPubSeq === 'number' ? { afterPubSeq: outcome.afterPubSeq } : {}) };
+  // The publication built after the reply may already be here.
+  return typeof outcome.afterPubSeq === 'number' && !installsHandoff(state.lastPubSeq, outcome.afterPubSeq) ? outcomeUnder(kept, state.listed, state.lastPubSeq) : kept;
+}
+
+function outcomeUnder(kept: HostIntentsState['outcome'], outbox: readonly HostOutboxEntryView[], pubSeq: number | undefined): HostIntentsState['outcome'] {
+  // Built before the call answered: not about what it left.
+  if (!kept || (typeof kept.afterPubSeq === 'number' && typeof pubSeq === 'number' && !builtAfter(pubSeq, kept.afterPubSeq))) return kept;
+  const next = stillStands(kept, requestMark(outbox.find((e) => e.id === kept.id)));
+  return next && next !== kept ? { ...kept, ...next } : next && kept;
+}
+
+/** What the last finished strip action came to, or null when nothing of it stands. */
+export function hostActionOutcomeText(state: HostIntentsState, label: string): string | null {
+  return state.outcome ? hostFailureSentence(state.outcome.failure, 'This request', label) : null;
+}
+
+function reduceEvent(state: HostIntentsState, event: Exclude<HostIntentEvent, { type: 'act' }>): HostIntentResult {
   const clear: string[] = [];
   const replace = (id: string, next: HostIntent | null): HostIntent[] => {
     const out: HostIntent[] = [];
@@ -246,7 +330,7 @@ export function reduceHostIntents(state: HostIntentsState, event: HostIntentEven
       return { state: { ...state, acting, intents: replace(event.id, null) }, clearComposer: [] };
     }
     case 'unwatch':
-      return { state: state.acting.length === 0 ? state : { ...state, acting: [] }, clearComposer: [] };
+      return { state: state.acting.length === 0 && state.running.length === 0 ? state : { ...state, acting: [], running: [] }, clearComposer: [] };
     case 'snapshot': {
       const pubSeq = event.view.pubSeq;
       // Main's publications are numbered: one older than a snapshot already consumed says nothing new.
@@ -270,8 +354,10 @@ export function reduceHostIntents(state: HostIntentsState, event: HostIntentEven
         const entry = known?.get(intent.id);
         if (entry) {
           leaveComposer(intent);
-          if (entry.state === 'pending') intents.push({ ...intent, listed: true, phase: intent.phase === 'stuck' ? 'stuck' : 'saved' });
-          else intents.push({ ...intent, listed: true, phase: 'needsPerson', ...(entry.message ? { message: entry.message } : {}) });
+          // The entry says what it is now: why an earlier call about it failed goes.
+          const { failure: _earlier, ...rest } = intent;
+          if (entry.state === 'pending') intents.push({ ...rest, listed: true, phase: intent.phase === 'stuck' ? 'stuck' : 'saved' });
+          else intents.push({ ...rest, listed: true, phase: 'needsPerson' });
           continue;
         }
         // Not listed, not done, not failed: it left the outbox and nothing here says how (main's
@@ -282,7 +368,7 @@ export function reduceHostIntents(state: HostIntentsState, event: HostIntentEven
       // Only a numbered publication built after a reply ends its handoff (main numbers every one).
       const acting = state.acting.filter((a) => typeof pubSeq !== 'number' || !builtAfter(pubSeq, a.afterPubSeq));
       const lastPubSeq = typeof pubSeq === 'number' ? Math.max(state.lastPubSeq, pubSeq) : state.lastPubSeq;
-      return { state: { intents, done: doneList, failed: failedIds, acting, lastPubSeq }, clearComposer: clear };
+      return { state: { ...state, intents, done: doneList, failed: failedIds, acting, lastPubSeq }, clearComposer: clear };
     }
     case 'rejected': {
       const intent = state.intents.find((i) => i.id === event.id);
@@ -292,8 +378,8 @@ export function reduceHostIntents(state: HostIntentsState, event: HostIntentEven
       if (state.done.includes(event.id)) return { state, clearComposer: [] };
       leaveComposer(intent);
       // An action that failed leaves the entry as the outbox shows it.
-      if (event.via === 'action') return { state: { ...state, intents: replace(event.id, { ...intent, message: event.message }) }, clearComposer: clear };
-      return { state: { ...state, intents: replace(event.id, { ...intent, phase: 'unverified', message: event.message }) }, clearComposer: clear };
+      if (event.via === 'action') return { state: { ...state, intents: replace(event.id, { ...intent, failure: { state: 'threw', cause: event.message } }) }, clearComposer: clear };
+      return { state: { ...state, intents: replace(event.id, { ...intent, phase: 'unverified', failure: { state: 'unverified', cause: event.message } }) }, clearComposer: clear };
     }
     case 'outcome': {
       const outcome = event.outcome;
@@ -303,7 +389,7 @@ export function reduceHostIntents(state: HostIntentsState, event: HostIntentEven
       // An action on an entry this window has no prompt for: main's next publication says what became of it.
       if (!found && event.via === 'action') {
         // The publication built after this reply may already be here: then it speaks, and no later one is owed.
-        const acting = withHandoff(state, outcome.id, outcome.afterPubSeq);
+        const acting = withHandoff(state, outcome.id, outcome.afterPubSeq, event.action);
         return { state: acting === state.acting ? state : { ...state, acting }, clearComposer: [] };
       }
       if (state.done.includes(outcome.id)) {
@@ -313,7 +399,7 @@ export function reduceHostIntents(state: HostIntentsState, event: HostIntentEven
       if (outcome.ok) {
         leaveComposer(intent);
         // Its entry may still be listed by the snapshot shown now; nothing is offered for it until the one built after this reply.
-        const acting = withHandoff(state, outcome.id, outcome.afterPubSeq);
+        const acting = withHandoff(state, outcome.id, outcome.afterPubSeq, event.action);
         return { state: { ...state, acting, intents: replace(outcome.id, null), done: markDone(state.done, outcome.id, null) }, clearComposer: clear };
       }
       if (!intent) return { state, clearComposer: [] };
@@ -321,37 +407,37 @@ export function reduceHostIntents(state: HostIntentsState, event: HostIntentEven
         case 'notSaved':
         case 'outboxFull':
         case 'failed':
-          if (event.via === 'action') return { state: { ...state, intents: replace(outcome.id, { ...intent, message: outcome.message }) }, clearComposer: [] };
+          if (event.via === 'action') return { state: { ...state, intents: replace(outcome.id, { ...intent, failure: failureOf(outcome) }) }, clearComposer: [] };
           // Refused for good after it left the composer: shown as not accepted, with its text.
           if (outcome.state === 'failed' && intent.phase !== 'sending') return { state: { ...state, intents: replace(outcome.id, { ...intent, phase: 'notAccepted' }) }, clearComposer: [] };
           // Nothing was kept, or the host refused it for good: the text stays in the composer.
-          if (intent.phase === 'sending') return { state: { ...state, intents: replace(outcome.id, null) }, clearComposer: [], composerError: outcome.message };
+          if (intent.phase === 'sending') return { state: { ...state, intents: replace(outcome.id, null) }, clearComposer: [], composerFailure: failureOf(outcome) };
           // It already left the composer (the outbox showed it saved): never put it back.
-          return { state: { ...state, intents: replace(outcome.id, { ...intent, message: outcome.message }) }, clearComposer: [] };
+          return { state: { ...state, intents: replace(outcome.id, { ...intent, failure: failureOf(outcome) }) }, clearComposer: [] };
         case 'queued':
         case 'closed':
           leaveComposer(intent);
-          return { state: { ...state, intents: replace(outcome.id, { ...intent, phase: intent.phase === 'needsPerson' ? 'needsPerson' : 'saved', message: outcome.message }) }, clearComposer: clear };
+          return { state: { ...state, intents: replace(outcome.id, { ...intent, phase: intent.phase === 'needsPerson' ? 'needsPerson' : 'saved', failure: failureOf(outcome) }) }, clearComposer: clear };
         case 'unchanged':
           leaveComposer(intent);
-          return { state: { ...state, intents: replace(outcome.id, { ...intent, phase: intent.phase === 'sending' ? 'saved' : intent.phase, message: outcome.message }) }, clearComposer: clear };
+          return { state: { ...state, intents: replace(outcome.id, { ...intent, phase: intent.phase === 'sending' ? 'saved' : intent.phase, failure: failureOf(outcome) }) }, clearComposer: clear };
         case 'unverified':
           leaveComposer(intent);
-          return { state: { ...state, intents: replace(outcome.id, { ...intent, phase: 'unverified', message: outcome.message }) }, clearComposer: clear };
+          return { state: { ...state, intents: replace(outcome.id, { ...intent, phase: 'unverified', failure: failureOf(outcome) }) }, clearComposer: clear };
         case 'hostReplaced':
           leaveComposer(intent);
-          return { state: { ...state, intents: replace(outcome.id, { ...intent, phase: 'stuck', message: outcome.message }) }, clearComposer: clear };
+          return { state: { ...state, intents: replace(outcome.id, { ...intent, phase: 'stuck', failure: failureOf(outcome) }) }, clearComposer: clear };
         case 'needsUser':
         case 'notConfirmed':
         case 'refused':
           leaveComposer(intent);
-          return { state: { ...state, intents: replace(outcome.id, { ...intent, phase: 'needsPerson', message: outcome.message }) }, clearComposer: clear };
+          return { state: { ...state, intents: replace(outcome.id, { ...intent, phase: 'needsPerson', failure: failureOf(outcome) }) }, clearComposer: clear };
       }
     }
   }
 }
 
-export type HostOutboxAction = 'sendAgain' | 'checkStatus' | 'dismiss';
+export type HostOutboxAction = HostStripAction | 'dismiss';
 
 export interface HostOutboxItem {
   id: string;
@@ -361,6 +447,9 @@ export interface HostOutboxItem {
   /** Plain words for the item. */
   label: string;
   message?: string;
+  /** This window's actions on it that are running, each in place of its own button. */
+  busy?: Array<{ action?: HostStripAction; label: string }>;
+  /** The actions offered. */
   actions: HostOutboxAction[];
 }
 
@@ -375,18 +464,37 @@ export interface HostOutboxDisplay {
 export function deriveHostOutbox(state: HostIntentsState, view: HostOutboxSnapshotPart | null, hostLabel: string): HostOutboxDisplay {
   const done = doneSet(state, view ?? undefined);
   const known = view?.outbox ? new Map(view.outbox.map((e) => [e.id, e])) : null;
-  const cannotTell = view && view.outbox === null ? (view.outboxError ? `Cannot tell what is waiting to be sent to ${hostLabel}: ${view.outboxError}` : `Cannot tell what is waiting to be sent to ${hostLabel}.`) : null;
+  const cannotTell = view && view.outbox === null ? `Cannot tell what is waiting to be sent to ${hostLabel}.${reasonGiven(view.outboxError)}` : null;
   const items: HostOutboxItem[] = [];
   const listed = new Set<string>();
   const failed = new Set([...state.failed, ...(view?.failedIds ?? [])]);
+  const said = (failure: HostRequestFailure | undefined) => (failure ? { message: hostFailureSentence(failure, 'This prompt', hostLabel) } : {});
+  /** What this window is doing about an entry now, and whether its reply still waits for main's publication (nothing is offered until then). */
+  const busyWith = (entry: HostOutboxEntryView): { busy: NonNullable<HostOutboxItem['busy']>; answered: boolean } => {
+    const label = (action: HostStripAction | undefined) => (action === 'checkStatus' ? 'Checking…' : action === 'sendAgain' ? 'Sending again…' : 'Updating…');
+    // A call can stay out long after the client stopped working on the entry (its connection went, a save
+    // failed): once a later publication says it is not on its way, the entry speaks for itself.
+    const stopped = (fromPubSeq: number) => state.lastPubSeq > fromPubSeq && entry.state === 'pending' && !(view?.connectionReady && entry.active);
+    const running = state.running.filter((r) => r.id === entry.id && !stopped(r.fromPubSeq)).map((r) => r.action);
+    // Its action's reply is newer than this snapshot: nothing is offered until the next one.
+    const acting = state.acting.find((a) => a.id === entry.id);
+    const actions: Array<HostStripAction | undefined> = acting && !(acting.action && running.includes(acting.action)) ? [...running, acting.action] : running;
+    return { busy: actions.map((action) => ({ ...(action ? { action } : {}), label: label(action) })), answered: !!acting };
+  };
   const entryItem = (entry: HostOutboxEntryView, text: string | undefined): HostOutboxItem => {
+    const item = restingItem(entry, text);
+    const { busy, answered } = busyWith(entry);
+    if (busy.length === 0) return item;
+    return { ...item, busy, actions: answered ? [] : item.actions.filter((action) => !busy.some((b) => b.action === action)) };
+  };
+  const restingItem = (entry: HostOutboxEntryView, text: string | undefined): HostOutboxItem => {
     const what = entry.op === 'answerDecision' ? 'Answer' : entry.op === 'createSession' ? 'New session' : 'Prompt';
     // Saved, on a ready connection, and the client is not sending it: only the person's Send again does.
     if (entry.state === 'pending' && view?.connectionReady && !entry.active) {
       return { id: entry.id, op: entry.op, ...(text ? { text } : {}), status: 'needsPerson', label: `${what} saved on this computer; not being sent.`, actions: entry.wasSent ? ['sendAgain', 'checkStatus'] : ['sendAgain'] };
     }
     if (entry.state === 'pending') return { id: entry.id, op: entry.op, ...(text ? { text } : {}), status: 'waiting', label: `${what} saved, waiting for ${hostLabel}.`, actions: [] };
-    return { id: entry.id, op: entry.op, ...(text ? { text } : {}), status: 'needsPerson', label: `${what} not confirmed by ${hostLabel}.`, ...(entry.message ? { message: entry.message } : {}), actions: ['sendAgain', 'checkStatus'] };
+    return { id: entry.id, op: entry.op, ...(text ? { text } : {}), status: 'needsPerson', label: `${what} not confirmed by ${hostLabel}.`, ...(entry.state === 'notConfirmed' ? {} : { message: hostFailureSentence({ state: entry.state, ...(entry.refusal ? { refusal: entry.refusal } : {}) }, what, hostLabel) }), actions: ['sendAgain', 'checkStatus'] };
   };
   for (const intent of state.intents) {
     if (done.has(intent.id)) continue;
@@ -400,17 +508,17 @@ export function deriveHostOutbox(state: HostIntentsState, view: HostOutboxSnapsh
     const entry = known?.get(intent.id);
     if (entry) {
       const item = entryItem(entry, intent.text);
-      items.push(intent.phase === 'stuck' ? { ...item, status: 'stuck', label: 'Saved for the earlier host; not sent to this one.', ...(intent.message ? { message: intent.message } : {}), actions: [] } : item);
+      items.push(intent.phase === 'stuck' ? { ...item, status: 'stuck', label: 'Saved for the earlier host; not sent to this one.', message: undefined, actions: [] } : item);
       continue;
     }
     if (intent.phase === 'sending') { items.push({ id: intent.id, op: 'submitPrompt', text: intent.text, status: 'sending', label: 'Sending…', actions: [] }); continue; }
-    if (cannotTell) { items.push({ id: intent.id, op: 'submitPrompt', text: intent.text, status: 'cannotTell', label: 'Cannot tell whether this prompt is saved.', ...(intent.message ? { message: intent.message } : {}), actions: ['dismiss'] }); continue; }
+    if (cannotTell) { items.push({ id: intent.id, op: 'submitPrompt', text: intent.text, status: 'cannotTell', label: 'Cannot tell whether this prompt is saved.', ...said(intent.failure), actions: ['dismiss'] }); continue; }
     switch (intent.phase) {
       case 'unverified':
-        items.push({ id: intent.id, op: 'submitPrompt', text: intent.text, status: 'unverified', label: 'This prompt may or may not be saved. It is not sent again by itself.', ...(intent.message ? { message: intent.message } : {}), actions: ['dismiss'] });
+        items.push({ id: intent.id, op: 'submitPrompt', text: intent.text, status: 'unverified', label: 'This prompt may or may not be saved.', ...said(intent.failure), actions: ['dismiss'] });
         break;
       case 'stuck':
-        items.push({ id: intent.id, op: 'submitPrompt', text: intent.text, status: 'stuck', label: 'Saved for the earlier host; not sent to this one.', ...(intent.message ? { message: intent.message } : {}), actions: ['dismiss'] });
+        items.push({ id: intent.id, op: 'submitPrompt', text: intent.text, status: 'stuck', label: 'Saved for the earlier host; not sent to this one.', actions: ['dismiss'] });
         break;
       case 'saved':
         // Saved and not listed in a readable outbox that was built after it was listed or settled, with no outcome
@@ -432,9 +540,7 @@ export function deriveHostOutbox(state: HostIntentsState, view: HostOutboxSnapsh
       // Every listed entry is live for its current life (main leaves out a leftover the client
       // already finished); a remembered done or failed id is an earlier life and never hides it.
       if (listed.has(entry.id)) continue;
-      const item = entryItem(entry, entry.text);
-      // Its action's reply is newer than this snapshot: nothing is offered until the next one.
-      items.push(state.acting.some((a) => a.id === entry.id) ? { ...item, actions: [] } : item);
+      items.push(entryItem(entry, entry.text));
     }
   }
   return { cannotTell, items, sending: state.intents.some((i) => i.phase === 'sending' && !done.has(i.id)) };

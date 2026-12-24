@@ -53,6 +53,11 @@
  *   `recovered/` and the directory itself when removing a host: membership in
  *   a directory listing, or a `stat` that fails with `ENOENT`, never
  *   `existsSync`.
+ * - A `client.json` whose `format` is a whole number above this version's was
+ *   written by a newer Nimbalyst. It is not damage: opening it throws
+ *   `HostStoreNewerFormatError` before anything in the directory is touched,
+ *   so the newer version finds its file as it left it. Removing the host still
+ *   works and keeps that file.
  * - The whole file is validated before any of it is used: its four fields,
  *   its format number, the binding, the outbox being a list, the session list.
  *   A file that fails is kept whole in `recovered/` and reported, and the store
@@ -74,6 +79,12 @@
  *   cache of what the host holds: written after a short delay, flushed on
  *   `flush()` and `close()`, replaced or removed without a copy, and pulled
  *   from the host again when missing.
+ * - `setAsideHostOutbox`, the first step of removing a host, empties the
+ *   outbox after the file that held it is in `recovered/`, byte for byte and
+ *   read back. The binding and the session list stay. With no request in it
+ *   that can be read, `client.json` is not written, damaged or not. Nothing
+ *   ever sends from `recovered/` or from an entry that cannot be read, so
+ *   afterwards no build has anything to send from here.
  * - `removeHostStore` runs the same opening (preservation, reports) before it
  *   deletes anything, and never deletes a directory that still holds
  *   something the person typed.
@@ -98,6 +109,10 @@ const CLIENT_FILE = 'client.json';
 const TEMP_MARK = '.tmp-';
 const FORMAT = 1;
 const ENVELOPE_KEYS = 'binding,format,outbox,sessions';
+/** The last part of the name of a copy in `recovered/` whose requests a removal took out of the outbox. */
+const SET_ASIDE = 'set-aside';
+/** Tries at emptying the outbox while the outcome of a write is not known. */
+const SET_ASIDE_ATTEMPTS = 3;
 /** Names tried in `recovered/` before a copy gives up. */
 const RECOVERED_NAME_ATTEMPTS = 100;
 
@@ -108,7 +123,7 @@ export interface CachedSessionList {
 
 /** Something the store found or could not do, for the log and, later, the person. */
 export interface FileStoreReport {
-  kind: 'unreadable' | 'invalidEnvelope' | 'leftoverTemp' | 'invalidEntries' | 'externalWriter' | 'rangeUnreadable' | 'rangeWriteFailed';
+  kind: 'unreadable' | 'invalidEnvelope' | 'leftoverTemp' | 'invalidEntries' | 'externalWriter' | 'rangeUnreadable' | 'rangeWriteFailed' | 'setAside';
   file: string;
   detail: string;
   /** Where the file is kept. Set once the name is reserved, before any byte is written there. */
@@ -133,6 +148,18 @@ export class HostStoreUnverifiedWriteError extends Error {
   constructor(readonly file: string, readonly cause: unknown) {
     super(`Could not tell whether ${path.basename(file)} was written (${cause instanceof Error ? cause.message : String(cause)}).`);
     this.name = 'HostStoreUnverifiedWriteError';
+  }
+}
+
+/**
+ * `client.json` was written by a newer Nimbalyst. This version cannot use it
+ * and does not replace it. The message is a cause a card can show after
+ * "could not be opened:".
+ */
+export class HostStoreNewerFormatError extends Error {
+  constructor(readonly dir: string, readonly format: number, /** Outbox entries in it, when they can be counted. */ readonly unsentRequests: number | undefined) {
+    super('It was saved by a newer version of Nimbalyst.');
+    this.name = 'HostStoreNewerFormatError';
   }
 }
 
@@ -254,6 +281,16 @@ function countEntries(raw: string): number | undefined {
   }
 }
 
+/** The format of a file a newer Nimbalyst wrote; null for any other file, whatever is wrong with it. */
+function newerFormat(raw: string): number | null {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return isRecord(parsed) && Number.isInteger(parsed.format) && (parsed.format as number) > FORMAT ? parsed.format as number : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The whole envelope is checked before any of it is used. */
 function parseClientFile(raw: string): ParsedClientFile {
   let parsed: unknown;
@@ -334,15 +371,96 @@ export function hostStoreHasOutbox(dir: string): boolean {
   }
 }
 
+/** What the person typed that a host directory holds. */
+export interface HostStoreKept {
+  /**
+   * Unsent requests, each counted once: those in `client.json` and those a
+   * removal set aside. For a file a newer version wrote, those that can be counted.
+   */
+  keptUnsent: number;
+  /** The other files in `recovered/`: copies of damaged or interrupted files. */
+  keptRecovered: number;
+}
+
+/**
+ * `known`: requests already known to be here, by id, and `knownCopy` the file
+ * in `recovered/` that holds them, if one does. The rest comes from the
+ * listing. A copy set aside that is there and cannot be read now counts as one
+ * request: it is not damage, and is not nothing.
+ */
+function keptIn(fs: FileStoreFs, root: string, known: ReadonlyArray<{ id: string }>, knownCopy?: string): HostStoreKept {
+  const ids = new Set(known.map(({ id }) => id));
+  let keptRecovered = 0;
+  const recovered = path.join(root, 'recovered');
+  for (const name of fs.readdirSync(root).includes('recovered') ? fs.readdirSync(recovered) : []) {
+    const file = path.join(recovered, name);
+    if (file === knownCopy) continue;
+    if (!name.endsWith(`.${SET_ASIDE}`)) { keptRecovered += 1; continue; }
+    let text: string;
+    try { text = fs.readFileSync(file, 'utf8'); } catch { ids.add(file); continue; }
+    const copy = parseClientFile(text);
+    // One a crash cut short holds nothing that is not still in the outbox, or in the copy made after it.
+    if (copy.ok) for (const { id } of copy.file.outbox) ids.add(id); else keptRecovered += 1;
+  }
+  return { keptUnsent: ids.size, keptRecovered };
+}
+
+/**
+ * Whether `dir` holds anything the person typed or a file a newer version
+ * wrote, or cannot be read to tell. A read only, like `hostStoreHasOutbox`.
+ */
+export function hostStoreHoldsAnything(dir: string): boolean {
+  if (hostStoreHasOutbox(dir)) return true;
+  try {
+    const { keptUnsent, keptRecovered } = keptIn(nodeFs as FileStoreFs, dir, []);
+    return keptUnsent + keptRecovered > 0;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
+
+/** What setting a directory's requests aside did. */
+export interface HostStoreSetAside extends HostStoreKept {
+  /** Requests this call took out of the outbox. */
+  setAside: number;
+  /** Nothing the person typed is in it. A file only a newer version reads counts as something. */
+  empty: boolean;
+}
+
+/**
+ * Take every request of a host that is being removed out of its outbox, so
+ * nothing sends it, and keep it in `recovered/`. A `client.json` with no
+ * request that can be read stays as it is: one with nothing typed, a damaged
+ * one (beside the copy opening it makes), one only a newer version can read.
+ * A launch of a version that still lists the host connects for a damaged one,
+ * and finds nothing in it to send.
+ *
+ * Returns only when nothing is left to send. It throws
+ * `HostStoreUnverifiedWriteError` when it cannot tell whether that is so; after
+ * any other error the outbox is as it was. Nothing is deleted either way.
+ */
+export function setAsideHostOutbox(dir: string, options: FileHostClientStoreOptions = {}): HostStoreSetAside {
+  let opened: ReturnType<typeof openStore>;
+  try {
+    opened = openStore(dir, options);
+  } catch (error) {
+    if (!(error instanceof HostStoreNewerFormatError)) throw error;
+    return { setAside: 0, empty: false, ...keptInNewer(dir, options, error) };
+  }
+  return opened.setAside();
+}
+
 /** What removing a host directory did. */
-export interface HostStoreRemoval {
+export interface HostStoreRemoval extends HostStoreKept {
   /** The directory is gone: nothing the person typed was in it. */
   removedDir: boolean;
-  /** Unsent outbox entries kept in `client.json`. */
-  keptUnsent: number;
-  /** Files kept in `recovered/` (including any this removal's opening put there). */
-  keptRecovered: number;
   reports: readonly FileStoreReport[];
+}
+
+/** For a directory whose `client.json` a newer version wrote. */
+function keptInNewer(dir: string, options: FileHostClientStoreOptions, { unsentRequests = 0 }: HostStoreNewerFormatError): HostStoreKept {
+  const { keptUnsent, keptRecovered } = keptIn({ ...nodeFs, ...options.fs } as FileStoreFs, path.resolve(dir), []);
+  return { keptUnsent: keptUnsent + unsentRequests, keptRecovered };
 }
 
 /**
@@ -350,7 +468,8 @@ export interface HostStoreRemoval {
  * preservation an open does (interrupted writes, unreadable or invalid files)
  * runs and is reported before anything is deleted. Cached tails always go.
  * The directory goes only when its outbox is empty and `recovered/` holds
- * nothing; otherwise `client.json` and `recovered/` stay.
+ * nothing; otherwise `client.json` and `recovered/` stay. A `client.json` a
+ * newer version wrote cannot be read for what was typed, so it always stays.
  */
 export function removeHostStore(dir: string, options: FileHostClientStoreOptions = {}): HostStoreRemoval {
   const fs: FileStoreFs = { ...nodeFs, ...options.fs } as FileStoreFs;
@@ -362,15 +481,27 @@ export function removeHostStore(dir: string, options: FileHostClientStoreOptions
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { removedDir: true, keptUnsent: 0, keptRecovered: 0, reports: [] };
     throw error;
   }
-  const opened = openStore(root, options);
+  let opened: ReturnType<typeof openStore>;
+  try {
+    opened = openStore(root, options);
+  } catch (error) {
+    if (!(error instanceof HostStoreNewerFormatError)) throw error;
+    removeCachedTails(root, options);
+    return { removedDir: false, ...keptInNewer(root, options, error), reports: [] };
+  }
   return opened.removeContents();
+}
+
+/** Remove only the cached tails of a directory no store has open. Nothing else in it is read or written. */
+export function removeCachedTails(dir: string, options: FileHostClientStoreOptions = {}): void {
+  ({ ...nodeFs, ...options.fs } as FileStoreFs).rmSync(path.join(path.resolve(dir), 'ranges'), { recursive: true, force: true });
 }
 
 export function createFileHostClientStore(dir: string, options: FileHostClientStoreOptions = {}): FileHostClientStore {
   return openStore(dir, options).store;
 }
 
-function openStore(dir: string, options: FileHostClientStoreOptions): { store: FileHostClientStore; removeContents(): HostStoreRemoval } {
+function openStore(dir: string, options: FileHostClientStoreOptions): { store: FileHostClientStore; setAside(): HostStoreSetAside; removeContents(): HostStoreRemoval } {
   const maxRows = options.maxRows ?? HOST_CACHE_MAX_ROWS;
   const maxBytes = options.maxBytes ?? HOST_CACHE_MAX_BYTES;
   const maxSessions = options.maxSessions ?? HOST_CACHE_MAX_SESSIONS;
@@ -472,7 +603,7 @@ function openStore(dir: string, options: FileHostClientStoreOptions): { store: F
    * nothing has: an exclusive create, on a new name while one is taken. The
    * report, with that name, goes out before any byte is written to it.
    */
-  function keepCopy(source: string, data: Buffer, label: string, entry: Omit<FileStoreReport, 'preservedAt'>): void {
+  function keepCopy(source: string, data: Buffer, label: string, entry: Omit<FileStoreReport, 'preservedAt'>): string {
     fs.mkdirSync(recoveredDir, { recursive: true, mode: 0o700 });
     syncDir(root);
     const base = `${path.basename(source).slice(0, 120)}.${stamp(now())}.${randomBytes(3).toString('hex')}`;
@@ -488,7 +619,7 @@ function openStore(dir: string, options: FileHostClientStoreOptions): { store: F
       report({ ...entry, preservedAt: target });
       writeFd(fd, target, data);
       syncDir(recoveredDir);
-      return;
+      return target;
     }
   }
 
@@ -529,6 +660,7 @@ function openStore(dir: string, options: FileHostClientStoreOptions): { store: F
   let state: ClientFile;
   try {
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+    refuseNewerFormat();
     preserveLeftovers();
     state = readClientFile();
     cleanRangeTemps();
@@ -536,6 +668,13 @@ function openStore(dir: string, options: FileHostClientStoreOptions): { store: F
     closed = true;
     release();
     throw error;
+  }
+
+  /** Before anything here is kept, replaced or removed. Reading fails as `readClientFile` does. */
+  function refuseNewerFormat(): void {
+    const raw = readClientBytes()?.toString('utf8');
+    const format = raw === undefined ? null : newerFormat(raw);
+    if (format !== null) throw new HostStoreNewerFormatError(root, format, countEntries(raw!));
   }
 
   function preserveLeftovers(): void {
@@ -839,6 +978,35 @@ function openStore(dir: string, options: FileHostClientStoreOptions): { store: F
     },
   };
 
+  function setAside(): HostStoreSetAside {
+    try {
+      const done = { setAside: 0, keptUnsent: 0, keptRecovered: 0 };
+      for (let attempt = 1; ; attempt++) {
+        try {
+          // After a write whose outcome was not known, this reads the file again.
+          const { outbox } = store.read();
+          if (outbox.length > 0) {
+            const bytes = lastBytes!;
+            const copy = keepCopy(clientFile, bytes, SET_ASIDE, { kind: 'setAside', file: clientFile, detail: 'The host was being removed; its requests were taken out of the outbox.', unsentRequests: outbox.length });
+            if (!sameBytes(fs.readFileSync(copy), bytes)) throw new Error('The copy of the saved requests does not read back as written.');
+            // Before the write, so that nothing after it can fail.
+            Object.assign(done, { setAside: outbox.length }, keptIn(fs, root, outbox, copy));
+            store.update(({ binding }) => ({ next: { binding, outbox: [] }, result: undefined }));
+          } else if (attempt === 1) Object.assign(done, keptIn(fs, root, outbox));
+          break;
+        } catch (error) {
+          if (!(error instanceof HostStoreUnverifiedWriteError) || attempt >= SET_ASIDE_ATTEMPTS) throw error;
+        }
+      }
+      // An uncertain write can leave its temp file, with an empty outbox. Kept too, so that a launch does not take it for work.
+      try { preserveLeftovers(); } catch { /* there is nothing to send in it */ }
+      return { ...done, empty: done.keptUnsent === 0 && done.keptRecovered === 0 };
+    } finally {
+      closed = true;
+      release();
+    }
+  }
+
   function removeContents(): HostStoreRemoval {
     try {
       // Cache: the host holds these.
@@ -848,11 +1016,10 @@ function openStore(dir: string, options: FileHostClientStoreOptions): { store: F
       removed.clear();
       recency.clear();
       fs.rmSync(rangesDir, { recursive: true, force: true });
-      const keptUnsent = state.outbox.length;
       // What is here comes from the listing: an existence check that hides an
       // access failure as "not there" must not let `recovered/` be deleted.
       const names = fs.readdirSync(root);
-      const keptRecovered = names.includes('recovered') ? fs.readdirSync(recoveredDir).length : 0;
+      const { keptUnsent, keptRecovered } = keptIn(fs, root, state.outbox);
       const interrupted = names.some((name) => name.includes(TEMP_MARK));
       if (keptUnsent > 0 || keptRecovered > 0 || interrupted) return { removedDir: false, keptUnsent, keptRecovered, reports };
       // Nothing the person typed is here.
@@ -867,5 +1034,5 @@ function openStore(dir: string, options: FileHostClientStoreOptions): { store: F
     }
   }
 
-  return { store, removeContents };
+  return { store, setAside, removeContents };
 }

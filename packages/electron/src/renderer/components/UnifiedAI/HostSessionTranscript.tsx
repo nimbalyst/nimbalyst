@@ -25,19 +25,22 @@ import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { RichTranscriptView } from '@nimbalyst/runtime/ui/AgentTranscript/components/RichTranscriptView';
 import { interactiveWidgetHostAtom, registerInteractiveWidgetHost, unregisterInteractiveWidgetHost } from '@nimbalyst/runtime/store/atoms/interactiveWidgetHost';
 import type { RemoteTurnOptions } from '@nimbalyst/runtime/sync/types';
+import { hostRouteToken } from '../../store/listeners/remoteHostListeners';
 import { acquireRemoteSession, remoteSessionErrorAtom, remoteSessionSnapshotAtom } from '../../store/listeners/remoteSessionViews';
 import { sessionDraftHydratedAtom, sessionDraftInputAtom } from '../../store/atoms/sessions';
-import { hostIntentsAtom } from '../../store/atoms/hostSessions';
+import { hostIntentsAtom, hostRouteAtom } from '../../store/atoms/hostSessions';
 import { dispatchHostCards, hostCardsAtom } from '../../store/atoms/hostCardsStore';
 import { SessionAIInput } from './SessionAIInput';
 import type { AIInputRef } from './AIInput';
 import type { SessionTranscriptProps, SessionTranscriptRef } from './SessionTranscript';
 import type { RemoteSessionSnapshot } from '../../../shared/remoteSessions';
 import { parseHostSessionKey } from '../../../shared/hostSessionKey';
-import { deriveHostOutbox, hostOutboxPart, reduceHostIntents, type HostIntentEvent, type HostOutboxEntryView, type HostQueueOutcome } from './hostSessionOutbox';
+import { deriveHostOutbox, hostActionOutcomeText, hostOutboxPart, reduceHostIntents, type HostIntentEvent, type HostOutboxAction, type HostOutboxEntryView, type HostQueueOutcome } from './hostSessionOutbox';
 import { hostSessionStatus, loadOlderDrawn, openWithoutCardText, type HostConnectionView } from './hostSessionStatus';
+import { hostFailureSentence } from './hostRequestWords';
+import { HOST_CONTROLS, reasonGiven } from '../../../shared/remoteHostSentences';
 import { createHostWidgetHost } from './hostWidgetHost';
-import { isHostAnswerOutcome, type HostDecisionCardView } from './hostCards';
+import { isHostAnswerOutcome, stripActionsOf, type HostDecisionCardView } from './hostCards';
 
 /** The host part of a snapshot (main's `HostSessionSnapshot['host']`), as far as this view reads it. */
 interface HostSnapshotPart {
@@ -61,7 +64,36 @@ interface HostSnapshotPart {
   pubSeq?: number;
 }
 
+/** The strip's buttons, in the order they are drawn: one that is running keeps its place. */
+const STRIP_BUTTONS: ReadonlyArray<{ action: HostOutboxAction; label: string }> = [
+  { action: 'sendAgain', label: HOST_CONTROLS.sendAgain },
+  { action: 'checkStatus', label: HOST_CONTROLS.checkStatus },
+  { action: 'dismiss', label: HOST_CONTROLS.dismiss },
+];
+
+const thrown = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** The token this window knows a session's route under now. */
+function routeTokenOf(sessionKey: string): number | undefined {
+  try { return hostRouteToken(parseHostSessionKey(sessionKey).routeId); } catch { return undefined; }
+}
+
+/** Whether a call made now is still about the same host when it ends: not after the route was removed or bound to another one. */
+function routeUnchanged(sessionKey: string): () => boolean {
+  const token = routeTokenOf(sessionKey);
+  return () => routeTokenOf(sessionKey) === token;
+}
+
 type HostSnapshot = RemoteSessionSnapshot & { host?: HostSnapshotPart };
+
+/** An action that is running, in place of its button. */
+function StripBusy({ label }: { label: string }) {
+  return (
+    <button type="button" disabled className="host-session-outbox-busy rounded border border-[var(--nim-border)] px-2 py-0.5 text-[var(--nim-text-muted)] opacity-60">
+      {label}
+    </button>
+  );
+}
 
 export const HostSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscriptProps>(({ sessionId, workspacePath }, ref) => {
   const store = useStore();
@@ -71,10 +103,13 @@ export const HostSessionTranscript = forwardRef<SessionTranscriptRef, SessionTra
   const setHydrated = useSetAtom(sessionDraftHydratedAtom(sessionId));
   const host = snapshot?.host;
   const label = host?.label ?? 'the host';
+  const labelRef = useRef(label);
+  labelRef.current = label;
   const [error, setError] = useState<string | null>(null);
   const [olderMessage, setOlderMessage] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [turnOptions, setTurnOptions] = useState<RemoteTurnOptions>({ mode: 'agent', effortLevel: 'high' });
+  // Only what the person chose here is sent with a prompt: with no effort or model the host uses its own.
+  const [turnOptions, setTurnOptions] = useState<RemoteTurnOptions>({ mode: 'agent' });
   const input = useRef<AIInputRef>(null);
 
   useImperativeHandle(ref, () => ({
@@ -99,7 +134,7 @@ export const HostSessionTranscript = forwardRef<SessionTranscriptRef, SessionTra
       const intent = before.intents.find((i) => i.id === id);
       if (intent && store.get(sessionDraftInputAtom(sessionId)) === intent.text) store.set(sessionDraftInputAtom(sessionId), '');
     }
-    if (result.composerError) setError(result.composerError);
+    if (result.composerFailure) setError(hostFailureSentence(result.composerFailure, 'This prompt', labelRef.current));
   }, [sessionId, store]);
 
   useEffect(() => {
@@ -107,15 +142,19 @@ export const HostSessionTranscript = forwardRef<SessionTranscriptRef, SessionTra
   }, [host, dispatch]);
 
   // The strip's action handoffs end when this view lets go of the session (unmount, or another session).
-  useEffect(() => () => dispatch({ type: 'unwatch' }), [dispatch]);
+  useEffect(() => () => {
+    // Nothing is kept for a session of a host that was removed: its state is gone, and is not made again here.
+    if ([...hostIntentsAtom.getParams()].includes(sessionId)) dispatch({ type: 'unwatch' });
+  }, [dispatch, sessionId]);
 
   const stop = useCallback(async () => {
     setError(null);
+    const same = routeUnchanged(sessionId);
     try {
       const result = await window.electronAPI.invoke('ai:cancelRemoteSession', sessionId, workspacePath ?? '') as { stopped?: boolean; reason?: string } | undefined;
-      if (result && result.stopped === false) setError('That turn had already finished.');
+      if (same() && result && result.stopped === false) setError('That turn had already finished.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'The stop request could not be sent.');
+      if (same()) setError(`Nimbalyst could not tell whether the stop request went through.${reasonGiven(thrown(err))}`);
     }
   }, [sessionId, workspacePath]);
 
@@ -138,6 +177,9 @@ export const HostSessionTranscript = forwardRef<SessionTranscriptRef, SessionTra
   const registeredHost = useAtomValue(interactiveWidgetHostAtom(sessionId));
   const cardsReady = !!registeredHost?.decisionStatusAtom;
 
+  // The route this view's key names: every action on it goes there.
+  const routeId = useMemo(() => { try { return parseHostSessionKey(sessionId).routeId; } catch { return null; } }, [sessionId]);
+  const installed = !!useAtomValue(hostRouteAtom(routeId ?? ''))?.installed;
   const status = hostSessionStatus({
     connection: host?.connection ?? null,
     label,
@@ -145,23 +187,31 @@ export const HostSessionTranscript = forwardRef<SessionTranscriptRef, SessionTra
     ...(host?.unavailable ? { unavailable: host.unavailable } : {}),
     ...(host?.paused ? { paused: host.paused } : {}),
     watchError,
+    installed,
   });
   const outbox = useMemo(() => deriveHostOutbox(intents, host ? hostOutboxPart(host) : null, label), [intents, host, label]);
+  // What a strip action came to is the model's to keep or drop, with the publications.
+  const shownError = error ?? hostActionOutcomeText(intents, label);
   // Only a ready connection that is still sending this session's updates is loading.
   const live = host?.connection.state === 'ready' && !host.paused && !host.unavailable;
-  // The route this view's key names: every action on it goes there.
-  const routeId = useMemo(() => { try { return parseHostSessionKey(sessionId).routeId; } catch { return null; } }, [sessionId]);
+  // A card whose answer waits in the strip says what the strip says is running on it.
+  useEffect(() => {
+    dispatchHostCards(sessionId, { type: 'stripActions', actions: stripActionsOf(outbox.items) }, store);
+  }, [outbox, sessionId, store]);
 
   const send = async (text: string) => {
     if (!text.trim() || outbox.sending || !status.canSend) return;
     setError(null);
     const id = crypto.randomUUID();
     dispatch({ type: 'submit', id, text });
+    // What became of a prompt belongs to its session, replaced host or not; a removed host's is kept nowhere.
+    const token = routeTokenOf(sessionId);
+    const removed = () => token !== undefined && routeTokenOf(sessionId) === undefined;
     try {
       const outcome = await window.electronAPI.invoke('ai:queueRemotePrompt', sessionId, workspacePath ?? '', text, [], { ...turnOptions, promptId: id }) as HostQueueOutcome;
-      dispatch({ type: 'outcome', via: 'send', outcome: { ...outcome, id } });
+      if (!removed()) dispatch({ type: 'outcome', via: 'send', outcome: { ...outcome, id } });
     } catch (err) {
-      dispatch({ type: 'rejected', id, via: 'send', message: err instanceof Error ? err.message : String(err) });
+      if (!removed()) dispatch({ type: 'rejected', id, via: 'send', message: thrown(err) });
     }
   };
 
@@ -170,16 +220,18 @@ export const HostSessionTranscript = forwardRef<SessionTranscriptRef, SessionTra
     if (!host || !routeId) return;
     // The watch and epoch this was started under; an outcome after a remount or an epoch change is dropped by the card state.
     const { watchId, epoch } = store.get(hostCardsAtom(sessionId));
+    setError(null);
+    dispatch({ type: 'act', id, action });
+    const same = routeUnchanged(sessionId);
     try {
       const outcome = await window.electronAPI.invoke(action === 'sendAgain' ? 'remote-hosts:send-again' : 'remote-hosts:check-status', routeId, id) as HostQueueOutcome;
+      if (!same()) return;
       const result = outcome.ok ? (outcome as { result?: unknown }).result : undefined;
       // A retry-class outcome leaves the decision open with a note; anything else is main's to publish (settling, the outbox).
       if (watchId && isHostAnswerOutcome(result)) dispatchHostCards(sessionId, { type: 'retryNote', watchId, epoch, result }, store);
-      dispatch({ type: 'outcome', via: 'action', outcome: { ...outcome, id } });
-      if (!outcome.ok) setError(outcome.message);
+      dispatch({ type: 'outcome', via: 'action', action, outcome: { ...outcome, id } });
     } catch (err) {
-      dispatch({ type: 'rejected', id, via: 'action', message: err instanceof Error ? err.message : String(err) });
-      setError(err instanceof Error ? err.message : String(err));
+      if (same()) dispatch({ type: 'rejected', id, via: 'action', action, message: thrown(err) });
     }
   };
 
@@ -192,7 +244,7 @@ export const HostSessionTranscript = forwardRef<SessionTranscriptRef, SessionTra
       if (page.limitReached) setOlderMessage(null);
       else if (page.added === 0 && !page.hasOlder) setOlderMessage('This is the start of the session.');
     } catch (err) {
-      setOlderMessage(`Could not load earlier messages: ${err instanceof Error ? err.message : String(err)}`);
+      setOlderMessage(`Earlier messages could not be loaded.${reasonGiven(thrown(err))}`);
     } finally {
       setLoadingOlder(false);
     }
@@ -209,8 +261,8 @@ export const HostSessionTranscript = forwardRef<SessionTranscriptRef, SessionTra
         <span className={toneClass}>{status.text}</span>
         {host?.cached && live && <span className="text-[var(--nim-text-muted)]">Showing saved messages while loading</span>}
       </div>
-      {error && (
-        <p role="alert" className="host-session-error px-4 py-2 text-[13px] text-[var(--nim-error)]">{error}</p>
+      {shownError && (
+        <p role="alert" className="host-session-error px-4 py-2 text-[13px] text-[var(--nim-error)]">{shownError}</p>
       )}
       {host && host.openWithoutCard.length > 0 && (
         <p role="status" className="host-session-older-decision px-4 py-2 text-[13px] text-[var(--nim-text-muted)]">
@@ -228,7 +280,7 @@ export const HostSessionTranscript = forwardRef<SessionTranscriptRef, SessionTra
                 disabled={loadingOlder || !status.canLoadOlder}
                 data-testid="host-session-load-older"
               >
-                {loadingOlder ? 'Loading earlier messages…' : 'Load earlier messages'}
+                {loadingOlder ? 'Loading earlier messages…' : HOST_CONTROLS.loadOlder}
               </button>
             )}
             {older?.limitReached && <span>This window holds as much of the transcript as it can; earlier messages stay on {label}.</span>}
@@ -259,7 +311,7 @@ export const HostSessionTranscript = forwardRef<SessionTranscriptRef, SessionTra
                 data-testid="host-session-outbox-recheck"
                 onClick={() => { void window.electronAPI.invoke('remote-hosts:refresh-view', sessionId).catch(() => {}); }}
               >
-                Check again
+                {HOST_CONTROLS.checkAgain}
               </button>
             </div>
           )}
@@ -267,16 +319,21 @@ export const HostSessionTranscript = forwardRef<SessionTranscriptRef, SessionTra
             <div key={item.id} className="host-session-outbox-item flex flex-col gap-1 py-1" data-status={item.status}>
               <div className="flex items-center gap-2">
                 <span className="text-[var(--nim-text-muted)]">{item.label}</span>
-                {item.actions.map((action) => (
+                {item.busy?.filter((b) => !b.action).map((b) => <StripBusy key={b.label} label={b.label} />)}
+                {STRIP_BUTTONS.map(({ action, label: name }) => {
+                  const running = item.busy?.find((b) => b.action === action);
+                  if (running) return <StripBusy key={action} label={running.label} />;
+                  return item.actions.includes(action) && (
                   <button
                     key={action}
                     type="button"
                     className="host-session-outbox-action rounded border border-[var(--nim-border)] px-2 py-0.5 text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)]"
                     onClick={() => void act(action, item.id)}
                   >
-                    {action === 'sendAgain' ? 'Send again' : action === 'checkStatus' ? 'Check status' : 'Dismiss'}
+                    {name}
                   </button>
-                ))}
+                  );
+                })}
               </div>
               {item.message && <span className="text-[var(--nim-text-muted)]">{item.message}</span>}
               {item.text && <span className="select-text whitespace-pre-wrap text-[var(--nim-text)]">{item.text}</span>}
@@ -299,7 +356,9 @@ export const HostSessionTranscript = forwardRef<SessionTranscriptRef, SessionTra
         disabled={!status.canSend || outbox.sending}
         sessionHasMessages
         currentProvider={snapshot?.session.provider ?? 'claude-code'}
-        currentModel={turnOptions.model ?? snapshot?.session.model ?? `${snapshot?.session.provider ?? 'claude-code'}:default`}
+        currentModel={turnOptions.model ?? snapshot?.session.model ?? ''}
+        // The mode tag is drawn for an agent that has modes.
+        provider={snapshot?.session.provider}
         mode={turnOptions.mode}
         onModeChange={(mode) => setTurnOptions((previous) => ({ ...previous, mode }))}
         onModelChange={(model) => {
@@ -311,7 +370,7 @@ export const HostSessionTranscript = forwardRef<SessionTranscriptRef, SessionTra
           setTurnOptions((previous) => ({ ...previous, model }));
         }}
         showEffortLevel
-        effortLevel={turnOptions.effortLevel}
+        effortLevel={turnOptions.effortLevel ?? null}
         onEffortLevelChange={(effortLevel) => setTurnOptions((previous) => ({ ...previous, effortLevel }))}
         queueCount={host?.state?.queue.length}
       />

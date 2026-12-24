@@ -105,3 +105,29 @@ describe('FileEditsSidebar git status requests (#1729)', () => {
     );
   });
 });
+
+describe('FileEditsSidebar zero counts', () => {
+  it.each([
+    ['session-files', fileEdits],
+    ['session-files', []],
+    ['current-changes', []],
+    ['all-changes', []],
+  ] as const)('does not print a bare 0 in %s with %j', (scopeMode, edits) => {
+    const { container } = render(
+      <FileEditsSidebar
+        fileEdits={[...edits]}
+        workspacePath="/workspace"
+        scopeMode={scopeMode}
+        totalUncommittedCount={0}
+        totalSessionFilesCount={0}
+        onShowAllUncommitted={vi.fn()}
+        onShowSessionFiles={vi.fn()}
+      />
+    );
+
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    const texts: string[] = [];
+    while (walker.nextNode()) texts.push(walker.currentNode.textContent ?? '');
+    expect(texts).not.toContain('0');
+  });
+});

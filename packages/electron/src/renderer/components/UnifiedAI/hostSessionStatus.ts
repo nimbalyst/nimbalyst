@@ -10,16 +10,56 @@
  * so nothing is shown that would do nothing.
  */
 
+import { reasonGiven } from '../../../shared/remoteHostSentences';
+
+/** A connection failure as the route reports it: its cause, and what to do about it outside the app. */
+export interface HostFailureView {
+  code: string;
+  message: string;
+  action?: string;
+}
+
 export type HostConnectionView =
   | { state: 'idle' }
-  | { state: 'connecting'; attempt: number; lastFailure?: { code: string; message: string } }
+  | { state: 'connecting'; attempt: number; lastFailure?: HostFailureView }
   | { state: 'ready'; binding?: unknown }
   | { state: 'replacedHost'; previousHostId: string; hostId: string; hostName?: string }
   | { state: 'incompatible'; action: 'updateHost' | 'updateClient'; message: string }
-  | { state: 'unreachable'; since: number; lastFailure?: { code: string; message: string } }
+  | { state: 'unreachable'; since: number; lastFailure?: HostFailureView }
   | { state: 'closed' }
-  | { state: 'stopped' }
+  /** `after: 'removalFailed'`: a removal stopped the route and then could not finish, so it is still configured. */
+  | { state: 'stopped'; after?: 'removalFailed' }
   | { state: 'storeUnavailable'; message: string };
+
+/** What a route's action says of a route that still tries by itself; not true of one that gave up. */
+const TRIES_BY_ITSELF = /\s*Nimbalyst (?:keeps trying|reconnects and catches up by itself)\./;
+
+/**
+ * Why the last connect attempt failed, as a sentence. The route's own
+ * failures are sentences of the app; what an error or a saved file said is
+ * quoted as a past cause.
+ */
+export function failureSentence(failure: HostFailureView, label: string): string {
+  switch (failure.code) {
+    case 'storeUnreadable': return `What this computer saved for ${label} could not be read.${reasonGiven(failure.message)}`;
+    case 'connectFailed': return `The connect attempt failed.${reasonGiven(failure.message)}`;
+    default: return failure.message;
+  }
+}
+
+/**
+ * What to do about the failure a status carries, in the route's own words
+ * (they name terminal commands and other machines, never a control of the
+ * app), or null. That the route tries again by itself is said only while it
+ * is connecting: every surface takes the action from here. `installed`: Nimbalyst's setup put the host there and starts
+ * it, so "start it on that machine" is not the person's to do.
+ */
+export function failureAction(status: HostConnectionView, installed: boolean): string | null {
+  if (status.state !== 'connecting' && status.state !== 'unreachable') return null;
+  const failure = status.lastFailure;
+  if (!failure?.action || (installed && failure.code === 'hostNotRunning')) return null;
+  return (status.state === 'unreachable' ? failure.action.replace(TRIES_BY_ITSELF, '').trim() : failure.action) || null;
+}
 
 export interface HostSessionStatusInput {
   /** Null until the first snapshot arrives. */
@@ -28,6 +68,8 @@ export interface HostSessionStatusInput {
   sessionStatus: 'idle' | 'running' | 'waiting' | (string & {}) | null;
   unavailable?: string;
   paused?: 'evicted' | 'catchUp';
+  /** Nimbalyst installed the host on that machine (`HostRouteView.installed`). */
+  installed?: boolean;
   /** Why the watch could not start, from the renderer's listener. */
   watchError?: string | null;
 }
@@ -50,14 +92,27 @@ function time(ms: number): string {
   }
 }
 
+/** Why the host will not send this session, by its reason (`HostUnavailableReason`). */
+function unavailableText(reason: string, label: string): string {
+  switch (reason) {
+    case 'unknownSession': return `${label} does not have this session.`;
+    case 'notHost': return `This session is not one ${label} runs.`;
+    case 'transcriptDisabled': return `${label} does not share the messages of this session.`;
+    case 'busy': return `${label} was too busy to open this session.`;
+    default: return `${label} could not open this session.`;
+  }
+}
+
 export function hostSessionStatus(input: HostSessionStatusInput): HostSessionStatusView {
   const { connection, label } = input;
   const off = { canSend: false, canStop: false, canLoadOlder: false };
-  if (input.watchError) return { text: `Could not open this session: ${input.watchError}`, tone: 'problem', ...off };
+  if (input.watchError) return { text: `Could not open this session.${reasonGiven(input.watchError)}`, tone: 'problem', ...off };
   if (!connection) return { text: `Opening this session on ${label}…`, tone: 'pending', ...off };
+  const action = failureAction(connection, !!input.installed);
+  const advice = action ? ` ${action}` : '';
   switch (connection.state) {
     case 'ready': {
-      if (input.unavailable) return { text: `${label} does not have this session (${input.unavailable}).`, tone: 'problem', ...off };
+      if (input.unavailable) return { text: unavailableText(input.unavailable, label), tone: 'problem', ...off };
       const canStop = input.sessionStatus === 'running' || input.sessionStatus === 'waiting';
       if (input.paused) {
         const why = input.paused === 'evicted' ? 'too many sessions are open on this connection' : 'catching up took too long';
@@ -72,13 +127,13 @@ export function hostSessionStatus(input: HostSessionStatusInput): HostSessionSta
     }
     case 'connecting':
       if (connection.lastFailure?.code === 'storeUnreadable') {
-        return { text: `What this computer saved for ${label} cannot be read, so nothing is sent until it can (${connection.lastFailure.message}). Trying again by itself.`, tone: 'problem', ...off };
+        return { text: `What this computer saved for ${label} could not be read, so nothing is being sent to it. Trying again by itself.${reasonGiven(connection.lastFailure.message)}`, tone: 'problem', ...off };
       }
       return connection.lastFailure
-        ? { text: `Reconnecting to ${label}: ${connection.lastFailure.message} Prompts you send now wait until it is back.`, tone: 'problem', canSend: true, canStop: false, canLoadOlder: false }
+        ? { text: `Reconnecting to ${label}: ${failureSentence(connection.lastFailure, label)}${advice} Prompts you send now wait until it is back.`, tone: 'problem', canSend: true, canStop: false, canLoadOlder: false }
         : { text: `Connecting to ${label}…`, tone: 'pending', canSend: true, canStop: false, canLoadOlder: false };
     case 'unreachable':
-      return { text: `Could not reach ${label} since ${time(connection.since)}.${connection.lastFailure ? ` ${connection.lastFailure.message}` : ''} Showing what this computer saved.`, tone: 'problem', ...off };
+      return { text: `Could not reach ${label} since ${time(connection.since)}.${connection.lastFailure ? ` ${failureSentence(connection.lastFailure, label)}${advice}` : ''} Showing what this computer saved.`, tone: 'problem', ...off };
     case 'replacedHost':
       return { text: `${label} now reaches a different Nimbalyst host. Nothing is sent to it until that change is confirmed.`, tone: 'problem', ...off };
     case 'incompatible':
@@ -87,8 +142,10 @@ export function hostSessionStatus(input: HostSessionStatusInput): HostSessionSta
       return { text: connection.message, tone: 'problem', ...off };
     case 'closed':
       return { text: `The connection to ${label} was closed.`, tone: 'problem', ...off };
-    case 'idle':
     case 'stopped':
+      if (connection.after === 'removalFailed') return { text: `Removing ${label} did not finish, and it is not connected.`, tone: 'problem', ...off };
+      return { text: `Not connected to ${label}.`, tone: 'problem', ...off };
+    case 'idle':
       return { text: `Not connected to ${label}.`, tone: 'problem', ...off };
   }
 }

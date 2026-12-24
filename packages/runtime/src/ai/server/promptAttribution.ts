@@ -1,4 +1,4 @@
-import type { ExtensionPanelPromptSource, ExtensionWidgetPromptSource, McpAppPromptSource } from './types';
+import type { ExtensionPanelPromptSource, ExtensionWidgetPromptSource, McpAppPromptSource, PromptProvenance } from './types';
 
 export function getExtensionWidgetPromptSource(value: unknown): ExtensionWidgetPromptSource | undefined {
   const source = value as Partial<ExtensionWidgetPromptSource> | null | undefined;
@@ -67,7 +67,46 @@ export function attributeQueuedPrompt(text: string, provenance: unknown): string
   return app ? `${mcpAppPromptPrefix(app.serverName)}\n${text}` : attributeExtensionPrompt(text, provenance);
 }
 
+export interface AgentSessionPromptSource {
+  sessionId: string;
+  title?: string;
+  /** Set only when the sender belongs to another project. */
+  projectName?: string;
+}
+
+/** One line, and without the brackets that delimit a label. */
+function labelText(value: unknown): string | undefined {
+  return (typeof value === 'string' && value.replace(/[\r\n[\]]+/g, ' ').replace(/ {2,}/g, ' ').trim()) || undefined;
+}
+
+export function getAgentSessionPromptSource(value: unknown): AgentSessionPromptSource | undefined {
+  const source = value as Partial<PromptProvenance> | null | undefined;
+  if (source?.actor !== 'agent' || typeof source.originSessionId !== 'string' || !source.originSessionId) return undefined;
+  const title = labelText(source.originSessionTitle);
+  const projectName = labelText(source.originProjectName);
+  return { sessionId: source.originSessionId, ...(title ? { title } : {}), ...(projectName ? { projectName } : {}) };
+}
+
+/**
+ * How a session is named to the receiving model. The short id stays beside the
+ * title so two sessions with the same name remain distinguishable.
+ */
+export function agentSessionAuthor(source: AgentSessionPromptSource): string {
+  const shortId = source.sessionId.slice(0, 8);
+  const session = source.title ? `${source.title} (${shortId})` : shortId;
+  return `session: ${session}${source.projectName ? ` in project ${source.projectName}` : ''}`;
+}
+
+function agentSessionSenderLabel(source: AgentSessionPromptSource | undefined): string {
+  if (!source) return 'From another session';
+  const session = source.title ?? `session ${source.sessionId.slice(0, 8)}`;
+  return `From ${session}${source.projectName ? ` in project ${source.projectName}` : ''}`;
+}
+
+/** Who sent a user-lane message, or undefined when it is the user's own. */
 export function transcriptPromptSenderLabel(message: {
+  promptActor?: string;
+  agentSession?: AgentSessionPromptSource;
   extensionWidget?: { extensionId: string };
   extensionPanel?: { extensionId: string };
   mcpApp?: { serverName: string };
@@ -75,5 +114,6 @@ export function transcriptPromptSenderLabel(message: {
   if (message.mcpApp) return mcpAppSenderLabel(message.mcpApp.serverName);
   if (message.extensionPanel) return extensionPanelSenderLabel(message.extensionPanel.extensionId);
   if (message.extensionWidget) return extensionWidgetSenderLabel(message.extensionWidget.extensionId);
+  if (message.promptActor === 'agent') return agentSessionSenderLabel(message.agentSession);
   return undefined;
 }

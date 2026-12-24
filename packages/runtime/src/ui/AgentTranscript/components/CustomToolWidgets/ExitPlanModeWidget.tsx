@@ -24,6 +24,26 @@ interface ExitPlanModeArgs {
   allowedPrompts?: Array<{ tool: string; prompt: string }>;
 }
 
+/**
+ * What a completed plan call's result says, for the local card and for a card
+ * whose host decides its state: handed to another session, denied, approved,
+ * or null when the text says none of these (an error, an unknown result, no
+ * result yet), which never reads as approved.
+ *
+ * A person's approval and an SDK timeout produce similar text, so both read as
+ * approved: the agent proceeded either way.
+ */
+export function completedPlanResult(result: string): { type: 'deferred'; deferredTo: ExitPlanModeDeferral } | { type: 'denied' } | { type: 'approved' } | null {
+  if (!result) return null;
+  const deferredTo = parseExitPlanModeDeferral(result);
+  if (deferredTo) return { type: 'deferred', deferredTo };
+  const lower = result.toLowerCase();
+  if (lower.includes('error') || lower.includes('missing') || lower.includes('invalid')) return null;
+  if (lower.includes('denied') || lower.includes('continue planning') || lower.includes('cancelled')) return { type: 'denied' };
+  if (lower.includes('approved') || lower.includes('exited planning')) return { type: 'approved' };
+  return null;
+}
+
 // ============================================================
 // Widget Component
 // ============================================================
@@ -75,40 +95,7 @@ const LocalExitPlanModeWidget: React.FC<CustomToolWidgetProps> = ({
   }, [showFeedbackInput]);
 
   // Parse completed state from result
-  const completedState = useMemo(() => {
-    if (!isCompleted || !toolResult) return null;
-
-    // The plan went to another session
-    const deferredTo = parseExitPlanModeDeferral(toolResult);
-    if (deferredTo) {
-      return { type: 'deferred' as const, deferredTo };
-    }
-
-    const resultLower = toolResult.toLowerCase();
-
-    // Check for error patterns first - don't show as completed, return null to keep interactive UI
-    if (resultLower.includes('error') || resultLower.includes('missing') || resultLower.includes('invalid')) {
-      return null;
-    }
-
-    // Check for denial patterns
-    if (resultLower.includes('denied') || resultLower.includes('continue planning') || resultLower.includes('cancelled')) {
-      return { type: 'denied' as const };
-    }
-
-    // Check for approval patterns
-    // Note: We can't reliably distinguish user-initiated approval from SDK timeout
-    // based solely on the tool result text. Both produce similar messages.
-    // TODO: To detect timeouts, we'd need to check if there's an exit_plan_mode_response
-    // message in the transcript (which we persist when user responds via IPC).
-    // For now, treat all approvals the same - the agent proceeded either way.
-    if (resultLower.includes('approved') || resultLower.includes('exited planning')) {
-      return { type: 'approved' as const };
-    }
-
-    // Unknown result - don't default to approved, return null to keep interactive
-    return null;
-  }, [isCompleted, toolResult]);
+  const completedState = useMemo(() => completedPlanResult(toolResult), [toolResult]);
 
   // Determine display result (local takes precedence while waiting for tool to complete)
   const displayResult = localResult || (completedState ? {
@@ -463,21 +450,6 @@ const PLAN_ICON = (
 
 const HOST_PLAN_BUTTON = 'w-full px-4 py-2 rounded-md text-[13px] font-medium cursor-pointer border border-nim transition-colors duration-150 hover:bg-nim-hover active:opacity-80 bg-nim-tertiary text-nim text-left';
 
-/**
- * A completed plan call's result read the way the local card reads it
- * (`LocalExitPlanModeWidget`'s `completedState`): a hand-off, an error, a
- * denial, an approval, or null for anything else.
- */
-function completedPlanResult(result: string): 'approved' | 'denied' | 'deferred' | null {
-  if (!result) return null;
-  if (parseExitPlanModeDeferral(result)) return 'deferred';
-  const lower = result.toLowerCase();
-  if (lower.includes('error') || lower.includes('missing') || lower.includes('invalid')) return null;
-  if (lower.includes('denied') || lower.includes('continue planning') || lower.includes('cancelled')) return 'denied';
-  if (lower.includes('approved') || lower.includes('exited planning')) return 'approved';
-  return null;
-}
-
 const HOST_PLAN_RESULT = {
   approved: { title: 'Exited Planning Mode', badge: 'Approved', badgeTone: 'text-nim-success bg-[color-mix(in_srgb,var(--nim-success)_12%,transparent)]' },
   deferred: { title: 'Plan Handed Off', badge: 'Deferred to new session', badgeTone: 'text-nim-primary bg-[color-mix(in_srgb,var(--nim-primary)_12%,transparent)]' },
@@ -520,7 +492,7 @@ const HostExitPlanModeWidget: React.FC<CustomToolWidgetProps & { host: DecisionA
       // own result: read as a local session's card reads a completed call, with
       // the plan path as text (the file is on the host). What it cannot
       // classify it does not draw, as the local card does not.
-      const kind = completedPlanResult(typeof toolCall.result === 'string' ? toolCall.result : '');
+      const kind = completedPlanResult(typeof toolCall.result === 'string' ? toolCall.result : '')?.type;
       if (!kind) return null;
       const view = HOST_PLAN_RESULT[kind];
       return (
