@@ -1,6 +1,7 @@
 /**
- * The Commands tab of Quick Open: actions, settings and a few workspace
- * matches in one list. Mounted only while its tab is active.
+ * The Commands tab of Quick Open: every action and setting in one list, which
+ * typing narrows. Files, sessions and trackers have tabs of their own and are
+ * not listed here. Mounted only while its tab is active.
  *
  * A setting with a fixed set of values opens a picker in place of the results.
  * The shell owns the picker's identity because its search field shows it.
@@ -12,34 +13,20 @@ import { sessionLaunchPopupRequestAtom } from '../../../store/atoms/appCommands'
 import { sessionLaunchDraftAtom } from '../../../store/atoms/sessionLaunchPopup';
 import { errorNotificationService } from '../../../services/ErrorNotificationService';
 import type { FocusSnapshot } from './focusSnapshot';
-import { rankPaletteEntries } from './rankPaletteEntries';
-import type { PaletteEntry, PaletteSource } from './types';
+import { groupPaletteEntries, type PaletteGroup } from './rankPaletteEntries';
+import type { PaletteEntry } from './types';
 import { useCommandEntries } from './useCommandEntries';
 import { useRecentCommands } from './useRecentCommands';
-import { useWorkspaceMatches } from './useWorkspaceMatches';
 
 const isMac = typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac');
 const OPEN_SETTINGS_KEY = isMac ? '⌥⏎' : 'Alt+Enter';
 
-const LIMIT: Record<PaletteSource, number> = { settings: 6, actions: 8, trackers: 3, sessions: 4, files: 4 };
-/** With a leading `>` the list holds nothing else, so it can be longer. */
-const NARROWED_LIMIT = 100;
 /** Below this, every match is a guess, so asking an agent is offered as well. */
 const CONFIDENT_SCORE = 40;
 
-const SUGGESTED = ['action:new-worktree', 'action:change-theme', 'menu:File > Launch New Session...'];
-const SUGGESTED_FOR_SELECTION = ['menu:Edit > Copy', 'menu:Edit > Copy as Markdown'];
-
-interface Group {
-  key: string;
-  label: string;
-  entries: PaletteEntry[];
-  showAll?: { label: string; onClick: () => void };
-}
-
 export interface CommandsPaneProps {
+  /** A leading `>` is how other tabs jump here; it is not part of the search. */
   query: string;
-  setQuery: (query: string) => void;
   /** Id of the entry whose values are being chosen, or null for results. */
   pickerEntryId: string | null;
   onOpenPicker: (entryId: string, title: string) => void;
@@ -47,10 +34,6 @@ export interface CommandsPaneProps {
   inputRef: React.RefObject<HTMLInputElement | null>;
   focus: FocusSnapshot | null;
   workspacePath: string;
-  onShowAll: (tab: 'files' | 'sessions') => void;
-  onFileSelect: (filePath: string) => void;
-  onSessionSelect: (sessionId: string) => void;
-  onTrackerSelect: (trackerId: string) => void;
   /** Close, put focus back where it was, then run. Resolves false if it failed. */
   onRun: (title: string, run: () => void | Promise<void>) => Promise<boolean>;
   onDismiss: () => void;
@@ -58,17 +41,12 @@ export interface CommandsPaneProps {
 
 export function CommandsPane({
   query,
-  setQuery,
   pickerEntryId,
   onOpenPicker,
   onClosePicker,
   inputRef,
   focus,
   workspacePath,
-  onShowAll,
-  onFileSelect,
-  onSessionSelect,
-  onTrackerSelect,
   onRun,
   onDismiss,
 }: CommandsPaneProps) {
@@ -81,65 +59,11 @@ export function CommandsPane({
   const [selected, setSelected] = useState<{ query: string; id: string } | null>(null);
   const [selectedOption, setSelectedOption] = useState<string | null>(null);
 
-  const narrowed = query.startsWith('>');
-  const search = (narrowed ? query.slice(1) : query).trim();
-  const matches = useWorkspaceMatches({
-    query: narrowed || pickerEntryId ? '' : search,
-    workspacePath,
-    onFileSelect,
-    onSessionSelect,
-    onTrackerSelect,
-  });
+  const search = query.replace(/^>/, '').trim();
 
-  const groups = useMemo<Group[]>(() => {
-    if (!search) {
-      const byId = new Map(commands.map((entry) => [entry.id, entry]));
-      const pick = (ids: readonly string[]) => ids.flatMap((id) => byId.get(id) ?? []);
-      const recent = pick(recentIds);
-      const suggested = pick([
-        ...(focus?.selection === 'some' ? SUGGESTED_FOR_SELECTION : []),
-        ...SUGGESTED,
-      ]).filter((entry) => !recentIds.includes(entry.id));
-      const listed: Group[] = [
-        { key: 'recent', label: 'Recent', entries: recent },
-        { key: 'suggested', label: 'Suggested', entries: suggested },
-      ];
-      if (narrowed) {
-        const shown = new Set([...recent, ...suggested].map((entry) => entry.id));
-        listed.push({ key: 'all', label: 'All', entries: commands.filter((entry) => !shown.has(entry.id)) });
-      }
-      return listed.filter((group) => group.entries.length > 0);
-    }
-
-    const ranked = rankPaletteEntries(commands, search, recentIds);
-    const commandGroup = (source: 'settings' | 'actions', label: string) => {
-      const found = ranked.filter(({ entry }) => entry.source === source);
-      const limit = narrowed ? NARROWED_LIMIT : LIMIT[source];
-      return {
-        score: found[0]?.score ?? 0,
-        group: {
-          key: source,
-          label,
-          entries: found.slice(0, limit).map(({ entry }) => entry),
-          showAll: found.length > limit && !narrowed
-            ? { label: 'Show all', onClick: () => setQuery(`>${search}`) }
-            : undefined,
-        } satisfies Group,
-      };
-    };
-    const commandGroups = [commandGroup('settings', 'Settings'), commandGroup('actions', 'Actions')]
-      .sort((a, b) => b.score - a.score);
-
-    const workspaceGroup = (source: 'sessions' | 'files', label: string): Group => ({
-      key: source,
-      label,
-      entries: matches[source].slice(0, LIMIT[source]),
-      showAll: matches[source].length > LIMIT[source]
-        ? { label: `Show all in ${label}`, onClick: () => onShowAll(source) }
-        : undefined,
-    });
-    const files = workspaceGroup('files', 'Files');
-    const namesOneFile = search.includes('/') && files.entries[0]?.id.endsWith(`/${search}`);
+  const groups = useMemo<PaletteGroup[]>(() => {
+    const listed = groupPaletteEntries(commands, search, recentIds);
+    if (!search || listed.bestScore >= CONFIDENT_SCORE) return listed.groups;
 
     const askAgent: PaletteEntry = {
       id: 'action:ask-agent',
@@ -157,19 +81,8 @@ export function CommandsPane({
         store.set(sessionLaunchPopupRequestAtom, (version) => version + 1);
       },
     };
-
-    return [
-      // An exact issue key or file path names one thing, so it beats any command.
-      { key: 'trackers', label: 'Trackers', entries: matches.trackers.slice(0, LIMIT.trackers) },
-      ...(namesOneFile ? [files] : []),
-      ...commandGroups.map(({ group }) => group),
-      workspaceGroup('sessions', 'Sessions'),
-      ...(namesOneFile ? [] : [files]),
-      ...((ranked[0]?.score ?? 0) < CONFIDENT_SCORE
-        ? [{ key: 'ask', label: 'Agent', entries: [askAgent] }]
-        : []),
-    ].filter((group) => group.entries.length > 0);
-  }, [commands, focus, matches, narrowed, onShowAll, recentIds, search, setQuery, store, workspacePath]);
+    return [...listed.groups, { key: 'ask', label: 'Agent', entries: [askAgent] }];
+  }, [commands, recentIds, search, store, workspacePath]);
 
   const entries = useMemo(() => groups.flatMap((group) => group.entries), [groups]);
   const selectedIndex = Math.max(
@@ -210,10 +123,6 @@ export function CommandsPane({
     }
     const { run } = entry;
     if (!run) return;
-    if (entry.source !== 'settings' && entry.source !== 'actions') {
-      void run();
-      return;
-    }
     void onRun(entry.title, run).then((succeeded) => {
       if (succeeded && entry.id !== 'action:ask-agent') remember(entry.id);
     });
@@ -299,7 +208,7 @@ export function CommandsPane({
         {picker ? (
           <>
             {pickerEntry?.subtitle && (
-              <div className="commands-pane-picker-subtitle px-4 py-2 text-xs text-nim-muted">{pickerEntry.subtitle}</div>
+              <div className="commands-pane-picker-subtitle px-4 py-1.5 text-xs text-nim-muted">{pickerEntry.subtitle}</div>
             )}
             {options.map((option, index) => (
               <PaletteRow
@@ -316,18 +225,8 @@ export function CommandsPane({
           </>
         ) : groups.map((group) => (
           <div key={group.key} role="group" aria-label={group.label} className="commands-pane-group" data-group={group.key}>
-            <div className="commands-pane-group-label flex items-center justify-between px-4 pt-2 pb-1 text-[11px] font-semibold text-nim-faint">
+            <div className="commands-pane-group-label px-4 pt-1.5 pb-0.5 text-[11px] font-semibold text-nim-faint">
               {group.label}
-              {group.showAll && (
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  className="commands-pane-show-all bg-transparent border-none p-0 text-[11px] text-nim-link cursor-pointer hover:underline"
-                  onClick={group.showAll.onClick}
-                >
-                  {group.showAll.label}
-                </button>
-              )}
             </div>
             {group.entries.map((entry) => {
               rowIndex += 1;
@@ -358,7 +257,7 @@ export function CommandsPane({
       </div>
 
       <div className="commands-pane-footer flex items-center justify-between gap-3 px-4 py-1.5 border-t border-nim bg-nim-secondary text-[11px] text-nim-faint">
-        <span>{picker ? 'Esc returns to results' : 'Type > for commands and settings only'}</span>
+        <span>{picker ? 'Esc returns to results' : ''}</span>
         <span className="flex items-center gap-2">
           {openInSettings && (
             <button
@@ -411,22 +310,23 @@ function PaletteRow({
       aria-selected={isSelected}
       aria-disabled={disabled || undefined}
       data-entry-id={entryId}
-      className={`unified-quick-open-item flex items-center gap-3 px-4 py-2 border-l-[3px] ${
+      className={`unified-quick-open-item flex items-center gap-2.5 px-4 py-1 border-l-[3px] ${
         isSelected ? 'selected bg-nim-selected border-l-nim-primary' : 'border-transparent'
       } ${disabled ? 'opacity-60 cursor-default' : 'cursor-pointer'}`}
       onClick={onSelect}
       // Not mouseenter: rows scrolling under a still pointer must not move the highlight.
       onMouseMove={isSelected ? undefined : onHover}
     >
-      <span className="w-5 shrink-0 flex justify-center text-nim-muted">
-        {icon && <MaterialSymbol icon={icon} size={16} />}
+      <span className="w-4 shrink-0 flex justify-center text-nim-muted">
+        {icon && <MaterialSymbol icon={icon} size={14} />}
       </span>
-      <span className="flex-1 min-w-0">
-        <span className="block text-sm font-medium text-nim truncate">{title}</span>
-        {subtitle && <span className="block text-xs text-nim-faint truncate">{subtitle}</span>}
+      {/* One line: the title is kept whole and the subtitle gives way. */}
+      <span className="flex-1 min-w-0 flex items-baseline gap-2 leading-5">
+        <span className="shrink-0 max-w-full text-[13px] text-nim truncate">{title}</span>
+        {subtitle && <span className="min-w-0 text-xs text-nim-faint truncate">{subtitle}</span>}
       </span>
       {badge && (
-        <span className="commands-pane-badge shrink-0 rounded-full border border-nim px-2 text-[11px] leading-5 text-nim-muted">{badge}</span>
+        <span className="commands-pane-badge shrink-0 rounded-full border border-nim px-1.5 text-[11px] leading-4 text-nim-muted">{badge}</span>
       )}
       {shortcut && <kbd className="shrink-0 font-mono text-[11px] text-nim-faint">{shortcut}</kbd>}
     </div>

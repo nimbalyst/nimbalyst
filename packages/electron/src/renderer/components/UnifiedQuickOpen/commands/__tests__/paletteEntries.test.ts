@@ -4,7 +4,7 @@ import type { SettingId } from '../../../Settings/settingsControls';
 import type { SettingEdit } from '../../../Settings/settingsEdits';
 import type { SerializedMenuBar } from '../../../../../shared/menuBar';
 import { buildMenuEntries, formatMenuShortcut, runMenuCommand } from '../menuCommands';
-import { rankPaletteEntries } from '../rankPaletteEntries';
+import { groupPaletteEntries, rankPaletteEntries } from '../rankPaletteEntries';
 import { buildSettingControlEntries, buildSettingsRouteEntries, type SettingControlEntriesInput } from '../settingsEntries';
 import type { PaletteEntry } from '../types';
 
@@ -102,6 +102,31 @@ describe('palette search', () => {
 
   it('returns nothing for letters merely scattered through titles', () => {
     expect(search('zqxv')).toEqual([]);
+  });
+});
+
+describe('palette list', () => {
+  const entries = () => [...controls(), ...routes(), ...actions];
+  const listed = (query: string, recents: string[] = []) =>
+    groupPaletteEntries(entries(), query, recents).groups.map((group) => ({
+      key: group.key,
+      ids: group.entries.map((entry) => entry.id),
+    }));
+
+  it('holds every entry once before anything is typed, recently used first', () => {
+    const groups = listed('', ['a:theme', 'gone:since-last-run']);
+    expect(groups.map((group) => group.key)).toEqual(['recent', 'actions', 'settings']);
+    expect(groups[0].ids).toEqual(['a:theme']);
+    expect(groups[1].ids).toEqual(['a:worktree']);
+    expect(groups.flatMap((group) => group.ids).sort()).toEqual(entries().map((entry) => entry.id).sort());
+  });
+
+  it('holds every match of a search, the group with the best one first', () => {
+    const settings = rankPaletteEntries(entries(), 'application').filter(({ entry }) => entry.source === 'settings');
+    // More than the six a group used to be cut to.
+    expect(settings.length).toBeGreaterThan(6);
+    expect(listed('application')[0]).toEqual({ key: 'settings', ids: settings.map(({ entry }) => entry.id) });
+    expect(listed('worktree')[0].key).toBe('actions');
   });
 });
 

@@ -1,5 +1,5 @@
 import { fuzzyMatch } from '@nimbalyst/runtime/utils/fuzzyMatch';
-import type { PaletteEntry } from './types';
+import type { PaletteEntry, PaletteSource } from './types';
 
 /** Below this a subsequence match is letters scattered through a long title. */
 const MIN_FUZZY_SCORE = 0.4;
@@ -49,4 +49,53 @@ export function rankPaletteEntries(
     .map((entry) => ({ entry, score: scorePaletteEntry(entry, query) }))
     .filter(({ score }) => score > 0)
     .sort((a, b) => b.score - a.score || recency(a.entry.id) - recency(b.entry.id));
+}
+
+export interface PaletteGroup {
+  key: string;
+  label: string;
+  entries: PaletteEntry[];
+}
+
+const SOURCES: ReadonlyArray<{ source: PaletteSource; label: string }> = [
+  { source: 'settings', label: 'Settings' },
+  { source: 'actions', label: 'Actions' },
+];
+
+/**
+ * The list as shown. With nothing typed it is every entry once, recently used
+ * first. With a search it is the matches, the group holding the best one first.
+ */
+export function groupPaletteEntries(
+  entries: readonly PaletteEntry[],
+  query: string,
+  recentIds: readonly string[] = [],
+): { groups: PaletteGroup[]; bestScore: number } {
+  const nonEmpty = (groups: PaletteGroup[]) => groups.filter((group) => group.entries.length > 0);
+
+  if (!query.trim()) {
+    const byId = new Map(entries.map((entry) => [entry.id, entry]));
+    const recent = recentIds.flatMap((id) => byId.get(id) ?? []);
+    const shown = new Set(recent.map((entry) => entry.id));
+    const rest = (source: PaletteSource) =>
+      entries.filter((entry) => entry.source === source && !shown.has(entry.id));
+    return {
+      groups: nonEmpty([
+        { key: 'recent', label: 'Recent', entries: recent },
+        { key: 'actions', label: 'Actions', entries: rest('actions') },
+        { key: 'settings', label: 'Settings', entries: rest('settings') },
+      ]),
+      bestScore: 0,
+    };
+  }
+
+  const ranked = rankPaletteEntries(entries, query, recentIds);
+  const found = SOURCES.map(({ source, label }) => {
+    const matches = ranked.filter(({ entry }) => entry.source === source);
+    return {
+      score: matches[0]?.score ?? 0,
+      group: { key: source, label, entries: matches.map(({ entry }) => entry) },
+    };
+  }).sort((a, b) => b.score - a.score);
+  return { groups: nonEmpty(found.map(({ group }) => group)), bestScore: ranked[0]?.score ?? 0 };
 }

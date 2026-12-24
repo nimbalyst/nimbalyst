@@ -1,4 +1,4 @@
-export type PaletteSource = 'settings' | 'actions' | 'trackers' | 'sessions' | 'files';
+export type PaletteSource = 'settings' | 'actions';
 
 export interface PaletteOption {
   value: string;

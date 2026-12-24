@@ -673,7 +673,7 @@ export const UnifiedQuickOpen: React.FC<UnifiedQuickOpenProps> = ({
 
   const placeholder =
     activeTab === 'commands'
-      ? commandPicker ? 'Choose a value...' : 'Search commands, settings, sessions and files...'
+      ? commandPicker ? 'Choose a value...' : 'Search commands and settings...'
       : activeTab === 'search'
       ? memoryScope === 'trackers'
         ? 'Search trackers by title, key, or meaning...'
@@ -876,20 +876,12 @@ export const UnifiedQuickOpen: React.FC<UnifiedQuickOpenProps> = ({
           {activeTab === 'commands' && (
             <CommandsPane
               query={query}
-              setQuery={setQuery}
               pickerEntryId={commandPicker?.entryId ?? null}
               onOpenPicker={openCommandPicker}
               onClosePicker={closeCommandPicker}
               inputRef={inputRef}
               focus={focusSnapshot}
               workspacePath={workspacePath}
-              onShowAll={switchTab}
-              onFileSelect={onFileSelect}
-              onSessionSelect={onSessionSelect}
-              onTrackerSelect={(trackerId) => {
-                handleTrackerSelectDefault(trackerId);
-                onClose();
-              }}
               onRun={runCommand}
               onDismiss={() => void dismissToPreviousFocus()}
             />
