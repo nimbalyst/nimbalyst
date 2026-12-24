@@ -216,6 +216,29 @@ describe("AgentReviewPanel diff loading", () => {
     });
   });
 
+  it("lists sibling worktree edits when the session has no worktree of its own", async () => {
+    const worktreeFile = "/workspace_worktrees/calm-otter/src/a.ts";
+    testState.visibleItemCount = 2;
+    testState.workstreamFileEdits = [];
+    testState.fileEdits = [
+      { ...testState.fileEdits[0] },
+      { ...testState.fileEdits[0], filePath: worktreeFile },
+    ];
+    render(<AgentReviewPanel {...defaultProps} />);
+
+    screen.getByText("2 files");
+    screen.getByTitle("src/a.ts");
+    screen.getByTitle("calm-otter: src/a.ts");
+    await waitFor(() => {
+      expect(window.electronAPI.invoke).toHaveBeenCalledWith(
+        "session:file-diff",
+        "/workspace",
+        "active-session",
+        worktreeFile
+      );
+    });
+  });
+
   it("defaults to the workstream and can target the current session", async () => {
     testState.visibleItemCount = 5;
     render(<AgentReviewPanel {...defaultProps} />);

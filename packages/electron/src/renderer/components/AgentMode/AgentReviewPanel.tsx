@@ -8,7 +8,7 @@ import React, {
 import { useAtomValue } from "jotai";
 import { MaterialSymbol } from "@nimbalyst/runtime";
 import { VList } from "virtua";
-import { isPathInWorkspace } from "../../../shared/pathUtils";
+import { getRelativeWorkspacePath } from "../../../shared/pathUtils";
 import {
   sessionFileEditsAtom,
   workstreamFileEditsAtom,
@@ -102,6 +102,32 @@ function normalizeReviewDiff(diff: string): string {
   return fileHeaderIndex >= 0 ? diff.slice(fileHeaderIndex + 1) : diff;
 }
 
+/** Path shown for a file, plus the sibling worktree it lives in, if any. */
+function describeReviewPath(
+  filePath: string,
+  effectiveWorkspacePath: string,
+  workspacePath: string
+): { relativePath: string; worktreeName?: string } {
+  const relativePath = getRelativeWorkspacePath(
+    filePath,
+    effectiveWorkspacePath
+  );
+  if (relativePath) return { relativePath };
+
+  const worktreeRelative = getRelativeWorkspacePath(
+    filePath,
+    `${workspacePath}_worktrees`
+  );
+  const separator = worktreeRelative?.indexOf("/") ?? -1;
+  if (worktreeRelative && separator > 0) {
+    return {
+      worktreeName: worktreeRelative.slice(0, separator),
+      relativePath: worktreeRelative.slice(separator + 1),
+    };
+  }
+  return { relativePath: filePath };
+}
+
 export function AgentReviewPanel({
   workstreamId,
   activeSessionId,
@@ -164,8 +190,9 @@ export function AgentReviewPanel({
       }
     >();
 
+    // Every edit is listed, wherever it landed: a session with no worktree of
+    // its own can still have worked in one.
     for (const edit of fileEdits) {
-      if (!isPathInWorkspace(edit.filePath, effectiveWorkspacePath)) continue;
       const current = byPath.get(edit.filePath);
       byPath.set(edit.filePath, {
         ...current,
@@ -416,11 +443,11 @@ export function AgentReviewPanel({
                 <ReviewFileSection
                   key={filePath}
                   filePath={filePath}
-                  relativePath={
-                    filePath.startsWith(`${effectiveWorkspacePath}/`)
-                      ? filePath.slice(effectiveWorkspacePath.length + 1)
-                      : filePath
-                  }
+                  {...describeReviewPath(
+                    filePath,
+                    effectiveWorkspacePath,
+                    workspacePath
+                  )}
                   status={status}
                   sourceRevision={sourceRevision}
                   diff={
@@ -552,6 +579,7 @@ function ReviewTargetDropdown({
 function ReviewFileSection({
   filePath,
   relativePath,
+  worktreeName,
   status,
   sourceRevision,
   diff,
@@ -561,6 +589,7 @@ function ReviewFileSection({
 }: {
   filePath: string;
   relativePath: string;
+  worktreeName?: string;
   status: ReviewDiff["status"];
   sourceRevision: ReviewSourceRevision;
   diff: ReviewDiff | undefined;
@@ -586,6 +615,9 @@ function ReviewFileSection({
   ]);
 
   const stats = countDiffChanges(diff?.unifiedDiff ?? "");
+  const label = worktreeName
+    ? `${worktreeName}: ${relativePath}`
+    : relativePath;
 
   return (
     <section
@@ -609,9 +641,9 @@ function ReviewFileSection({
         />
         <span
           className="min-w-0 flex-1 truncate text-xs text-[var(--nim-text)]"
-          title={relativePath}
+          title={label}
         >
-          {relativePath}
+          {label}
         </span>
         {stats.additions > 0 && (
           <span className="font-mono text-[11px] text-[var(--nim-success)]">
