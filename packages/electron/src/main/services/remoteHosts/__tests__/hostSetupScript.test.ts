@@ -1831,6 +1831,8 @@ describe('what the config names as data (R4-01)', () => {
     // Read only, and rightly inside the program when a person points them there.
     schemaDir: 'other', claudeCodePath: 'other',
     providerApiKeys: 'other', trust: 'other', mcpServers: 'other',
+    // One origin for developing the relay, not a path.
+    relay: 'other',
     'sync.serverUrl': 'other', 'sync.encryptionKeySeed': 'other', 'sync.personalOrgId': 'other', 'sync.personalUserId': 'other', 'sync.deviceId': 'other', 'sync.deviceName': 'other',
   };
 

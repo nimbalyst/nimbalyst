@@ -590,6 +590,7 @@ export type RelayDeviceOperation =
   | 'listDevices'
   | 'addDevice'
   | 'createInvite'
+  | 'cancelInvite'
   | 'resolveJoin'
   | 'removeDevice';
 

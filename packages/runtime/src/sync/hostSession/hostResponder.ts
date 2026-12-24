@@ -23,6 +23,7 @@ import {
   HOST_PROTOCOL_MAX,
   HOST_PROTOCOL_MIN,
   HOST_STATE_COALESCE_MS,
+  RELAY_DEVICES_CAPABILITY,
   type HostAnswerDecisionRequest,
   type HostAnswerDecisionResult,
   type HostCancelPromptRequest,
@@ -32,6 +33,8 @@ import {
   type HostCreateSessionResult,
   type HostDecisionDetail,
   type HostDecisionSummary,
+  type HostDeviceRequest,
+  type HostDevicesChangedFrame,
   type HostError,
   type HostErrorCode,
   type HostFrame,
@@ -124,8 +127,40 @@ export interface HostBackend {
   getDecision?(request: HostGetDecisionRequest): Promise<HostDecisionDetail>;
 }
 
+/**
+ * How a pipe reached this host. `local` is a socket only the host's own user
+ * can open, ssh included. `relay` is a device that proved it holds `key`.
+ */
+export type HostPipeOrigin = { route: 'local' } | { route: 'relay'; key: Uint8Array };
+
+/** One connection, as the device requests see it. */
+export interface HostDeviceConnection {
+  /** Absent for a pipe nobody said the origin of, which may ask for nothing that needs one. */
+  readonly origin: HostPipeOrigin | undefined;
+  send(frame: HostFrame): void;
+  onClose(cb: () => void): void;
+}
+
+/**
+ * The host's relay and its list of devices: requests that are about the host
+ * and not about a session. Absent on a host that has neither, which answers
+ * them `unknownType` as it always did.
+ */
+export interface HostDeviceRequests {
+  /** Advertised in `hello` behind the backend's own. Read for every `hello`: a host can lose its relay while it runs. */
+  readonly capabilities: string[];
+  handles(type: string): boolean;
+  /**
+   * Refusals are thrown as `HostOperationError`. `afterReply` runs once the
+   * reply is written, for what would end the connection it goes out on.
+   */
+  run(request: HostDeviceRequest, connection: HostDeviceConnection): Promise<{ result: unknown; afterReply?(): void }>;
+  onChanged(cb: (frame: HostDevicesChangedFrame) => void): () => void;
+}
+
 export interface HostResponderOptions {
   backend: HostBackend;
+  devices?: HostDeviceRequests;
   bootId: string;
   log?: (event: string, fields?: Record<string, unknown>) => void;
   setTimer?: (cb: () => void, ms: number) => unknown;
@@ -135,7 +170,7 @@ export interface HostResponderOptions {
 }
 
 export interface HostResponder {
-  attach(pipe: HostPipe): void;
+  attach(pipe: HostPipe, origin?: HostPipeOrigin): void;
   connectionCount(): number;
   /** Close every connection and stop timers and backend listeners. */
   close(reason?: 'shutdown'): void;
@@ -161,6 +196,9 @@ interface Connection {
   subs: Map<string, Subscription>;
   /** Decision kinds the client declared in `hello.renders`. */
   renders: Set<string>;
+  /** The client declared `devices.v1` in `hello.accepts`. */
+  devicesChanged: boolean;
+  origin: HostPipeOrigin | undefined;
 }
 
 /**
@@ -199,7 +237,7 @@ function isNonEmptyString(value: unknown): value is string {
 }
 
 export function createHostResponder(options: HostResponderOptions): HostResponder {
-  const { backend, bootId } = options;
+  const { backend, bootId, devices } = options;
   const log = options.log ?? (() => {});
   const setTimer = options.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
   const clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
@@ -356,6 +394,10 @@ export function createHostResponder(options: HostResponderOptions): HostResponde
     scheduleLive();
   });
 
+  const unsubscribeDevices = devices?.onChanged((frame) => {
+    for (const connection of [...connections]) if (connection.devicesChanged) send(connection, frame);
+  });
+
   // -------------------------------------------------------------------------
   // Transcript requests
   // -------------------------------------------------------------------------
@@ -481,11 +523,12 @@ export function createHostResponder(options: HostResponderOptions): HostResponde
     connection.ready = true;
     const declared = frame.renders?.decisionKinds;
     connection.renders = new Set(Array.isArray(declared) ? declared.filter((kind): kind is string => typeof kind === 'string') : []);
+    connection.devicesChanged = devices !== undefined && Array.isArray(frame.accepts) && frame.accepts.includes(RELAY_DEVICES_CAPABILITY);
     const result: HostHelloResult = {
       protocol: Math.min(range.max, clientRange.max),
       host: { hostId: backend.hostId, name: backend.hostName, version: backend.version, bootId, platform: backend.platform },
       epoch: backend.epoch(),
-      capabilities: backend.capabilities,
+      capabilities: devices ? [...backend.capabilities, ...devices.capabilities] : backend.capabilities,
       decisionKinds: backend.decisionKinds ?? [],
       ...(backend.providers ? { providers: [...backend.providers] } : {}),
       limits: {
@@ -557,14 +600,42 @@ export function createHostResponder(options: HostResponderOptions): HostResponde
     connection.inFlight += 1;
     void runControl(connection, frame).then(
       (result) => reply(connection, frame.reqId, result),
-      (error: unknown) => {
-        if (error instanceof HostOperationError) {
-          refuse(connection, frame.reqId, errorBody(error.code, error.message, error.retry, error.detail));
-          return;
+      (error: unknown) => refuseFor(connection, frame, error),
+    ).finally(() => { connection.inFlight -= 1; });
+  }
+
+  function refuseFor(connection: Connection, frame: { type: string; reqId: string }, error: unknown): void {
+    if (error instanceof HostOperationError) {
+      refuse(connection, frame.reqId, errorBody(error.code, error.message, error.retry, error.detail));
+      return;
+    }
+    log('request-failed', { type: frame.type, error: error instanceof Error ? error.message : String(error) });
+    refuse(connection, frame.reqId, errorBody('internal', error instanceof Error ? error.message : String(error), 'afterState'));
+  }
+
+  function handleDevices(port: HostDeviceRequests, connection: Connection, frame: HostDeviceRequest): void {
+    if (connection.inFlight >= HOST_MAX_IN_FLIGHT) {
+      // Never sent again by a client, so it is not told to.
+      refuse(connection, frame.reqId, errorBody('busy', `More than ${HOST_MAX_IN_FLIGHT} requests in flight.`));
+      return;
+    }
+    connection.inFlight += 1;
+    const seen: HostDeviceConnection = {
+      origin: connection.origin,
+      send: (pushed) => send(connection, pushed),
+      onClose: (cb) => connection.pipe.onClose(cb),
+    };
+    void port.run(frame, seen).then(
+      ({ result, afterReply }) => {
+        reply(connection, frame.reqId, result);
+        try {
+          afterReply?.();
+        } catch (error) {
+          // The reply is out, so there is nobody left to tell.
+          log('request-failed', { type: frame.type, error: error instanceof Error ? error.message : String(error) });
         }
-        log('request-failed', { type: frame.type, error: error instanceof Error ? error.message : String(error) });
-        refuse(connection, frame.reqId, errorBody('internal', error instanceof Error ? error.message : String(error), 'afterState'));
       },
+      (error: unknown) => refuseFor(connection, frame, error),
     ).finally(() => { connection.inFlight -= 1; });
   }
 
@@ -589,13 +660,14 @@ export function createHostResponder(options: HostResponderOptions): HostResponde
     if (frame.type === 'open') { handleOpen(connection, frame as HostOpenRequest); return; }
     if (frame.type === 'pull') { handlePull(connection, frame as HostPullRequest); return; }
     if (CONTROL_TYPES.has(frame.type)) { handleControl(connection, frame as Extract<HostClientFrame, { reqId: string }>); return; }
+    if (devices?.handles(frame.type)) { handleDevices(devices, connection, frame as HostDeviceRequest); return; }
     refuse(connection, reqId, errorBody('unknownType', `Unknown request type "${frame.type}".`));
   }
 
   return {
-    attach(pipe: HostPipe): void {
+    attach(pipe: HostPipe, origin?: HostPipeOrigin): void {
       if (closed) { pipe.close({ code: 'shutdown' }); return; }
-      const connection: Connection = { id: nextConnectionId++, pipe, ready: false, inFlight: 0, subs: new Map(), renders: new Set() };
+      const connection: Connection = { id: nextConnectionId++, pipe, ready: false, inFlight: 0, subs: new Map(), renders: new Set(), devicesChanged: false, origin };
       connections.add(connection);
       pipe.onFrame((frame) => onFrame(connection, frame));
       pipe.onClose(() => {
@@ -609,6 +681,7 @@ export function createHostResponder(options: HostResponderOptions): HostResponde
       closed = true;
       unsubscribeState();
       unsubscribeRows();
+      unsubscribeDevices?.();
       if (liveTimer !== null) clearTimer(liveTimer);
       for (const handle of stateTimers.values()) clearTimer(handle);
       stateTimers.clear();

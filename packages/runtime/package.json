@@ -430,6 +430,38 @@
       "import": "./dist/sync/hostSession/relay/clientTransport.js",
       "types": "./dist/sync/hostSession/relay/clientTransport.d.ts"
     },
+    "./sync/hostSession/relay/code": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/code.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/code.js"
+      },
+      "import": "./dist/sync/hostSession/relay/code.js",
+      "types": "./dist/sync/hostSession/relay/code.d.ts"
+    },
+    "./sync/hostSession/relay/join": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/join.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/join.js"
+      },
+      "import": "./dist/sync/hostSession/relay/join.js",
+      "types": "./dist/sync/hostSession/relay/join.d.ts"
+    },
+    "./sync/hostSession/relay/clock": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/clock.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/clock.js"
+      },
+      "import": "./dist/sync/hostSession/relay/clock.js",
+      "types": "./dist/sync/hostSession/relay/clock.d.ts"
+    },
+    "./sync/hostSession/relay/link": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/link.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/link.js"
+      },
+      "import": "./dist/sync/hostSession/relay/link.js",
+      "types": "./dist/sync/hostSession/relay/link.d.ts"
+    },
     "./sync/hostSession/relay/nodeSocket": {
       "node": {
         "types": "./dist-node/sync/hostSession/relay/nodeSocket.d.ts",

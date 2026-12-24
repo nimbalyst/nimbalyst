@@ -1,0 +1,45 @@
+{
+  "type": "reply",
+  "reqId": "r42",
+  "ok": true,
+  "result": {
+    "devices": [
+      {
+        "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+        "fingerprint": "AAAA-AAAA-AAAA-AAA1",
+        "name": "Desk",
+        "kind": "desktop",
+        "addedAt": 1797800000000,
+        "how": "ssh",
+        "connected": true
+      },
+      {
+        "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+        "fingerprint": "AAAA-AAAA-AAAA-AAA2",
+        "name": "Laptop",
+        "kind": "desktop",
+        "addedAt": 1797800000300,
+        "how": "code",
+        "addedBy": {
+          "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+          "fingerprint": "AAAA-AAAA-AAAA-AAA1",
+          "name": "Desk"
+        },
+        "connected": false
+      }
+    ],
+    "requests": [
+      {
+        "requestId": "join-1",
+        "key": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+        "fingerprint": "AAAA-AAAA-AAAA-AAA3",
+        "name": "Phone",
+        "kind": "mobile",
+        "requesterNonce": "BAQEBAQEBAQEBAQEBAQEBA",
+        "hostNonce": "BQUFBQUFBQUFBQUFBQUFBQ",
+        "expiresInMs": 299000
+      }
+    ],
+    "invites": 1
+  }
+}
