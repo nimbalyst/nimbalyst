@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Code blocks fenced with four or more backticks open and save correctly, instead of breaking apart or writing "undefined" into the file
 - A Claude settings file that cannot be read is no longer replaced when Nimbalyst saves a permission or env var, so its hooks and rules are kept
 - Turning an MCP server off for Claude Code no longer replaces a Claude settings file that cannot be read, so its contents are kept
 - Switching projects spends less time blocking the app when a project has a large amount of saved state: looking up attached folders no longer copies all of it.
