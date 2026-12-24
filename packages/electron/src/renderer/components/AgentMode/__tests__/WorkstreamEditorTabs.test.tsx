@@ -9,7 +9,7 @@ import {
 import {
   initWorkstreamState,
   workstreamStateAtom,
-  workstreamStatesLoadedAtom,
+  workstreamStatesProjectAtom,
 } from "../../../store/atoms/workstreamState";
 import { setAgentFilePlacementAtom } from "../../../store/atoms/agentFilePlacement";
 import { setWorkstreamRightPanelModeAtom, workstreamRightPanelModeAtom } from "../../../store/atoms/workstreamState";
@@ -123,7 +123,7 @@ it("does not mirror an empty hidden editor before hydration, forwards file locat
     </Provider>
   );
   expect(store.get(workstreamStateAtom(id)).openResources).toEqual(saved);
-  act(() => store.set(workstreamStatesLoadedAtom, true));
+  act(() => store.set(workstreamStatesProjectAtom, "/placement-test"));
   expect(actions.addTab).toHaveBeenCalledWith("/saved.md");
   act(() => ref.current?.openFile("/source.ts", { line: 37, column: 4 }));
   expect(revealEditorPosition).toHaveBeenCalledWith("/source.ts", {
