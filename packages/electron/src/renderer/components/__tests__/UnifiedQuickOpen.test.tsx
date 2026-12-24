@@ -844,29 +844,12 @@ describe('UnifiedQuickOpen — Commands tab', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it('puts an exact issue key above everything else', async () => {
-    const onTrackerSelect = vi.fn();
-    openCommands({ onTrackerSelect });
-    typeSearch('NIM-42');
-    await waitFor(() => expect(selected()).toContain('Broken thing'));
-    press('Enter');
-    expect(onTrackerSelect).toHaveBeenCalledWith('t1');
-  });
-
-  it('never shows a late file reply under a newer query', async () => {
-    let answerFirst: (files: unknown[]) => void = () => {};
-    vi.mocked(window.electronAPI.searchWorkspaceFileNames).mockImplementation((_path, q) =>
-      q === 'alpha'
-        ? new Promise((resolve) => { answerFirst = resolve; })
-        : Promise.resolve([{ path: `${WORKSPACE}/beta.ts`, type: 'file' }]));
+  it('leaves files, sessions and trackers to their own tabs', async () => {
     openCommands();
-    typeSearch('alpha');
-    await waitFor(() => expect(window.electronAPI.searchWorkspaceFileNames).toHaveBeenCalledTimes(1));
-    typeSearch('beta');
-    await screen.findByText('beta.ts');
-    await act(async () => answerFirst([{ path: `${WORKSPACE}/alpha.ts`, type: 'file' }]));
-    expect(screen.queryByText('alpha.ts')).toBeNull();
-    screen.getByText('beta.ts');
+    typeSearch('NIM-42');
+    await waitFor(() => expect(selected()).toContain('Ask agent'));
+    expect(screen.getAllByRole('option').map((row) => row.textContent)).toEqual([expect.stringContaining('Ask agent')]);
+    expect(window.electronAPI.searchWorkspaceFileNames).not.toHaveBeenCalled();
   });
 
   it('drafts an unmatched query for an agent without losing an existing draft', async () => {
