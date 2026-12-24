@@ -501,6 +501,13 @@ export interface HostDevice extends HostDeviceName {
   addedBy?: HostDeviceName;
 }
 
+/** An entry taken off the allow-list, as it was, who added it included. */
+export interface HostRemovedDevice extends HostDevice {
+  removedAt: number;
+  /** Who took it off, as they were then. Absent when it was done on the host itself. */
+  removedBy?: HostDeviceName;
+}
+
 /**
  * A device asking to be let in. Whoever shows it computes the code to compare
  * from both nonces, `key`, and the host key in its own record.
@@ -519,6 +526,8 @@ export interface HostListDevicesResult {
   requests: HostJoinRequest[];
   /** Invites that can still be used. */
   invites: number;
+  /** The last removals, oldest first. Absent: this host keeps no record of them. */
+  removed?: HostRemovedDevice[];
 }
 
 /** `added` is false when the key was on the list already; its entry is unchanged. */
@@ -616,6 +625,8 @@ export interface HostDevicesChangedFrame {
   reason: RelayDevicesChangedReason;
   /** With `added` and `removed`. */
   device?: HostDevice;
+  /** With `removed`: who took it off, as they were then. Absent when it was done on the host itself. */
+  by?: HostDeviceName;
   /** With `joinRequested` and `joinResolved`. */
   request?: HostJoinRequest;
   /** With `joinResolved`. */

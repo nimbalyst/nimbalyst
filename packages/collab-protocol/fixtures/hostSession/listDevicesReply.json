@@ -40,6 +40,27 @@
         "expiresInMs": 299000
       }
     ],
-    "invites": 1
+    "invites": 1,
+    "removed": [
+      {
+        "key": "CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws",
+        "fingerprint": "AAAA-AAAA-AAAA-AAAB",
+        "name": "Old phone",
+        "kind": "mobile",
+        "addedAt": 1797800000100,
+        "how": "approval",
+        "addedBy": {
+          "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+          "fingerprint": "AAAA-AAAA-AAAA-AAA1",
+          "name": "Desk"
+        },
+        "removedAt": 1797800000200,
+        "removedBy": {
+          "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+          "fingerprint": "AAAA-AAAA-AAAA-AAA1",
+          "name": "Desk"
+        }
+      }
+    ]
   }
 }
