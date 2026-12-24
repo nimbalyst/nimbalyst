@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Turning an MCP server off for Claude Code no longer replaces a Claude settings file that cannot be read, so its contents are kept
 - Switching projects spends less time blocking the app when a project has a large amount of saved state: looking up attached folders no longer copies all of it.
 - Remote hosts (alpha): an answered question or plan card on a host session could show "Closed" for a moment before its result. It now goes from "Answer sent" to the result, except for an answer given from another device against a host installed before this change.
 - `/restart` resumes the session that requested it even if you switch sessions or leave Nimbalyst before it quits.
