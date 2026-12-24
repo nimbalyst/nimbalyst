@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Remote hosts (alpha): a prompt to a host session now runs with the host's default effort and model unless you choose one in the composer. It previously sent effort "high" every time. The composer shows "Default" and the planning tag for Claude Code sessions.
 - Remote hosts (alpha): an older Nimbalyst no longer opens or rewrites a host's saved state written by a newer version. That host shows as unavailable there and can be removed.
 - Remote hosts (alpha): a host can have several folders. Add or remove a folder on the host's card in Settings > Remote hosts; each folder has its own group in the session list.
+- Desktop builds include the nim CLI. Listing tracker types now distinguishes a failed request from an empty workspace (#2139).
 
 ### Fixed
 <!-- Bug fixes go here -->
@@ -234,7 +235,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 <!-- Changes to existing functionality go here -->
 - On Linux, Nimbalyst can start Git in a separate process during shell change tracking and status refreshes to reduce pauses in the editor (#2048).
-- Desktop builds include the nim CLI. Listing tracker types now distinguishes a failed request from an empty workspace (#2139).
 - Settings → Storage shows how much space each database and backup uses, breaks down messages, images and tool activity on demand, and lets you preview cleanup or set separate retention periods for tool results and prompt images.
 
 ### Fixed
