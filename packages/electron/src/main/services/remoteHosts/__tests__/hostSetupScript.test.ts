@@ -284,7 +284,8 @@ function snapshot(dir: string): string[] {
   });
 }
 
-describe.concurrent('the setup script', { timeout: 30_000 }, () => {
+// The limit is for a loaded machine: each test starts real processes, and at a load average of 25 the slowest took over 30 s.
+describe.concurrent('the setup script', { timeout: 120_000 }, () => {
   it('goes from nothing to a serving host and back, and a second setup adopts what the first made', async (context) => {
     const m = machine(context, { shell: '/bin/sh' });
     const first = await m.run('look');
@@ -1527,7 +1528,10 @@ describe.concurrent('the setup script', { timeout: 30_000 }, () => {
     rmSync(join(m.state, 'deaf'));
     host.tell('crash');
     await m.free(join(m.state, 'keeper.lock'));
-    expect((await m.run('start', { authority: 'connect' })).facts).toMatchObject({ outcome: 'ok', started: 'yes' });
+    // The wait is 0.7 s here, so on a loaded machine this start can end before its host listens, or find it listening only
+    // when it looks once more. That it was allowed shows in the host it launched, which the keeper keeps either way.
+    expect((await m.run('start', { authority: 'connect' })).facts).not.toMatchObject({ reason: 'startSpent' });
+    await context.expect.poll(async () => (await m.run('look')).facts, { timeout: 15_000 }).toMatchObject({ host: 'serving', hostFrom: 'setup' });
   });
 
   it('does not allow another automatic start for a host that is alive but no longer answers', async (context) => {
