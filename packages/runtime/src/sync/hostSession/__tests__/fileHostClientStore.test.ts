@@ -1030,19 +1030,32 @@ describe('what a caller is told after a failed write', () => {
   }
 
   type Settled = { ok: true; value: unknown } | { ok: false; error: unknown } | 'unsettled';
-  async function settled(promise: Promise<unknown>, turns = 40): Promise<Settled> {
-    const holder: { result: Settled } = { result: 'unsettled' };
-    promise.then((value) => { holder.result = { ok: true, value }; }, (error: unknown) => { holder.result = { ok: false, error }; });
-    for (let i = 0; i < turns && holder.result === 'unsettled'; i++) await new Promise<void>((resolve) => setImmediate(resolve));
-    return holder.result;
+  function watchSettlement(promise: Promise<unknown>): () => Settled {
+    let result: Settled = 'unsettled';
+    promise.then((value) => { result = { ok: true, value }; }, (error: unknown) => { result = { ok: false, error }; });
+    return () => result;
   }
 
-  async function until(check: () => boolean, turns = 200): Promise<boolean> {
-    for (let i = 0; i < turns; i++) {
-      if (check()) return true;
-      await new Promise<void>((resolve) => setImmediate(resolve));
+  async function settled(promise: Promise<unknown>, turns = 40): Promise<Settled> {
+    const result = watchSettlement(promise);
+    for (let i = 0; i < turns && result() === 'unsettled'; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+    return result();
+  }
+
+  // The client opens and reopens the connection from a timer. An arbitrary
+  // number of setImmediate callbacks may finish before that timer is due.
+  async function until(check: () => boolean): Promise<boolean> {
+    const deadline = performance.now() + 2_000;
+    while (!check() && performance.now() < deadline) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 2));
     }
     return check();
+  }
+
+  async function readyWithin(client: HostClient): Promise<Settled> {
+    const result = watchSettlement(client.whenReady());
+    await until(() => result() !== 'unsettled');
+    return result();
   }
 
   /** What the caller was told, in the contract's words. */
@@ -1089,14 +1102,14 @@ describe('what a caller is told after a failed write', () => {
       store = createFileHostClientStore(dir, { fs: FAST_FS, flushDelayMs: 60_000 });
       client = clientFor(store, host);
       client.start();
-      if (told(await settled(client.whenReady(), 200)) !== 'resolved') problems.push(`not ready after ${what}`);
+      if (told(await readyWithin(client)) !== 'resolved') problems.push(`not ready after ${what}`);
       await settled(new Promise(() => {}), 20);
     };
     try {
       // A pending entry stays pending, unsent, only when the connection's send record fails.
       if (seed?.state === 'pending') shim.arm({ op: 'renameSync', kind: 'throw', on: isClientTemp, nth: 2 });
       client.start();
-      if (told(await settled(client.whenReady(), 200)) !== 'resolved') return ['never ready'];
+      if (told(await readyWithin(client)) !== 'resolved') return ['never ready'];
       shim.arm(undefined);
       if (seed?.state === 'pending' && (host.runs.length > 0 || diskEntry(dir, 'c-1')?.state !== 'pending')) problems.push('arrange: the pending entry did not stay pending and unsent');
       shim.arm({ ...fault.spec(path.resolve(dir)), nth: writeIndex });
@@ -1149,7 +1162,7 @@ describe('what a caller is told after a failed write', () => {
     const client = clientFor(store, host);
     try {
       client.start();
-      if (told(await settled(client.whenReady(), 200)) !== 'resolved') return ['never ready'];
+      if (told(await readyWithin(client)) !== 'resolved') return ['never ready'];
       if (answer === 'refused') host.state.refuseNext = true;
       // Writes 1 and 2 are the entry and its send record; 3 follows the host's answer.
       shim.arm({ ...fault.spec(path.resolve(dir)), nth: 3 });
@@ -1210,7 +1223,7 @@ describe('what a caller is told after a failed write', () => {
     const client = clientFor(store, host);
     try {
       client.start();
-      expect(told(await settled(client.whenReady(), 200))).toBe('resolved');
+      expect(told(await readyWithin(client))).toBe('resolved');
       // The rename lands and says it failed; reading the file back fails.
       shim.arm({ op: 'renameSync', kind: 'throwAfter', on: isClientTemp, then: { op: 'readFileSync', kind: 'throw', on: (f) => f === file } });
       expect(told(await settled(call(client, 'submitPrompt', 'c-1')))).toBe('unverified');
@@ -1344,7 +1357,7 @@ describe('what a caller is told after a failed write', () => {
     };
     try {
       client.start();
-      expect(told(await settled(client.whenReady(), 200))).toBe('resolved');
+      expect(told(await readyWithin(client))).toBe('resolved');
       // Writes for it: create, the send record, the removal. The removal lands and cannot be read back.
       shim.arm({ op: 'renameSync', kind: 'throwAfter', on: isClientTemp, nth: 3, then: { op: 'readFileSync', kind: 'throw', on: (f) => f === file } });
       expect(told(await settled(call(client, 'submitPrompt', 'p-done')))).toBe('resolved');
@@ -1377,7 +1390,7 @@ describe('what a caller is told after a failed write', () => {
     const client = clientFor(store, host);
     try {
       client.start();
-      expect(told(await settled(client.whenReady(), 200))).toBe('resolved');
+      expect(told(await readyWithin(client))).toBe('resolved');
       // Refused with afterState; writing `refused` (the third write) lands and cannot be read back.
       host.state.refuseNext = true;
       shim.arm({ op: 'renameSync', kind: 'throwAfter', on: isClientTemp, nth: 3, then: { op: 'readFileSync', kind: 'throw', on: (f) => f === file } });
@@ -1390,7 +1403,7 @@ describe('what a caller is told after a failed write', () => {
       expect(told(await settled(call(client, 'submitPrompt', 'p-refused')))).toBe('HostOutboxUnconfirmedError:refused');
       // N4: a reconnect on the same boot sends nothing for it.
       host.drop();
-      expect(told(await settled(client.whenReady(), 400))).toBe('resolved');
+      expect(told(await readyWithin(client))).toBe('resolved');
       await settled(new Promise(() => {}), 20);
       expect(host.sentTo.filter((s) => s.endsWith(':p-refused'))).toHaveLength(1);
       expect(diskEntry(dir, 'p-refused')?.state).toBe('refused');
@@ -1507,7 +1520,7 @@ describe('what a caller is told after a failed write', () => {
       // Host A: the first binding write fails before the rename; the connection is served from the live binding.
       shim.arm({ op: 'renameSync', kind: 'throw', on: isClientTemp });
       client.start();
-      expect(told(await settled(client.whenReady(), 200))).toBe('resolved');
+      expect(told(await readyWithin(client))).toBe('resolved');
       expect(shim.hit).toBe(true);
       // P is saved; its send record fails before the rename, so it is queued and nothing is sent.
       shim.arm({ op: 'renameSync', kind: 'throw', on: isClientTemp, nth: 2 });
@@ -1551,7 +1564,7 @@ describe('what a caller is told after a failed write', () => {
       let failed = 0;
       shim.persist({ op: 'renameSync', kind: 'throw', on: isClientTemp, when: () => failed < 2 && ++failed > 0 });
       client.start();
-      expect(told(await settled(client.whenReady(), 200))).toBe('resolved');
+      expect(told(await readyWithin(client))).toBe('resolved');
       expect(failed).toBe(2);
       expect((diskState(dir) as { binding: RouteBinding | null }).binding).toBeNull();
       expect(host.sentTo).toEqual([]);
@@ -1595,11 +1608,11 @@ describe('what a caller is told after a failed write', () => {
       // Nothing about host A reaches the file: every write fails cleanly.
       shim.persist({ op: 'renameSync', kind: 'throw', on: isClientTemp });
       client.start();
-      expect(told(await settled(client.whenReady(), 200))).toBe('resolved');
+      expect(told(await readyWithin(client))).toBe('resolved');
       expect(told(await settled(call(client, 'submitPrompt', 'never-saved')))).toBe('notSaved');
       host.state.hostId = 'host-b';
       host.drop();
-      expect(await until(() => client.status().state === 'replacedHost', 2_000)).toBe(true);
+      expect(await until(() => client.status().state === 'replacedHost')).toBe(true);
       expect(client.status()).toMatchObject({ previousHostId: 'host-1', hostId: 'host-b' });
       expect(host.sentTo).toEqual([]);
     } finally {
@@ -1614,7 +1627,7 @@ describe('what a caller is told after a failed write', () => {
     const client = createHostClient({ connect: host.connect, store, client: { name: 't', version: '0', instanceId: 't' }, hostLabel: 'lab', onStoreError: () => {} });
     try {
       client.start();
-      expect(told(await settled(client.whenReady(), 200))).toBe('resolved');
+      expect(told(await readyWithin(client))).toBe('resolved');
       // Something else bound this store to host X (a caller bug: one store per host).
       store.update((state) => ({ next: { ...state, binding: { ...binding, hostId: 'host-x' } }, result: undefined }));
       expect(told(await settled(call(client, 'submitPrompt', 'refused-write')))).toBe('notSaved');
@@ -1651,7 +1664,7 @@ describe('what a caller is told after a failed write', () => {
       // Writes on connect: the binding, then the entry's needsUser after the status read, which fails cleanly.
       shim.arm({ op: 'renameSync', kind: 'throw', on: isClientTemp, nth: 2 });
       client.start();
-      expect(told(await settled(client.whenReady(), 200))).toBe('resolved');
+      expect(told(await readyWithin(client))).toBe('resolved');
       expect(shim.hit).toBe(true);
       expect(diskEntry(dir, 'old-boot')).toMatchObject({ state: 'pending', sentOnBootId: 'boot-0' });
       const again = settled(client.sendAgain('old-boot'), 200);
@@ -1678,7 +1691,7 @@ describe('what a caller is told after a failed write', () => {
     try {
       shim.arm({ op: 'renameSync', kind: 'throw', on: isClientTemp, nth: 2 });
       client.start();
-      expect(told(await settled(client.whenReady(), 200))).toBe('resolved');
+      expect(told(await readyWithin(client))).toBe('resolved');
       expect(diskEntry(dir, 'recorded')).toMatchObject({ state: 'pending', sentOnBootId: 'boot-0' });
       // What decides is the read made for this call: the host has it on record now.
       host.recorded.add('recorded');
@@ -1700,7 +1713,7 @@ describe('what a caller is told after a failed write', () => {
     const { client, clock } = clockedClient(store, host);
     try {
       client.start();
-      expect(told(await settled(client.whenReady(), 200))).toBe('resolved');
+      expect(told(await readyWithin(client))).toBe('resolved');
       // Saved, then its send record fails cleanly: queued, and nothing goes on this connection.
       shim.arm({ op: 'renameSync', kind: 'throw', on: isClientTemp, nth: 2 });
       expect(told(await settled(call(client, 'submitPrompt', 'not-on-its-way')))).toBe('queued');
@@ -1728,11 +1741,11 @@ describe('what a caller is told after a failed write', () => {
       shim.arm({ op: 'renameSync', kind: 'throwAfter', on: isClientTemp, nth: 2, then: { op: 'readFileSync', kind: 'throw', on: (f) => f === file } });
       const unreadable = shim.persist({ op: 'readFileSync', kind: 'throw', on: (f) => f === file, when: () => shim.hit });
       client.start();
-      const ready = settled(client.whenReady(), 200);
+      const ready = watchSettlement(client.whenReady());
       expect(await until(() => shim.hit)).toBe(true);
       await settled(new Promise(() => {}), 40);
       expect(() => store.read()).toThrow();
-      expect({ ready: await ready, failure: (client.status() as { lastFailure?: { code: string } }).lastFailure?.code }).toEqual({ ready: 'unsettled', failure: 'storeUnreadable' });
+      expect({ ready: ready(), failure: (client.status() as { lastFailure?: { code: string } }).lastFailure?.code }).toEqual({ ready: 'unsettled', failure: 'storeUnreadable' });
       expect(host.sentTo).toEqual([]);
       unreadable();
     } finally {
