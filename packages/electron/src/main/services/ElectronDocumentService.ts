@@ -86,6 +86,7 @@ import {
   findRowForFrontmatterFile,
   getFileBackedPublicationContext,
   isPromotedTrackerRow,
+  isPromotedOriginPath,
   migrateSharedFrontmatterItemsToStableIds,
   normalizePromotedOriginFile,
   promoteFileBackedTrackerRow,
@@ -1540,7 +1541,7 @@ export class ElectronDocumentService implements DocumentService {
       // published plans -- but `body_version` is only the cheap pre-filter here,
       // not the proof; see `normalizePromotedOriginFile`. The write is
       // idempotent, so its watcher echo stops here on the next pass.
-      if (Number(existing.body_version ?? 0) > 0) {
+      if (Number(existing.body_version ?? 0) > 0 && isPromotedOriginPath(existing, relativePath)) {
         await this.normalizePromotedOriginFile(relativePath, existing.id);
       }
       return this.rowToTrackerItem(existing);
@@ -1643,7 +1644,7 @@ export class ElectronDocumentService implements DocumentService {
         // A save to an old, still-open file editor cannot create a second plan:
         // once the body has provably reached the room, normalize the origin back
         // to its pointer form immediately.
-        if (row && Number(row.body_version ?? 0) > 0) {
+        if (row && Number(row.body_version ?? 0) > 0 && isPromotedOriginPath(row, relativePath)) {
           await this.normalizePromotedOriginFile(relativePath, row.id);
         }
         return;
