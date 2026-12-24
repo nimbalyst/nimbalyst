@@ -46,19 +46,37 @@ export const TranscriptMermaidBlock: React.FC<TranscriptMermaidBlockProps> = ({ 
   useLayoutEffect(() => {
     const block = blockRef.current;
     if (!block || !closed || showSource || state.status === 'error') return;
-    const { width, height } = block.getBoundingClientRect();
-    if (!width) return;
+    const observeSize = (onResize: () => void) => {
+      if (typeof ResizeObserver === 'undefined') return undefined;
+      const observer = new ResizeObserver(onResize);
+      observer.observe(block);
+      return () => observer.disconnect();
+    };
     if (state.status === 'rendered') {
       if (state.source !== source || state.dark !== isDark) return;
-      diagramSizes.delete(source);
-      if (diagramSizes.size >= 64) diagramSizes.delete(diagramSizes.keys().next().value!);
-      diagramSizes.set(source, { width, height, dark: isDark });
-      return;
+      const remember = () => {
+        const { width, height } = block.getBoundingClientRect();
+        // A hidden transcript measures zero.
+        if (!width) return;
+        diagramSizes.delete(source);
+        if (diagramSizes.size >= 64) diagramSizes.delete(diagramSizes.keys().next().value!);
+        diagramSizes.set(source, { width, height, dark: isDark });
+      };
+      remember();
+      return observeSize(remember);
     }
+    const { width } = block.getBoundingClientRect();
     const size = diagramSizes.get(source);
-    if (!size || size.width !== width || size.dark !== isDark) return;
+    if (!width || !size || size.width !== width || size.dark !== isDark) return;
     block.style.height = `${size.height}px`;
-    return () => { block.style.height = ''; };
+    const release = () => { block.style.height = ''; };
+    const stopObserving = observeSize(() => {
+      if (block.getBoundingClientRect().width !== width) release();
+    });
+    return () => {
+      stopObserving?.();
+      release();
+    };
   }, [source, closed, isDark, showSource, state]);
 
   useEffect(() => {

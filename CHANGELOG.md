@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- A Claude background agent that is resumed after it stopped counts as running again, so the session waits for it and a follow-up message reaches the same Claude process.
+- The transcript keeps its position when a message above grows or shrinks, or when a Mermaid diagram is drawn again after scrolling back to it.
+- A page button set to a Claude model starts its session with Claude.
 - Installing two Claude Code plugins at once no longer leaves one of them missing from the installed list
 - A copy of a shared plan or decision file keeps its own text instead of being replaced by the "Moved to the team tracker" pointer
 - Dragging a file onto a folder that already holds a file with the same name no longer replaces that file
