@@ -192,6 +192,38 @@ describe('menu commands', () => {
     ]);
   });
 
+  it('leaves the lists of recent and open projects to the Projects tab', () => {
+    const item = (label: string, extra: Partial<SerializedMenuBar['items'][number]> = {}) =>
+      ({ id: label, label, type: 'normal' as const, enabled: true, ...extra });
+    const separator = item('', { type: 'separator' });
+    const projects: SerializedMenuBar = {
+      revision: 1,
+      inWindow: false,
+      items: [
+        item('File', {
+          type: 'submenu',
+          submenu: [item('Recent Projects', {
+            type: 'submenu',
+            submenu: [item('alpha'), item('beta'), separator, item('Clear Recent Projects')],
+          })],
+        }),
+        item('Window', {
+          type: 'submenu',
+          submenu: [
+            item('Minimize'), separator,
+            item('Open Projects', { enabled: false }), item('alpha', { type: 'checkbox' }), separator,
+            item('Open Documents', { enabled: false }), item('Untitled', { type: 'checkbox' }),
+          ],
+        }),
+      ],
+    };
+    expect(buildMenuEntries(projects, true).map(({ id }) => id)).toEqual([
+      'menu:File > Recent Projects > Clear Recent Projects',
+      'menu:Window > Minimize',
+      'menu:Window > Untitled',
+    ]);
+  });
+
   it('formats chords for macOS, including a literal plus key', () => {
     expect(formatMenuShortcut('Cmd++', true)).toBe('⌘+');
     expect(formatMenuShortcut('Control+Cmd+F', true)).toBe('⌃⌘F');

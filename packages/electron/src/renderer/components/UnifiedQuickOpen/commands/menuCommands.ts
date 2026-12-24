@@ -19,6 +19,15 @@ const EXCLUDED = new Set([
   'View > Theme > Crystal Dark',
 ]);
 
+/**
+ * Lists of projects, which the Projects tab already holds. A submenu keeps only
+ * the commands named for it; a section runs from its heading to the next separator.
+ */
+const PROJECT_SUBMENUS: Record<string, readonly string[]> = {
+  'File > Recent Projects': ['Clear Recent Projects'],
+};
+const PROJECT_SECTIONS = new Set(['Window > Open Projects']);
+
 const ALIASES: Record<string, readonly string[]> = {
   'File > Launch New Session...': ['new session', 'new agent', 'start session', 'ask agent'],
   'View > Toggle AI Chat Panel': ['chat', 'assistant'],
@@ -43,14 +52,18 @@ export function listMenuCommands(menuBar: SerializedMenuBar): MenuCommand[] {
   const seen = new Map<string, number>();
 
   const visit = (items: readonly SerializedMenuItem[], parents: readonly string[]) => {
+    let inProjectSection = false;
     for (const item of items) {
-      if (item.type === 'separator' || !item.enabled || !item.label) continue;
+      if (item.type === 'separator') inProjectSection = false;
+      else if (PROJECT_SECTIONS.has([...parents, item.label].join(' > '))) inProjectSection = true;
+      if (inProjectSection || item.type === 'separator' || !item.enabled || !item.label) continue;
       const path = [...parents, item.label];
+      const key = path.join(' > ');
       if (item.type === 'submenu') {
-        visit(item.submenu ?? [], path);
+        const kept = PROJECT_SUBMENUS[key];
+        visit((item.submenu ?? []).filter((child) => !kept || kept.includes(child.label)), path);
         continue;
       }
-      const key = path.join(' > ');
       // `Services` is an empty submenu, which serializes as a plain item.
       if (parents.length === 0 || item.label === 'Services' || EXCLUDED.has(key)) continue;
       // Two windows can share a title. Number them, so each keeps its own id.
