@@ -46,6 +46,8 @@ const fs = require('fs'), path = require('path');
 const dir = process.argv[process.argv.indexOf('--state-dir') + 1];
 if (fs.existsSync(path.join(dir, 'broken'))) { console.error('[nimbalyst-node] cannot open the database: disk I/O error'); process.exit(1); }
 const lock = new (require('node:sqlite').DatabaseSync)(path.join(dir, 'host.lock'));
+// Kept reachable, as the real host keeps its own: a connection that is garbage collected closes and lets the lock go.
+globalThis.hostLock = lock;
 try { lock.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;'); } catch (e) { console.error('[nimbalyst-node] another host owns the state directory'); process.exit(1); }
 ${LEASH(control, 'host')}
 const server = require('net').createServer((s) => { s.on('error', () => {}); s.end(); });
