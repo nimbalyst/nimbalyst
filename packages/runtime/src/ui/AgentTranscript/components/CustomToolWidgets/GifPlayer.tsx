@@ -15,6 +15,8 @@ interface GifPlayerProps {
   alt?: string;
   /** Additional CSS class for the container */
   className?: string;
+  /** Additional CSS class for the picture itself, without the controls */
+  canvasClassName?: string;
 }
 
 interface DecodedFrame {
@@ -74,7 +76,7 @@ function decodeGif(buffer: ArrayBuffer, canvas: HTMLCanvasElement): DecodedFrame
     const composited = compCtx.getImageData(0, 0, width, height);
     decoded.push({
       imageData: composited,
-      delay: Math.max(frame.delay * 10, 20), // gifuct delay is in 1/100s; minimum 20ms
+      delay: frame.delay > 10 ? frame.delay : 100, // already in ms; browsers play missing or 0-10ms delays as 100ms
     });
 
     // Handle disposal method for next frame
@@ -91,7 +93,7 @@ function decodeGif(buffer: ArrayBuffer, canvas: HTMLCanvasElement): DecodedFrame
   return decoded;
 }
 
-export const GifPlayer: React.FC<GifPlayerProps> = ({ src, alt, className }) => {
+export const GifPlayer: React.FC<GifPlayerProps> = ({ src, alt, className, canvasClassName }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [frames, setFrames] = useState<DecodedFrame[]>([]);
   const [currentFrame, setCurrentFrame] = useState(0);
@@ -173,7 +175,8 @@ export const GifPlayer: React.FC<GifPlayerProps> = ({ src, alt, className }) => 
     let frameIndex = currentFrame;
 
     const tick = (now: number) => {
-      const delta = now - lastTimeRef.current;
+      // Frames stop while the window is hidden; don't race through that time on return.
+      const delta = Math.min(now - lastTimeRef.current, 100);
       lastTimeRef.current = now;
       accumulatorRef.current += delta;
 
@@ -230,7 +233,7 @@ export const GifPlayer: React.FC<GifPlayerProps> = ({ src, alt, className }) => 
     <div className={`gif-player flex flex-col ${className || ''}`}>
       <canvas
         ref={canvasRef}
-        className="max-w-full h-auto block"
+        className={`max-w-full h-auto block ${canvasClassName || ''}`.trim()}
         role="img"
         aria-label={alt || 'Animated GIF'}
         style={{ display: loading ? 'none' : 'block' }}
