@@ -4,7 +4,7 @@ import { basename, dirname, resolve } from 'path';
 /** Whether two paths in one folder have names that differ only in case or Unicode form. */
 function isSameNameInFolder(sourcePath: string, destinationPath: string): boolean {
   const fold = (path: string) => basename(path).normalize('NFC').toLowerCase();
-  return dirname(sourcePath) === dirname(destinationPath) && fold(sourcePath) === fold(destinationPath);
+  return resolve(dirname(sourcePath)) === resolve(dirname(destinationPath)) && fold(sourcePath) === fold(destinationPath);
 }
 
 /**
@@ -18,18 +18,19 @@ function isSameNameInFolder(sourcePath: string, destinationPath: string): boolea
  * file, and renaming one hard link onto another moves nothing.
  */
 export async function isBlockedByExistingPath(sourcePath: string, destinationPath: string): Promise<boolean> {
-  const source = resolve(sourcePath);
-  const destination = resolve(destinationPath);
-  if (source === destination) return false;
+  if (sourcePath === destinationPath) return false;
+  // bigint: inode numbers above 2^53 round to the same JavaScript number.
+  let destination;
   try {
-    // bigint: inode numbers above 2^53 round to the same JavaScript number.
-    const destinationStats = await lstat(destination, { bigint: true });
-    if (!isSameNameInFolder(source, destination)) return true;
-    const sourceStats = await lstat(source, { bigint: true });
-    return !(sourceStats.dev === destinationStats.dev && sourceStats.ino === destinationStats.ino);
+    destination = await lstat(destinationPath, { bigint: true });
   } catch (error) {
-    // Only a missing destination is free. A missing source fails in rename().
-    const { code, path } = error as NodeJS.ErrnoException;
-    return !(code === 'ENOENT' && path === destination);
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+  if (!isSameNameInFolder(sourcePath, destinationPath)) return true;
+  try {
+    const source = await lstat(sourcePath, { bigint: true });
+    return !(source.dev === destination.dev && source.ino === destination.ino);
+  } catch {
+    return true;
   }
 }

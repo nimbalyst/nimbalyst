@@ -44,7 +44,7 @@ describe('isBlockedByExistingPath', () => {
 
     // Two inode numbers that become equal when read as JavaScript numbers.
     const stubInodes = (first: bigint, second: bigint) => {
-      const inodes = [first, second];
+      const inodes = [first, second]; // destination, then source
       vi.mocked(lstat).mockImplementation((async (_path: string, options?: { bigint?: boolean }) => {
         const ino = inodes.shift()!;
         return options?.bigint ? { dev: 1n, ino } : { dev: 1, ino: Number(ino) };
@@ -60,6 +60,14 @@ describe('isBlockedByExistingPath', () => {
       stubInodes(1152921500312624262n, 1152921500312624264n);
       expect(await isBlockedByExistingPath(join(root, 'a', 'notes.md'), join(root, 'a', 'Notes.md'))).toBe(true);
     });
+  });
+
+  it.skipIf(process.platform === 'win32')('looks up a path through a linked folder as the disk does', async () => {
+    // `link/..` is the parent of the link's target, not the folder holding the link.
+    await mkdir(join(root, 'b', 'sub'));
+    await writeFile(join(root, 'b', 'notes.md'), 'from b');
+    await symlink(join(root, 'b', 'sub'), join(root, 'a', 'link'));
+    expect(await isBlockedByExistingPath(`${root}/a/link/../notes.md`, join(root, 'a', 'notes.md'))).toBe(true);
   });
 
   it('allows a move to a free name', async () => {
