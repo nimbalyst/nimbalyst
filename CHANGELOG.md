@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- The “Permission Options” tooltip is no longer cut off by the tool approval card.
 - Remote hosts (alpha): an answered question or plan card on a host session could show "Closed" for a moment before its result. It now goes from "Answer sent" to the result, except for an answer given from another device against a host installed before this change.
 - `/restart` resumes the session that requested it even if you switch sessions or leave Nimbalyst before it quits.
 - A link to a local video file, alone on its line, now plays inline in markdown documents instead of showing "This video cannot be played here".
