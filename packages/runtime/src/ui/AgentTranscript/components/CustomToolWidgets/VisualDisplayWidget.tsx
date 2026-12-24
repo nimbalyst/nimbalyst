@@ -527,7 +527,8 @@ const ImageDisplay: React.FC<{
   description?: string;
   readFile?: ReadFile;
   className?: string;
-}> = ({ image, description, readFile, className }) => {
+  gifClassName?: string;
+}> = ({ image, description, readFile, className, gifClassName }) => {
   const { imageData, loading, error, setError } = useImageSource(image, readFile);
   const height = useRememberedImageHeight(image.path || null);
 
@@ -558,6 +559,7 @@ const ImageDisplay: React.FC<{
             src={imageData}
             alt={description || 'Animated GIF'}
             className="max-w-full"
+            canvasClassName={gifClassName}
           />
         ) : (
           <img
@@ -765,6 +767,8 @@ const ImageGallery: React.FC<{
                   description={item.description}
                   readFile={readFile}
                   className={isSingleImage ? 'mx-auto max-h-[22rem] w-auto object-contain' : ''}
+                  // Same 22rem in total: the player's controls need the rest.
+                  gifClassName={isSingleImage ? 'mx-auto max-h-[19.5rem] w-auto object-contain' : ''}
                 />
               </div>
               <div className="p-2 bg-nim-secondary text-xs text-nim-muted truncate">{item.description}</div>
