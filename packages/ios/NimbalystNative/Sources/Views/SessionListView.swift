@@ -21,7 +21,28 @@ public struct SessionListView: View {
     @State private var expandedGroupKeys: Set<String> = []
     /// Meta-agent groups the user has closed (default expanded, mirroring desktop).
     @State private var collapsedMetaAgents: Set<String> = []
-    @State private var selectedTab: ProjectTab = .sessions
+    /// The tab the user left this project on; `selectedTab` is what it can show of it.
+    private let preferredTab: ProjectTab
+    private let onChooseTab: (ProjectTab) -> Void
+    private let hasWaitingSession: Bool
+    private let isWide: Bool
+    private let capsuleStatus: ProjectCapsuleStatus
+    private let onShowProjects: () -> Void
+    /// The list's measured width and the layout it was measured in.
+    @State private var measuredColumn: (width: CGFloat, isWide: Bool)?
+
+    /// Flips once the columns have settled after a change of layout. Before iOS 26
+    /// the toolbar decides what overflows while they still move and never looks
+    /// again, which can send the project button to the overflow menu; turned back
+    /// quickly, it can lose every item. New items make it look again.
+    @State private var toolbarRebuild = false
+    @State private var toolbarSettling = ToolbarSettling()
+
+    /// While rotating, the last measurement belongs to the other layout.
+    private var columnWidth: CGFloat {
+        guard let measuredColumn, measuredColumn.isWide == isWide, !isWide || measuredColumn.width <= 400 else { return 300 }
+        return measuredColumn.width
+    }
     /// The live project row: the Wiki tab follows config sync after the project was chosen.
     @StateObject private var liveProject = ProjectRowObserver()
     #if canImport(UIKit)
@@ -29,8 +50,14 @@ public struct SessionListView: View {
     #endif
     private var currentProject: Project { liveProject.project ?? project }
 
-    public init(project: Project, selection: Binding<WorkspaceSelection?>, hostDeviceId: String? = nil, includeUnattributedSessions: Bool = false) {
+    init(project: Project, tab: ProjectTab, onChooseTab: @escaping (ProjectTab) -> Void, selection: Binding<WorkspaceSelection?>, hostDeviceId: String? = nil, includeUnattributedSessions: Bool = false, hasWaitingSession: Bool, isWide: Bool, capsuleStatus: ProjectCapsuleStatus, onShowProjects: @escaping () -> Void) {
         self.project = project
+        preferredTab = tab
+        self.onChooseTab = onChooseTab
+        self.hasWaitingSession = hasWaitingSession
+        self.isWide = isWide
+        self.capsuleStatus = capsuleStatus
+        self.onShowProjects = onShowProjects
         self.hostDeviceId = hostDeviceId
         self.includeUnattributedSessions = includeUnattributedSessions
         _selection = selection
@@ -38,10 +65,7 @@ public struct SessionListView: View {
 
     @State private var searchText = ""
     @State private var fileSearchText = ""
-    /// Search lives behind a header button: system search fields pin to the
-    /// column bottom (or float over the window on iOS 26) and cover rows.
     @State private var isSearchPresented = false
-    @FocusState private var searchFieldFocused: Bool
     @State private var isCreatingSession = false
     @State private var pendingCreationRequests: Set<String> = []
 
@@ -99,33 +123,15 @@ public struct SessionListView: View {
     }
 
     public var body: some View {
+        // Loading and empty states are smaller than the column; the frame keeps the bar at its foot.
         VStack(spacing: 0) {
-            if isSearchPresented {
-                InlineSearchField(
-                    prompt: selectedTab == .sessions ? "Search sessions" : selectedTab == .wiki ? "Search pages" : "Search files",
-                    text: selectedTab == .sessions ? $searchText : $fileSearchText,
-                    focused: $searchFieldFocused,
-                    onDismiss: dismissSearch
-                )
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-            }
-
-            // The session list scrolls the tab picker away with its rows, so a
-            // short landscape sidebar is not spent on fixed chrome.
             switch selectedTab {
             case .sessions:
                 sessionListContent
             case .files:
-                tabPicker
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
                 DocumentListView(project: project, selection: $selection, searchText: $fileSearchText)
                     .environmentObject(appState)
             case .wiki:
-                tabPicker
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
                 if let folder = currentProject.localWikiFolder {
                     WikiTreeView(project: currentProject, folder: folder, selection: $selection, searchText: $fileSearchText)
                         .environmentObject(appState)
@@ -133,32 +139,55 @@ public struct SessionListView: View {
                     Spacer()
                 }
             case .team:
-                tabPicker
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
                 #if canImport(UIKit)
                 TeamPagesList(model: teamMapping, selection: $selection)
                 #endif
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // The toolbar starts a little inside a landscape phone's cutout inset.
+        .onGeometryChange(for: CGFloat.self) { $0.size.width + min($0.safeAreaInsets.leading, 24) } action: { measuredColumn = ($0, isWide) }
+        // An inset, not an overlay: the lists scroll under the bar and still
+        // bring their last row and page loader above it.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            ProjectBottomBar(
+                tabs: tabs,
+                selectedTab: selectedTab,
+                hasWaitingSession: hasWaitingSession,
+                isWide: isWide,
+                onSelect: { if $0 != selectedTab { onChooseTab($0) } },
+                searchText: selectedTab == .sessions ? $searchText : $fileSearchText,
+                isSearching: $isSearchPresented
+            )
+        }
+        // Only its own search lifts the bar. For the composer beside it the bar
+        // stays put, or it would cover what the keyboard leaves of a landscape sidebar.
+        .ignoresSafeArea(isSearchPresented ? [] : .keyboard, edges: .bottom)
+        // The capsule is the title on screen. The name stays the bar's title for
+        // a session's Back button.
         .navigationTitle(project.name)
+        .toolbar(removing: .title)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .task(id: project.id) { liveProject.observe(project.id, in: appState.databaseManager) }
-        .onChange(of: currentProject.localWikiFolder == nil) { _, noWiki in
-            if noWiki && selectedTab == .wiki { selectedTab = .files }
-        }
         #if canImport(UIKit)
         .task(id: currentProject.gitRemoteHash) { await teamMapping.load(project: currentProject, appState: appState) }
-        .onChange(of: teamMapping.showsTeamTab) { _, hasTeam in
-            if !hasTeam && selectedTab == .team { selectedTab = .sessions }
-        }
         #endif
-        .onChange(of: selectedTab) { _, _ in
-            selection = nil
+        .onChange(of: selectedTab) { _, tab in
+            // The bar has no way out of search on a tab without it.
+            if !tab.isSearchable { dismissSearch() }
         }
         .toolbar { toolbarContent }
+        .task(id: isWide) {
+            if #available(iOS 26.0, macOS 26.0, *) { return }
+            guard toolbarSettling.needsRebuild(isWide: isWide) else { return }
+            try? await Task.sleep(for: .milliseconds(700))
+            // Another change of layout, or leaving the list, takes over from here.
+            guard !Task.isCancelled else { return }
+            toolbarSettling.rebuilt()
+            toolbarRebuild.toggle()
+        }
         .environment(\.modelCatalog, appState.modelCatalog)
         .sheet(isPresented: $showModelPicker) {
             // "New Session with Model…": a pick creates the session in that model
@@ -235,62 +264,75 @@ public struct SessionListView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
-            HStack(spacing: 12) {
-                #if os(iOS)
-                if let voice = appState.voiceAgent, voice.state != .disconnected {
-                    VoiceStatusPill(state: voice.state)
-                }
-                #endif
-                searchButton
-                if selectedTab == .sessions && (model.facets.hasPhaseData || model.facets.hasArchived) {
-                    filterMenu
-                }
-                if selectedTab == .sessions {
-                    creationMenu
-                }
+        if toolbarRebuild { toolbarItems } else { toolbarItems }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarItems: some ToolbarContent {
+        ToolbarItem(placement: .navigation) { capsule }
+        // One item per control, so each gets the toolbar's own full-size target.
+        #if os(iOS)
+        // iOS 18 draws the title beside the capsule although it is removed.
+        // Something else in its place hides it and keeps it for the Back button.
+        if #unavailable(iOS 26.0) {
+            ToolbarItem(placement: .principal) {
+                Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
             }
+        }
+        if let voice = appState.voiceAgent, voiceIsActive {
+            ToolbarItem(placement: .primaryAction) { VoiceStatusPill(state: voice.state) }
+        }
+        #endif
+        if showsFilterMenu {
+            ToolbarItem(placement: .primaryAction) { filterMenu }
+        }
+        if selectedTab == .sessions {
+            ToolbarItem(placement: .primaryAction) { creationMenu }
         }
     }
 
-    private var hasTeam: Bool {
-        #if canImport(UIKit)
-        teamMapping.showsTeamTab
+    private var capsule: some View {
+        ProjectCapsule(
+            name: project.name, status: capsuleStatus,
+            maxWidth: ProjectCapsule.maxWidth(
+                column: columnWidth,
+                controls: [voiceIsActive, showsFilterMenu, selectedTab == .sessions].count { $0 },
+                hasSidebarToggle: isWide
+            ),
+            isInSidebar: isWide,
+            action: onShowProjects
+        )
+    }
+
+    private var showsFilterMenu: Bool {
+        selectedTab == .sessions && (model.facets.hasPhaseData || model.facets.hasArchived)
+    }
+
+    private var voiceIsActive: Bool {
+        #if os(iOS)
+        appState.voiceAgent.map { $0.state != .disconnected } ?? false
         #else
         false
         #endif
     }
 
-    private var tabPicker: some View {
-        Picker("Tab", selection: $selectedTab) {
-            ForEach(ProjectTab.available(for: currentProject, hasTeam: hasTeam), id: \.self) { tab in
-                Text(tab.rawValue).tag(tab)
-            }
-        }
-        .pickerStyle(.segmented)
-    }
+    private var tabs: [ProjectTab] { ProjectTab.available(for: currentProject, hasTeam: hasTeam) }
+    private var selectedTab: ProjectTab { ProjectTab.resolve(preferredTab, in: tabs) }
 
-    private var searchButton: some View {
-        Button {
-            if isSearchPresented {
-                dismissSearch()
-            } else {
-                withAnimation(.easeOut(duration: 0.15)) { isSearchPresented = true }
-                searchFieldFocused = true
-            }
-        } label: {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(isSearchPresented ? NimbalystColors.primary : .secondary)
-        }
-        .accessibilityLabel(isSearchPresented ? "Close search" : "Search")
-        .accessibilityIdentifier("sidebar-search-button")
+    private var hasTeam: Bool {
+        #if canImport(UIKit)
+        // The team directory answers over the network. A project left on Team
+        // waits there for it instead of opening elsewhere and jumping back.
+        teamMapping.showsTeamTab || (preferredTab == .team && !teamMapping.isChecked)
+        #else
+        false
+        #endif
     }
 
     private func dismissSearch() {
-        searchFieldFocused = false
         searchText = ""
         fileSearchText = ""
-        withAnimation(.easeOut(duration: 0.15)) { isSearchPresented = false }
+        isSearchPresented = false
     }
 
     private var isFiltering: Bool { phaseFilter != .all || showArchived }
@@ -324,10 +366,6 @@ public struct SessionListView: View {
 
     @ViewBuilder
     private var sessionListRows: some View {
-        tabPicker
-            .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-
         // Scrolling back up past the window's head re-attaches the page that was
         // dropped, so trimming is invisible rather than a dead end at the top.
         if model.canLoadPrevious {
@@ -1009,5 +1047,22 @@ public struct SessionListView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             isCreatingSession = false
         }
+    }
+}
+
+/// Whether the toolbar still has to be rebuilt for a change of layout. A rebuild
+/// that a newer change or leaving the list cancelled stays due.
+struct ToolbarSettling {
+    private var isWide: Bool?
+    private var isDue = false
+
+    mutating func needsRebuild(isWide: Bool) -> Bool {
+        if let last = self.isWide, last != isWide { isDue = true }
+        self.isWide = isWide
+        return isDue
+    }
+
+    mutating func rebuilt() {
+        isDue = false
     }
 }

@@ -4,44 +4,82 @@ import GRDB
 
 /// Displays the list of projects (workspace paths) synced from the desktop app.
 /// Uses GRDB ValueObservation for reactive updates when the database changes.
-public struct ProjectListView: View {
+///
+/// The same list is the whole screen when no project is chosen, the sidebar
+/// column in the wide layout, and the drawer over a project in the compact one.
+struct ProjectListView: View {
+    enum Placement { case screen, sidebar, drawer }
+
     @EnvironmentObject var appState: AppState
+    @ObservedObject var navigation: WorkspaceNavigationState
+    let placement: Placement
+    let activity: [String: ProjectActivity]
+    let onSelectProject: (Project) -> Void
+
     @State private var projects: [Project] = []
     @State private var cancellable: AnyDatabaseCancellable?
     @State private var observationState: IndexLoadState = .loading
-    @State private var accountSwitchError: String?
+    @State private var searchText = ""
+    @State private var isSearching = false
+    @FocusState private var searchFocused: Bool
 
-    private let onSelectProject: (Project) -> Void
-
-    public init(onSelectProject: @escaping (Project) -> Void) {
-        self.onSelectProject = onSelectProject
+    private var listedProjects: [Project] {
+        let query = searchText.trimmingCharacters(in: .whitespaces)
+        let matches = query.isEmpty ? projects : projects.filter { $0.name.localizedCaseInsensitiveContains(query) }
+        return ProjectDrawerOrder.sorted(matches, activity: activity)
     }
 
-    public var body: some View {
-        List {
+    var body: some View {
+        VStack(spacing: 0) {
+            if placement == .drawer { drawerHeader }
+            projectList
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            ProjectListFooter(navigation: navigation)
+                .background {
+                    if placement == .drawer { NimbalystColors.backgroundSecondary.ignoresSafeArea() }
+                }
+        }
+        .onAppear { startObserving() }
+        .onChange(of: appState.databaseManager.map(ObjectIdentifier.init)) {
+            projects = []
+            startObserving()
+        }
+        .onDisappear {
+            cancellable?.cancel()
+        }
+    }
+
+    @ViewBuilder
+    private var projectList: some View {
+        let list = List {
             Section {
-                ForEach(projects) { project in
+                ForEach(listedProjects) { project in
                     Button {
                         onSelectProject(project)
                     } label: {
-                        ProjectRow(project: project)
-                            .contentShape(Rectangle())
+                        ProjectRow(
+                            project: project,
+                            isCurrent: project.id == navigation.project?.id,
+                            lastTab: navigation.lastTab(for: project.id),
+                            activity: activity[project.id]
+                        )
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("project-row-\(project.name)")
+                    .listRowSeparator(placement == .drawer ? .hidden : .automatic)
+                    .listRowInsets(placement == .drawer ? EdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20) : nil)
+                    .listRowBackground(rowBackground(for: project))
                 }
             } header: {
-                brandingHeader
-                    .textCase(nil)
-                    .listRowInsets(EdgeInsets())
+                if placement != .drawer {
+                    brandingHeader
+                        .textCase(nil)
+                        .listRowInsets(EdgeInsets())
+                }
             }
         }
-        #if os(iOS)
-        .listStyle(.insetGrouped)
-        #endif
-        .navigationTitle("Nimbalyst")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
         .refreshable {
             startObserving()
             appState.requestSync()
@@ -57,44 +95,84 @@ public struct ProjectListView: View {
                 )
             }
         }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                accountSwitcher
+        if placement == .drawer {
+            list
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+        } else {
+            list
+                #if os(iOS)
+                .listStyle(.insetGrouped)
+                #endif
+                .navigationTitle("Nimbalyst")
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .toolbar {
+                    if placement == .sidebar {
+                        ToolbarItem(placement: .primaryAction) {
+                            Button { navigation.isProjectListPresented = false } label: {
+                                Image(systemName: "xmark")
+                            }
+                            .accessibilityLabel("Close projects")
+                            .accessibilityIdentifier("project-list-close")
+                        }
+                    }
+                }
+        }
+    }
+
+    @ViewBuilder
+    private func rowBackground(for project: Project) -> some View {
+        if project.id == navigation.project?.id {
+            if placement == .drawer {
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(NimbalystColors.primary.opacity(0.16))
+                    .padding(.horizontal, 8)
+            } else {
+                NimbalystColors.primary.opacity(0.16)
             }
+        } else if placement == .drawer {
+            Color.clear
+        } else {
             #if os(iOS)
-            ToolbarItem(placement: .topBarLeading) {
-                NavigationLink(value: "settings") {
-                    Image(systemName: "gearshape")
-                }
-            }
-            #else
-            ToolbarItem {
-                NavigationLink(value: "settings") {
-                    Image(systemName: "gearshape")
-                }
-            }
+            Color(uiColor: .secondarySystemGroupedBackground)
             #endif
         }
-        .navigationDestination(for: String.self) { value in
-            if value == "settings" {
-                SettingsView()
+    }
+
+    private var drawerHeader: some View {
+        HStack(spacing: 8) {
+            if isSearching {
+                TextField("Search projects", text: $searchText)
+                    .focused($searchFocused)
+                    .submitLabel(.search)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .onAppear { searchFocused = true }
+            } else {
+                Text("Projects")
+                    .font(.title3.bold())
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
             }
+            Button {
+                isSearching.toggle()
+                searchText = ""
+            } label: {
+                Image(systemName: isSearching ? "xmark" : "magnifyingglass")
+                    .font(.system(size: 17))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isSearching ? "Close project search" : "Search projects")
         }
-        .alert("Could Not Switch Accounts", isPresented: Binding(
-            get: { accountSwitchError != nil },
-            set: { if !$0 { accountSwitchError = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(accountSwitchError ?? "")
-        }
-        .task(id: appState.databaseManager.map(ObjectIdentifier.init)) {
-            projects = []
-            startObserving()
-        }
-        .onDisappear {
-            cancellable?.cancel()
-        }
+        .padding(.leading, 20)
+        .padding(.trailing, 6)
     }
 
     private var brandingHeader: some View {
@@ -135,30 +213,6 @@ public struct ProjectListView: View {
     }
     #endif
 
-    private var accountSwitcher: some View {
-        Menu {
-            ForEach(appState.accounts) { account in
-                Button {
-                    do {
-                        try appState.switchAccount(to: account.id)
-                    } catch {
-                        accountSwitchError = error.localizedDescription
-                    }
-                } label: {
-                    if account.id == appState.activeAccountId {
-                        Label(account.email, systemImage: "checkmark")
-                    } else {
-                        Text(account.email)
-                    }
-                }
-                .disabled(account.id == appState.activeAccountId)
-            }
-        } label: {
-            Image(systemName: "person.crop.circle")
-                .accessibilityLabel("Switch account")
-        }
-    }
-
     private func startObserving() {
         cancellable?.cancel()
         observationState = .loading
@@ -170,14 +224,16 @@ public struct ProjectListView: View {
                 .fetchAll(db)
         }
 
+        // Immediate, so the drawer slides in with its rows already there.
         cancellable = observation.start(
             in: db.writer,
+            scheduling: .immediate,
             onError: { error in
                 observationState = .failed
                 print("Project observation error: \(error)")
             },
             onChange: { newProjects in
-                withAnimation {
+                withAnimation(projects.isEmpty ? nil : .default) {
                     projects = newProjects
                     observationState = .loaded
                 }
@@ -188,26 +244,82 @@ public struct ProjectListView: View {
 
 struct ProjectRow: View {
     let project: Project
+    var isCurrent = false
+    /// Where the project was left, or nil when it has not been opened yet.
+    var lastTab: ProjectTab?
+    var activity: ProjectActivity?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var subtitle: String {
+        var parts: [String] = []
+        if let lastTab {
+            parts.append((lastTab == .wiki && project.localWikiFolder == nil ? .files : lastTab).rawValue)
+        }
+        if project.sessionCount > 0 {
+            parts.append("\(project.sessionCount) session\(project.sessionCount == 1 ? "" : "s")")
+        }
+        return parts.joined(separator: " · ")
+    }
 
     var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(project.name)
-                    .font(.body)
-                    .foregroundStyle(.primary)
-                if project.sessionCount > 0 {
-                    Text("\(project.sessionCount) session\(project.sessionCount == 1 ? "" : "s")")
-                        .font(.caption)
+        // The largest text sizes need the full width for the name, so the state moves below it.
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+        layout {
+            title
+                .frame(maxWidth: .infinity, alignment: .leading)
+            state.fixedSize()
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+    }
+
+    private var title: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(project.name)
+                .font(.body.weight(.medium))
+                .foregroundStyle(.primary)
+            if !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// Waiting and running replace the time: they say more about now than it does.
+    @ViewBuilder
+    private var state: some View {
+        let waiting = activity?.waiting ?? 0
+        let running = activity?.running ?? 0
+        VStack(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing, spacing: 4) {
+            if waiting > 0 {
+                HStack(spacing: 5) {
+                    AttentionDot()
+                    Text("\(waiting) waiting")
+                }
+                .foregroundStyle(.orange)
+            }
+            if running > 0 {
+                HStack(spacing: 5) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(NimbalystColors.success)
+                        .accessibilityHidden(true)
+                    Text("\(running)")
+                        .accessibilityLabel("\(running) running")
+                }
+                .foregroundStyle(NimbalystColors.success)
+            }
+            if waiting == 0 && running == 0 {
+                if let lastUpdated = project.lastUpdatedAt {
+                    Text(RelativeTimestamp.format(epochMs: lastUpdated))
+                        .fontWeight(.regular)
                         .foregroundStyle(.secondary)
                 }
             }
-            Spacer()
-            if let lastUpdated = project.lastUpdatedAt {
-                Text(RelativeTimestamp.format(epochMs: lastUpdated))
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
         }
-        .padding(.vertical, 4)
+        .font(.caption.weight(.semibold))
     }
 }

@@ -160,6 +160,33 @@ enum ProjectTab: String, CaseIterable {
         if hasTeam { tabs.append(.team) }
         return tabs
     }
+
+    /// The tab to show for the one the project was left on, which it may have lost since.
+    static func resolve(_ preferred: ProjectTab, in available: [ProjectTab]) -> ProjectTab {
+        if available.contains(preferred) { return preferred }
+        return preferred == .wiki ? .files : .sessions
+    }
+
+    var symbol: String {
+        switch self {
+        case .sessions: return "bubble.left"
+        case .files: return "doc.text"
+        case .wiki: return "book"
+        case .team: return "person.2"
+        }
+    }
+
+    /// The Team tab lists at most two console pages.
+    var isSearchable: Bool { self != .team }
+
+    var searchPrompt: String {
+        switch self {
+        case .sessions: return "Search sessions"
+        case .files: return "Search files"
+        case .wiki: return "Search pages"
+        case .team: return ""
+        }
+    }
 }
 
 // MARK: - WorkstreamSection

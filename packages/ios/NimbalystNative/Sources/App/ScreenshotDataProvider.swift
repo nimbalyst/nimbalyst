@@ -13,6 +13,7 @@ public struct ScreenshotDataProvider {
         try insertSessions(db)
         if historyCount > 0 { try insertRetainedHistory(db, count: min(historyCount, 10_000)) }
         try insertMessages(db)
+        try insertWiki(db)
         try db.refreshAllProjectStats()
         return db
     }
@@ -37,7 +38,7 @@ public struct ScreenshotDataProvider {
     private static func insertProjects(_ db: DatabaseManager) throws {
         let projects = [
             Project(id: "/Users/demo/sources/nimbalyst", name: "nimbalyst", sessionCount: 0, sortOrder: 0),
-            Project(id: "/Users/demo/sources/api-server", name: "api-server", sessionCount: 0, sortOrder: 1),
+            Project(id: "/Users/demo/sources/api-server", name: "api-server", sessionCount: 0, sortOrder: 1, localWikiFolder: "wiki"),
             Project(id: "/Users/demo/sources/design-system", name: "design-system", sessionCount: 0, sortOrder: 2),
             Project(id: "/Users/demo/sources/mobile-app", name: "mobile-app", sessionCount: 0, sortOrder: 3),
         ]
@@ -63,6 +64,7 @@ public struct ScreenshotDataProvider {
                 provider: "claude-code",
                 model: "claude-sonnet-4-5-20250929",
                 mode: "agent",
+                phase: "implementing",
                 contextTokens: 42_000,
                 contextWindow: 100_000,
                 createdAt: now - 2 * hour,
@@ -91,6 +93,7 @@ public struct ScreenshotDataProvider {
                 provider: "claude-code",
                 model: "claude-sonnet-4-5-20250929",
                 mode: "agent",
+                phase: "complete",
                 contextTokens: 78_000,
                 contextWindow: 100_000,
                 createdAt: now - 1 * day - 3 * hour,
@@ -116,6 +119,7 @@ public struct ScreenshotDataProvider {
                 provider: "claude-code",
                 model: "claude-sonnet-4-5-20250929",
                 mode: "planning",
+                phase: "planning",
                 contextTokens: 91_000,
                 contextWindow: 100_000,
                 createdAt: now - 3 * day,
@@ -197,6 +201,8 @@ public struct ScreenshotDataProvider {
                 provider: "claude-code",
                 model: "claude-opus-4-6",
                 mode: "agent",
+                // Waiting on the user: the drawer pins this project and the capsule shows a dot.
+                isExecuting: true,
                 hasQueuedPrompts: true,
                 createdAt: now - 5 * day,
                 updatedAt: now - 5 * day + 2 * hour
@@ -256,6 +262,7 @@ public struct ScreenshotDataProvider {
                 provider: "claude-code",
                 model: "claude-sonnet-4-5-20250929",
                 mode: "agent",
+                isExecuting: true,
                 createdAt: now - 1 * day,
                 updatedAt: now - 1 * day + 2 * hour
             ),
@@ -275,6 +282,33 @@ public struct ScreenshotDataProvider {
         for session in allSessions {
             try db.upsertSession(session)
         }
+    }
+
+    // MARK: - Local wiki (api-server)
+
+    /// The one demo project with a Wiki tab, so tab counts differ between projects.
+    private static func insertWiki(_ db: DatabaseManager) throws {
+        let now = currentEpochMs()
+        let pages = [
+            ("Home.md", "Home"),
+            ("Architecture.md", "Architecture"),
+            ("Architecture/Event ingestion.md", "Event ingestion"),
+            ("Architecture/Request pipeline.md", "Request pipeline"),
+            ("Architecture/Storage.md", "Storage"),
+            ("Decisions.md", "Decisions"),
+            ("Decisions/Rate limits per key.md", "Rate limits per key"),
+            ("Runbook.md", "Runbook"),
+        ]
+        try db.upsertDocuments(pages.map { path, title in
+            SyncedDocument(
+                id: "wiki-\(title)",
+                projectId: "/Users/demo/sources/api-server",
+                relativePath: "wiki/\(path)",
+                title: title,
+                lastModifiedAt: now - 3_600_000,
+                contentDecrypted: "# \(title)\n\nNotes for the api-server team.\n"
+            )
+        })
     }
 
     // MARK: - Messages (for showcase session)

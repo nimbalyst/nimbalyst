@@ -13,9 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+- The iOS app has new project navigation. Inside a project, a project capsule at the top left opens a drawer of your projects (tap it or swipe from the left edge) showing how many sessions are running or waiting in each, with the computer indicator, account menu and Settings at the bottom. A floating bottom bar replaces the Sessions / Files / Wiki / Team control and holds search. Each project reopens on the tab you last chose, and the app reopens the last project. On iPad and wide landscape the project list opens in the sidebar instead of a drawer.
 
 ### Fixed
 <!-- Bug fixes go here -->
+- iPhone: turning to landscape a second time hid the session sidebar, because the automatic collapse was saved as your sidebar choice. The choice is now saved only after it has lasted in the wide layout. A phone that already saved it needs the sidebar shown once.
 
 ### Removed
 <!-- Removed features go here -->

@@ -315,8 +315,14 @@ public struct MainNavigationView: View {
     @State private var showVoiceSettings = false
     @ObservedObject private var notificationManager = NotificationManager.shared
 
-    public init(project: Project? = nil) {
-        _navigation = StateObject(wrappedValue: WorkspaceNavigationState(project: project))
+    public init(project: Project? = nil, defaults: UserDefaults = .standard) {
+        _navigation = StateObject(wrappedValue: {
+            let navigation = WorkspaceNavigationState(project: project, defaults: defaults)
+            #if DEBUG
+            navigation.isProjectListPresented = CommandLine.arguments.contains("--project-list-open")
+            #endif
+            return navigation
+        }())
     }
 
     public var body: some View {
@@ -346,12 +352,6 @@ public struct MainNavigationView: View {
         }
         #if os(iOS)
         .background { VoiceNavigationObserver(navigation: navigation) }
-        .overlay(alignment: .bottom) {
-            if let voice = appState.voiceAgent, (voice.state != .disconnected || voice.connectionError != nil) {
-                VoiceOverlay(voiceAgent: voice)
-                    .padding(.bottom, 8)
-            }
-        }
         #endif
         .onChange(of: notificationManager.pendingSessionId) { _, newValue in
             guard let sessionId = newValue else { return }
