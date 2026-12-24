@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Dragging a file onto a folder that already holds a file with the same name no longer replaces that file
 - "Start Fresh" after a failed database start now removes the database the app opened when a custom data folder is set
 - Code blocks fenced with four or more backticks open and save correctly, instead of breaking apart or writing "undefined" into the file
 - A Claude settings file that cannot be read is no longer replaced when Nimbalyst saves a permission or env var, so its hooks and rules are kept
