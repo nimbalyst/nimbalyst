@@ -24,6 +24,7 @@ import {
   dispatchAppActionHref,
   isAppActionHref,
 } from '../../../utils/appActionLinks';
+import { isAudioFileLink } from '../../../utils/markdownFilePathCandidates';
 import { copyToClipboard } from '../../../utils/clipboard';
 import { MaterialSymbol } from '../../icons/MaterialSymbol';
 
@@ -636,7 +637,7 @@ export function resolveTranscriptFileTargetFromHref(href?: string): TranscriptFi
     // when it has the shape a bare path needs to be autolinked. It stays
     // relative, like an autolinked path: the host joins it to the session's
     // directory. A relative remainder of the marker above is not such a link.
-    if (hasAbsPathMarker || !isAutolinkableFilePath(cleanedPath)) return null;
+    if (hasAbsPathMarker || (!isAutolinkableFilePath(cleanedPath) && !isAudioFileLink(cleanedPath))) return null;
     cleanedPath = collapseDotSegments(cleanedPath);
   }
 

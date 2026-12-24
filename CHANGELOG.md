@@ -99,6 +99,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - File links in a meta-agent session's transcript open the file instead of doing nothing
 - Relative file links in a transcript, such as `docs/plan.md`, open the file
 - Answering a tool permission no longer brings back the session's waiting-for-input badge, and with two permissions open the badge stays on until both are answered
+- Local file links in the desktop Markdown editor open the adjacent file and offer file actions on right-click. WAV, MP3, FLAC, M4A, AAC and OGG recordings open in the default player when no editor handles them.
 - Looping status indicators animate in steps at about 10 frames per second and pause when the window is unfocused or minimized
 - Installing or removing a theme keeps the built-in themes available
 - Double-clicking a local image in the editor opens it in its default app

@@ -151,7 +151,9 @@ import {
 import { setAgentModeSettingsAtom, showPromptAdditionsAtom, hasExternalEditorAtom, externalEditorNameAtom, openInExternalEditorAtom, defaultAgentModelAtom, effortDefaultsAtom, recordEffortChoiceAtom, defaultThinkingModeAtom, chatShowToolCallsAtom, developerModeAtom } from '../../store/atoms/appSettings';
 import { persistSessionMetadataUpdate, supportsEffortLevel, supportsThinkingToggle, parseEffortLevel, resolveThinkingMode, type EffortLevel, type ThinkingMode } from '../../utils/modelUtils';
 import { buildPlanImplementationPrompt, resolvePlanFilePath } from '../../utils/pathUtils';
-import { openTranscriptFile } from '../../utils/resolveTranscriptClickPath';
+import { isAudioFileLink } from '@nimbalyst/runtime/utils/markdownFilePathCandidates';
+import { errorNotificationService } from '../../services/ErrorNotificationService';
+import { openTranscriptFile, resolveTranscriptClickPath } from '../../utils/resolveTranscriptClickPath';
 import { openAgentEditedPage } from '../../utils/agentEditedPage';
 import { saveSessionArchived } from '../../utils/saveSessionArchived';
 import { autoCommitEnabledAtom, setAutoCommitEnabledAtom } from '../../store/atoms/autoCommitAtoms';
@@ -1574,13 +1576,22 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
   }, [provider, sessionId, setIsProcessing, recordProviderUsageActivity]);
 
   const handleFileClick = useCallback((filePath: string, location?: TranscriptFileLocation) => {
-    openTranscriptFile(filePath, location, sessionWorktreePath ?? workspacePath, {
+    const baseDir = sessionWorktreePath ?? workspacePath;
+    const openInEditor = () => openTranscriptFile(filePath, location, baseDir, {
       onFileClick,
       openInWorkspace: (absolutePath) => {
         window.electronAPI.invoke('workspace:open-file', { workspacePath, filePath: absolutePath })
           .catch((error: unknown) => console.error('[SessionTranscript] Failed to open file:', absolutePath, error));
       },
     });
+    if (!isAudioFileLink(filePath)) {
+      openInEditor();
+      return;
+    }
+    const target = resolveTranscriptClickPath(filePath, baseDir);
+    void window.electronAPI.invoke('markdown:file-link', target, baseDir || target, 'open-transcript-audio')
+      .then(handled => { if (!handled) openInEditor(); })
+      .catch((error: unknown) => errorNotificationService.showError('Could not open file', String(error)));
   }, [onFileClick, sessionWorktreePath, workspacePath]);
 
   const setRequestOpenSession = useSetAtom(requestOpenSessionAtom);
