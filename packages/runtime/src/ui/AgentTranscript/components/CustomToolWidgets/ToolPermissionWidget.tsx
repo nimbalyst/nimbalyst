@@ -27,6 +27,11 @@
  */
 
 import React, { useState, useCallback, useMemo } from 'react';
+import {
+  autoUpdate, flip, FloatingPortal, offset, safePolygon, shift,
+  useFloating, useHover, useInteractions, useRole,
+} from '@floating-ui/react';
+import { windowControlsClearance } from '../../../floating/windowControlsClearance';
 import { focusPermissionDeny } from '../focusPermissionDeny';
 import { useAtomValue } from 'jotai';
 import type { CustomToolWidgetProps } from './index';
@@ -165,6 +170,28 @@ export const ToolPermissionWidget: React.FC<CustomToolWidgetProps> = ({
 
   // Local state for UI
   const [showTooltip, setShowTooltip] = useState(false);
+  const { refs, floatingStyles, context } = useFloating({
+    open: showTooltip,
+    onOpenChange: setShowTooltip,
+    placement: 'top-end',
+    whileElementsMounted: autoUpdate,
+    middleware: [
+      offset(8),
+      flip({
+        padding: 8,
+        crossAxis: false,
+        fallbackPlacements: ['bottom-end', 'right-start', 'left-start'],
+        // If no side fits, overlap the header rather than the approval buttons.
+        fallbackStrategy: 'initialPlacement',
+      }),
+      shift({ padding: 8, crossAxis: true }),
+      windowControlsClearance(),
+    ],
+  });
+  const { getReferenceProps, getFloatingProps } = useInteractions([
+    useHover(context, { handleClose: safePolygon({ requireIntent: false }), delay: { close: 120 } }),
+    useRole(context, { role: 'tooltip' }),
+  ]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [hasResponded, setHasResponded] = useState(false);
   const [localResult, setLocalResult] = useState<{ decision: 'allow' | 'deny'; scope: PermissionScope; cancelled?: boolean } | null>(null);
@@ -373,9 +400,10 @@ export const ToolPermissionWidget: React.FC<CustomToolWidgetProps> = ({
   // a "Reconnecting to permission backend..." note instead of an invisible
   // no-op. See `hostUnavailable` below.
 
-  // Show interactive UI for pending request
+  // Hover the icon, but position against the whole card to keep the approval buttons clear.
   return (
     <div
+      ref={refs.setPositionReference}
       data-testid="tool-permission-widget"
       data-state="pending"
       className={`tool-permission-widget rounded-lg overflow-hidden border ${
@@ -414,16 +442,25 @@ export const ToolPermissionWidget: React.FC<CustomToolWidgetProps> = ({
           )}
         </span>
         <span
-          className="relative flex items-center cursor-pointer text-nim-faint hover:text-nim-muted"
-          onMouseEnter={() => setShowTooltip(true)}
-          onMouseLeave={() => setShowTooltip(false)}
+          ref={refs.setReference}
+          {...getReferenceProps()}
+          role="img"
+          aria-label="Permission Options"
+          className="flex items-center cursor-help text-nim-faint hover:text-nim-muted"
         >
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
             <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.5"/>
             <path d="M8 11V8M8 5.5h.01" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
           </svg>
-          {showTooltip && (
-            <div className="absolute bottom-full right-0 mb-2 p-3 w-[300px] rounded-md border border-nim bg-nim-tertiary text-[11px] leading-relaxed text-nim-muted shadow-lg z-[100]">
+        </span>
+        {showTooltip && (
+          <FloatingPortal>
+            <div
+              ref={refs.setFloating}
+              {...getFloatingProps()}
+              style={floatingStyles}
+              className="p-3 w-[300px] max-w-[calc(100vw-16px)] max-h-[45vh] overflow-y-auto [overflow-wrap:anywhere] rounded-md border border-nim bg-nim-tertiary text-[11px] leading-relaxed text-nim-muted shadow-lg z-[100]"
+            >
               <div className="font-semibold text-nim mb-2">
                 Permission Options
               </div>
@@ -451,8 +488,8 @@ export const ToolPermissionWidget: React.FC<CustomToolWidgetProps> = ({
                 Pattern: <span className="font-mono text-[10px] text-nim-faint bg-nim-secondary px-1 py-0.5 rounded">{pattern}</span>
               </div>
             </div>
-          )}
-        </span>
+          </FloatingPortal>
+        )}
       </div>
 
       <div className="p-3 flex flex-col gap-2">
