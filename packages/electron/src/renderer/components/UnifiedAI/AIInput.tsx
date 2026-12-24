@@ -1032,7 +1032,7 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
       const isModUndo = (e.metaKey || e.ctrlKey) && chordKey === 'z' && !e.shiftKey && !e.nativeEvent.isComposing;
       const isModRedo =
         ((e.metaKey || e.ctrlKey) && chordKey === 'z' && e.shiftKey && !e.nativeEvent.isComposing) ||
-        ((e.metaKey || e.ctrlKey) && chordKey === 'y' && !e.nativeEvent.isComposing);
+        ((e.metaKey || e.ctrlKey) && chordKey === 'y' && !e.shiftKey && !e.nativeEvent.isComposing);
       if (isModUndo) {
         e.preventDefault();
         const restored = undo(captureSnapshot());

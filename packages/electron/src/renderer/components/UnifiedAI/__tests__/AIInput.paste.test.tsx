@@ -191,6 +191,9 @@ describe('chords on a Russian layout', () => {
     fireEvent.change(input, { target: { value: 'original edited' } });
     fireEvent.keyDown(input, { key, code: 'KeyZ', ctrlKey: true });
     expect(input.value).toBe('original');
+    // Ctrl+Shift+Y is not redo.
+    fireEvent.keyDown(input, { key: 'Y', code: 'KeyY', ctrlKey: true, shiftKey: true });
+    expect(input.value).toBe('original');
     fireEvent.keyDown(input, { key: shifted, code: 'KeyZ', ctrlKey: true, shiftKey: true });
     expect(input.value).toBe('original edited');
   });
