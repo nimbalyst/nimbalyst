@@ -107,6 +107,18 @@ describe('resumed Claude agents', () => {
     expect(notifications.map(n => n.summary)).toEqual([...(earlier ? [earlier] : []), 'b']);
   });
 
+  it('waits for the result of a run whose completed update beats its start', () => {
+    const { tasks, send, start, finish, notifications } = stream();
+    start('a');
+    finish('a');
+    send('task_updated', 'b', { patch: { status: 'completed' } });
+    start('b');
+    expect(hasRunningTasks(tasks.values())).toBe(true);
+    finish('b');
+    expect(hasRunningTasks(tasks.values())).toBe(false);
+    expect(notifications.map(n => n.summary)).toEqual(['a', 'b']);
+  });
+
   it('does not mistake a reordered end for a restart, or revive a legacy duplicate', () => {
     const { tasks, start, finish, notifications } = stream();
     start('a');

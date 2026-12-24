@@ -17,6 +17,8 @@ import {
 export interface TrackedSystemTask {
   taskId: string;
   runId?: string;
+  /** Opened by an event that beat the run's start; only its notification ends it. */
+  awaitingStart?: boolean;
   description: string;
   taskType?: string;
   status: 'running' | 'completed' | 'failed' | 'stopped';
@@ -238,6 +240,7 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
       prior = {
         taskId: chunk.task_id,
         runId,
+        awaitingStart: true,
         description: prior.description,
         taskType: prior.taskType,
         status: 'running',
@@ -389,7 +392,9 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
     // rewrites how it ended (V1-21).
     const ended = existing.status !== 'running';
     const mapped = mapTaskUpdatedPatchStatus(patch.status);
-    if (!ended && shouldApplyTaskUpdatedStatus(mapped, draining)) {
+    // The same holds before the start: ending the run here would turn its start
+    // into a late duplicate, and nothing would wait for the notification.
+    if (!ended && !existing.awaitingStart && shouldApplyTaskUpdatedStatus(mapped, draining)) {
       existing.status = mapped!;
     }
     if (!ended && typeof patch.error === 'string' && patch.error) existing.summary = patch.error;
