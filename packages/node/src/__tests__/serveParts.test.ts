@@ -2273,6 +2273,9 @@ function processAlive(pid: number): boolean {
 }
 
 describe('host session operations over ssh', () => {
+  // Every wait here polls for a condition and returns as soon as it holds. The default second is too short for a
+  // real ssh child to be spawned, killed and replaced on a loaded machine or a CI runner, so the ceiling is wide.
+  const SSH_WAIT = { timeout: 15_000 };
   let ssh: Awaited<ReturnType<typeof buildSshLab>>;
   beforeAll(async () => { ssh = await buildSshLab(); }, 30_000);
   afterAll(() => ssh?.cleanup());
@@ -2339,7 +2342,7 @@ describe('host session operations over ssh', () => {
     const { projectId } = await c.client.request<{ projectId: string }>({ type: 'registerProject', requestId: 'r', path: lab.projectDir });
     const { sessionId } = await c.client.createSession({ projectId, provider: 'claude-code', requestId: 'c1', initialPrompt: { text: 'first' } });
     c.client.openSession(sessionId);
-    await vi.waitFor(() => expect(c.client.range(sessionId)?.rows.at(-1)?.content).toBe('first: done'));
+    await vi.waitFor(() => expect(c.client.range(sessionId)?.rows.at(-1)?.content).toBe('first: done'), SSH_WAIT);
 
     const call = ssh.calls().at(-1)!;
     expect(call.alias).toBe('devbox');
@@ -2348,14 +2351,14 @@ describe('host session operations over ssh', () => {
     expect(call.command).toMatch(new RegExp(`^'nimbalyst-node' 'bridge' '--nonce' '[0-9a-f]{32}' '--state-dir' '${lab.stateDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'$`));
 
     c.client.close();
-    await vi.waitFor(() => expect(liveSshChildCount()).toBe(0));
+    await vi.waitFor(() => expect(liveSshChildCount()).toBe(0), SSH_WAIT);
     for (const { ssh: sshPid, remote } of ssh.remotes()) {
-      await vi.waitFor(() => expect([processAlive(sshPid), processAlive(remote)]).toEqual([false, false]));
+      await vi.waitFor(() => expect([processAlive(sshPid), processAlive(remote)]).toEqual([false, false]), SSH_WAIT);
     }
     await current.stop();
     await server.close();
     lab.cleanup();
-  });
+  }, 60_000);
 
   it('refuses a socket replaced between its checks and the connection', async () => {
     // Short: a socket path has about a hundred bytes.
@@ -2380,7 +2383,7 @@ describe('host session operations over ssh', () => {
       const exit = runBridge({ stateDir, nonce: 'cd'.repeat(16), stdin, stdout });
       renameSync(join(stateDir, 'other.sock'), socketPath);
       stdin.write('client bytes\n');
-      await vi.waitFor(() => expect(written.split('\n').length).toBeGreaterThan(2));
+      await vi.waitFor(() => expect(written.split('\n').length).toBeGreaterThan(2), SSH_WAIT);
       expect(written.split('\n').slice(0, 2)).toEqual([
         `nimbalyst-bridge nonce=${'cd'.repeat(16)} bridge=1`,
         expect.stringMatching(/error=\{"code":"hostNotOwned","message":".*host\.sock was replaced while connecting/),
@@ -2395,7 +2398,7 @@ describe('host session operations over ssh', () => {
       other.close();
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 
   it('takes --nonce in the bridge only; every other mode refuses it as before', () => {
     const run = (...argv: string[]) => spawnSync(process.execPath, [ssh.bundle, ...argv], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: ssh.root } });
@@ -2492,10 +2495,10 @@ describe('host session operations over ssh', () => {
       const failure = (c.client.status() as { lastFailure?: { message?: string; action?: string } }).lastFailure;
       if (failure && 'action' in failure) expect(failure.message && failure.action).toBeTruthy();
       c.client.close();
-      await vi.waitFor(() => expect(liveSshChildCount()).toBe(0));
+      await vi.waitFor(() => expect(liveSshChildCount()).toBe(0), SSH_WAIT);
     }
     for (const { ssh: sshPid, remote } of ssh.remotes()) {
-      await vi.waitFor(() => expect([processAlive(sshPid), processAlive(remote)]).toEqual([false, false]));
+      await vi.waitFor(() => expect([processAlive(sshPid), processAlive(remote)]).toEqual([false, false]), SSH_WAIT);
     }
     newerServer.close();
     looseServer.close();
@@ -2509,7 +2512,7 @@ describe('host session operations over ssh', () => {
     for (const alias of ['-oProxyCommand=touch PWNED', 'dev box', 'dev;touch PWNED', "dev'box", 'dev$(touch PWNED)', 'dev`id`', 'dev\nbox', '']) {
       const c = labClient(createSshConnect({ alias, env: ssh.env }));
       c.client.start();
-      await vi.waitFor(() => expect(c.client.status()).toMatchObject({ state: 'unreachable', lastFailure: { code: 'invalidRoute' } }));
+      await vi.waitFor(() => expect(c.client.status()).toMatchObject({ state: 'unreachable', lastFailure: { code: 'invalidRoute' } }), SSH_WAIT);
       c.client.close();
     }
     // Refused before anything ran.
@@ -2535,12 +2538,12 @@ describe('host session operations over ssh', () => {
     c.client.close();
     // The remote shell ran in `home`; an unquoted word would have run `touch` there.
     for (const where of [root, home, process.cwd()]) expect(readdirSync(where).filter((name) => name.startsWith('PWNED'))).toEqual([]);
-    await vi.waitFor(() => expect(liveSshChildCount()).toBe(0));
+    await vi.waitFor(() => expect(liveSshChildCount()).toBe(0), SSH_WAIT);
     await current.stop();
     await server.close();
     lab.cleanup();
     rmSync(root, { recursive: true, force: true });
-  });
+  }, 60_000);
 
   it('shows a killed ssh, or a host that hung up, as a dropped connection and reconnects through a new one', async () => {
     const lab = hostLab();
@@ -2553,27 +2556,27 @@ describe('host session operations over ssh', () => {
     c.client.start();
     await c.client.whenReady();
     ssh.killSsh(spawned[0]!);
-    await vi.waitFor(() => expect(c.events).toContainEqual({ type: 'status', status: expect.objectContaining({ state: 'connecting', lastFailure: expect.objectContaining({ code: 'connectionDropped', message: expect.stringContaining('SIGKILL') }) }) }));
-    await vi.waitFor(() => expect(c.client.status().state).toBe('ready'));
+    await vi.waitFor(() => expect(c.events).toContainEqual({ type: 'status', status: expect.objectContaining({ state: 'connecting', lastFailure: expect.objectContaining({ code: 'connectionDropped', message: expect.stringContaining('SIGKILL') }) }) }), SSH_WAIT);
+    await vi.waitFor(() => expect(c.client.status().state).toBe('ready'), SSH_WAIT);
     expect(spawned).toHaveLength(2);
     // The bridge behind the killed ssh saw its stdin end and exited.
     const first = ssh.remotes().find((remote) => remote.ssh === spawned[0]);
-    await vi.waitFor(() => expect(processAlive(first!.remote)).toBe(false));
+    await vi.waitFor(() => expect(processAlive(first!.remote)).toBe(false), SSH_WAIT);
 
     // The host hangs up while the ssh channel stays open: the bridge exits by
     // itself, ssh with it, and the client hears why.
     hostPipes.at(-1)!.close();
-    await vi.waitFor(() => expect(c.events).toContainEqual({ type: 'status', status: expect.objectContaining({ state: 'connecting', lastFailure: expect.objectContaining({ code: 'connectionDropped', message: expect.stringContaining('host ended') }) }) }));
+    await vi.waitFor(() => expect(c.events).toContainEqual({ type: 'status', status: expect.objectContaining({ state: 'connecting', lastFailure: expect.objectContaining({ code: 'connectionDropped', message: expect.stringContaining('host ended') }) }) }), SSH_WAIT);
     const second = ssh.remotes().find((remote) => remote.ssh === spawned[1]);
-    await vi.waitFor(() => expect([processAlive(spawned[1]!), processAlive(second!.remote)]).toEqual([false, false]));
-    await vi.waitFor(() => expect(c.client.status().state).toBe('ready'));
+    await vi.waitFor(() => expect([processAlive(spawned[1]!), processAlive(second!.remote)]).toEqual([false, false]), SSH_WAIT);
+    await vi.waitFor(() => expect(c.client.status().state).toBe('ready'), SSH_WAIT);
     expect(spawned).toHaveLength(3);
     c.client.close();
-    await vi.waitFor(() => expect(liveSshChildCount()).toBe(0));
+    await vi.waitFor(() => expect(liveSshChildCount()).toBe(0), SSH_WAIT);
     await current.stop();
     await server.close();
     lab.cleanup();
-  });
+  }, 60_000);
 
   it('runs the reconnect journey through ssh: killed during a turn, with a lost acknowledgement and during a question, then a fresh client', async () => {
     const lab = hostLab();
@@ -2626,12 +2629,12 @@ describe('host session operations over ssh', () => {
     const { projectId } = await a.client.request<{ projectId: string }>({ type: 'registerProject', requestId: 'r', path: lab.projectDir });
     const { sessionId } = await a.client.createSession({ projectId, provider: 'claude-code', requestId: 'c1', initialPrompt: { text: 'first' } });
     a.client.openSession(sessionId);
-    await vi.waitFor(() => expect(a.client.range(sessionId)?.rows.at(-1)?.content).toBe('first: 3'));
+    await vi.waitFor(() => expect(a.client.range(sessionId)?.rows.at(-1)?.content).toBe('first: 3'), SSH_WAIT);
 
     // 1. Killed during the turn; the rest of it is written while nobody is connected.
     killLatest();
     turnGate.resolve();
-    await vi.waitFor(() => expect(a.client.range(sessionId)?.rows.at(-1)?.content).toBe('first: done'));
+    await vi.waitFor(() => expect(a.client.range(sessionId)?.rows.at(-1)?.content).toBe('first: done'), SSH_WAIT);
     expect(spawned.length).toBeGreaterThanOrEqual(2);
 
     // 2. A submit whose reply is lost with the ssh: resent on the same boot, deduplicated, run once.
@@ -2639,9 +2642,9 @@ describe('host session operations over ssh', () => {
     expect(await submitted).toEqual({ promptId: 'p-second', status: 'running', duplicate: true });
 
     // 3. Killed while the question is open; the viewer gives up and a fresh one takes over from its store.
-    await vi.waitFor(async () => expect((await a.client.request<HostSessionState>({ type: 'getSessionState', sessionId })).decisions).toEqual([expect.objectContaining({ decisionId: 'toolu_second', state: 'open' })]));
+    await vi.waitFor(async () => expect((await a.client.request<HostSessionState>({ type: 'getSessionState', sessionId })).decisions).toEqual([expect.objectContaining({ decisionId: 'toolu_second', state: 'open' })]), SSH_WAIT);
     killLatest();
-    await vi.waitFor(() => expect(a.client.status().state).not.toBe('ready'));
+    await vi.waitFor(() => expect(a.client.status().state).not.toBe('ready'), SSH_WAIT);
     a.client.close();
     const b = labClient(connect, createMemoryHostClientStore(a.store.snapshot()));
     b.client.start();
@@ -2650,7 +2653,7 @@ describe('host session operations over ssh', () => {
     const state = await b.client.request<HostSessionState>({ type: 'getSessionState', sessionId });
     expect(state.decisions).toEqual([expect.objectContaining({ decisionId: 'toolu_second', state: 'open', renderable: true })]);
     expect(await b.client.answerDecision({ sessionId, decisionId: 'toolu_second', answerId: 'answer-b', answer: SQLITE_ANSWER })).toMatchObject({ outcome: 'applied', state: 'answered', duplicate: false });
-    await vi.waitFor(() => expect(b.client.range(sessionId)?.rows.at(-1)?.content).toBe('second: done'));
+    await vi.waitFor(() => expect(b.client.range(sessionId)?.rows.at(-1)?.content).toBe('second: done'), SSH_WAIT);
 
     // Nothing lost, nothing run twice, the answer delivered once.
     expect(current.executions).toEqual(['first', 'second']);
@@ -2661,14 +2664,14 @@ describe('host session operations over ssh', () => {
     expect(spawned.length).toBeGreaterThanOrEqual(4);
 
     b.client.close();
-    await vi.waitFor(() => expect(liveSshChildCount()).toBe(0));
+    await vi.waitFor(() => expect(liveSshChildCount()).toBe(0), SSH_WAIT);
     for (const { ssh: sshPid, remote } of ssh.remotes()) {
-      await vi.waitFor(() => expect([processAlive(sshPid), processAlive(remote)]).toEqual([false, false]));
+      await vi.waitFor(() => expect([processAlive(sshPid), processAlive(remote)]).toEqual([false, false]), SSH_WAIT);
     }
     await current.stop();
     await server.close();
     lab.cleanup();
-  }, 15_000);
+  }, 60_000);
 
   it('leaves no ssh or bridge behind when the desktop process exits or is killed', async () => {
     const lab = hostLab();
@@ -2713,14 +2716,14 @@ describe('host session operations over ssh', () => {
         if (mode === 'exit') desktop.stdin!.write('exit\n');
         if (mode === 'kill' && !ended(desktop)) desktop.kill('SIGKILL');
         await exitOf(desktop, 3_000);
-        await vi.waitFor(() => expect({ mode, alive: [processAlive(sshPid), processAlive(remote.remote)] }).toEqual({ mode, alive: [false, false] }));
+        await vi.waitFor(() => expect({ mode, alive: [processAlive(sshPid), processAlive(remote.remote)] }).toEqual({ mode, alive: [false, false] }), SSH_WAIT);
       }
     } finally {
       await current.stop();
       await server.close();
       lab.cleanup();
     }
-  }, 15_000);
+  }, 60_000);
 
   it('ends a stubborn ssh and what it started when the desktop goes before the host answered', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'nimbalyst-ssh-parent-'));
@@ -2767,7 +2770,7 @@ describe('host session operations over ssh', () => {
         for (const mode of ['kill', 'exit'] as const) {
           const desktop = startDesktop([script, alias, stage, mode], 'pipe');
           const { sshPid } = await firstReport<{ sshPid: number }>(desktop, 5_000);
-          await vi.waitFor(() => expect(ssh.descendants().find((entry) => entry.ssh === sshPid)).toBeDefined());
+          await vi.waitFor(() => expect(ssh.descendants().find((entry) => entry.ssh === sshPid)).toBeDefined(), SSH_WAIT);
           const { descendant } = ssh.descendants().find((entry) => entry.ssh === sshPid)!;
           expect([processAlive(sshPid), processAlive(descendant)]).toEqual([true, true]);
           if (mode === 'kill') { if (!ended(desktop)) desktop.kill('SIGKILL'); }
@@ -2803,8 +2806,8 @@ describe('host session operations over ssh', () => {
       await vi.waitFor(() => expect(c.client.status()).toMatchObject({ state: 'connecting', lastFailure: { code, transient: true, detail: expect.stringContaining(said) } }), { timeout: 5000 });
       c.client.close();
     }
-    await vi.waitFor(() => expect(liveSshChildCount()).toBe(0));
-  });
+    await vi.waitFor(() => expect(liveSshChildCount()).toBe(0), SSH_WAIT);
+  }, 60_000);
 
   /**
    * The whole path through the system ssh and a real sshd. Opt-in, never in
