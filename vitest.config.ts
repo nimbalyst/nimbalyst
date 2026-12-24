@@ -192,6 +192,8 @@ const nodeOnly = [
   // that is the entire point of the package.
   'packages/node/src/**',
   'packages/cloudflare-sandbox/**',
+  // The relay's tests drive a local worker runtime over real sockets.
+  'packages/personal-sync/**',
   // The memory engine is host-agnostic with zero app imports, so nothing under
   // it can reach a DOM. The explicit project default complements per-file
   // pragmas. The extension's own `src/` is excluded because it is React.

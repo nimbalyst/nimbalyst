@@ -11,6 +11,7 @@ import { existsSync, statSync } from 'node:fs';
 import * as path from 'node:path';
 
 let program: string | null = null;
+let setupPackage: string | null = null;
 
 /** Set (or clear, with null) the stand-in. `isPackaged` is `app.isPackaged`. */
 export function setDevSshProgram(file: string | null, isPackaged: boolean): void {
@@ -25,4 +26,20 @@ export function setDevSshProgram(file: string | null, isPackaged: boolean): void
 /** The stand-in, or null: always null in a packaged app. */
 export function devSshProgram(isPackaged: boolean): string | null {
   return isPackaged ? null : program;
+}
+
+/**
+ * What `install` gives the remote machine's npm instead of the published
+ * package: a tarball's path on that machine (`/...` or `~/...`), or any npm
+ * spec. Held and refused like the stand-in ssh program above.
+ */
+export function setDevSetupPackage(spec: string | null, isPackaged: boolean): void {
+  if (isPackaged) throw new Error('Another host package can only be set in a development build.');
+  if (spec !== null && (typeof spec !== 'string' || !spec.trim() || /[\u0000-\u001f\u007f]/.test(spec))) throw new Error('The host package must be an npm package spec or a path on the remote machine.');
+  setupPackage = spec;
+}
+
+/** That package, or null for the published one: always null in a packaged app. */
+export function devSetupPackage(isPackaged: boolean): string | null {
+  return isPackaged ? null : setupPackage;
 }

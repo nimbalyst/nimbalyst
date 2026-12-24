@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": [
+    "src/__tests__/relayRoom.test.ts",
+    "src/__tests__/service.test.ts",
+    "src/__tests__/standalone.test.ts"
+  ],
+  "exclude": ["node_modules"]
+}

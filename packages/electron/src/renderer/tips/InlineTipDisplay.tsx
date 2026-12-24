@@ -29,6 +29,8 @@ import { tips } from './definitions';
 import { markTipCompleted, recordTipShown } from './TipService';
 import { activeTipIdAtom, activeTipSurfaceKeyAtom, emptyTranscriptVisibleCountAtom } from './atoms';
 import { AllTipsDialog } from './AllTipsDialog';
+import { walkthroughStateAtom } from '../walkthroughs/atoms';
+import type { TipDefinition } from './types';
 import { canInsertTipPrompt } from './filesEmptyTipSelection';
 const transcriptTips = tips.filter((tip) => {
   const screen = tip.trigger.screen;
@@ -37,7 +39,9 @@ const transcriptTips = tips.filter((tip) => {
   return true;
 });
 
-const orderedTips = [...transcriptTips].sort(
+const browsableTips = transcriptTips.filter((tip) => !tip.excludeFromBrowsing);
+
+const orderedTips = [...browsableTips].sort(
   (a, b) => (b.trigger.priority ?? 0) - (a.trigger.priority ?? 0)
 );
 
@@ -93,7 +97,7 @@ export function InlineTipDisplay({ onInsertPrompt, slashCommands = false, surfac
 
   const activeTip = useMemo(() => {
     if (!activeTipId) return null;
-    return orderedTips.find((t) => t.id === activeTipId) ?? null;
+    return transcriptTips.find((t) => t.id === activeTipId) ?? null;
   }, [activeTipId]);
 
   // An insert-prompt action needs somewhere to insert, and a slash command
@@ -126,6 +130,20 @@ export function InlineTipDisplay({ onInsertPrompt, slashCommands = false, surfac
     [activeTip, setActiveTipId]
   );
 
+  // Update the renderer's copy before clearing the slot: the eval loop runs as
+  // soon as it is empty and would otherwise pick the retired tip again.
+  const retireTip = useCallback(
+    (tip: TipDefinition) => {
+      void markTipCompleted(tip.id, tip.version);
+      const state = jotaiStore.get(walkthroughStateAtom);
+      if (state && !state.completed.includes(tip.id)) {
+        jotaiStore.set(walkthroughStateAtom, { ...state, completed: [...state.completed, tip.id] });
+      }
+      setActiveTipId(null);
+    },
+    [jotaiStore, setActiveTipId]
+  );
+
   const handleAction = useCallback(() => {
     const action = activeTip?.content.action;
     if (!activeTip || !action) return;
@@ -139,9 +157,8 @@ export function InlineTipDisplay({ onInsertPrompt, slashCommands = false, surfac
       onInsertPrompt(action.insertPrompt);
     }
     action.onClick?.();
-    markTipCompleted(activeTip.id, activeTip.version);
-    setActiveTipId(null);
-  }, [activeTip, onInsertPrompt, setActiveTipId]);
+    retireTip(activeTip);
+  }, [activeTip, onInsertPrompt, retireTip]);
 
   const handleSecondaryAction = useCallback(() => {
     if (!activeTip?.content.secondaryAction) return;
@@ -153,7 +170,8 @@ export function InlineTipDisplay({ onInsertPrompt, slashCommands = false, surfac
       surface: 'inline_empty_transcript',
     });
     activeTip.content.secondaryAction.onClick?.();
-  }, [activeTip]);
+    if (activeTip.content.secondaryAction.completesTip) retireTip(activeTip);
+  }, [activeTip, retireTip]);
 
   const handleNext = useCallback(() => {
     if (orderedTips.length <= 1) return;
@@ -210,7 +228,7 @@ export function InlineTipDisplay({ onInsertPrompt, slashCommands = false, surfac
       <AllTipsDialog
         isOpen={showAllTipsDialog}
         onClose={() => setShowAllTipsDialog(false)}
-        tipDefinitions={transcriptTips}
+        tipDefinitions={browsableTips}
       />
     </>
   );

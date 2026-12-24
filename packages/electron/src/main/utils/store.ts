@@ -146,6 +146,8 @@ export const DEFAULT_DATABASE_MAINTENANCE: DatabaseMaintenanceSettings = {
 export type TrayStripStyle = FleetStatusStyle;
 
 interface AppStoreSchema {
+  /** User-selected central project and its delegation targets; local to this install. */
+  projectOrchestration?: { project: string | null; targets: string[] };
   mobileSettingsVersion?: number;
   /** When OpenCode text began syncing as one row per part; see services/sync/openCodeTextCoalescing.ts. */
   openCodeTextCoalescingSince?: number;
@@ -674,6 +676,8 @@ export interface WorkspaceState {
   extensionConfiguration?: Record<string, Record<string, unknown>>;
   // Agent permissions for this project (allowed/denied patterns, trust status)
   agentPermissions?: AgentPermissions;
+  // Legacy peer grants, retained on disk but ignored by central project orchestration.
+  agentInboundProjects?: string[];
   // Worktree session mode preferences (per agentic session)
   agentWorktreeSessionModes?: Record<string, 'agent' | 'files'>;
   // Diff tree view settings (file gutter grouping)
@@ -1082,6 +1086,7 @@ function createDefaultWorkspaceState(workspacePath: string): WorkspaceState {
     aiProviderOverrides: undefined,
     extensionConfiguration: undefined,
     agentPermissions: undefined,
+    agentInboundProjects: undefined,
     agentWorktreeSessionModes: undefined,
     diffTreeGroupByDirectory: undefined,
     fileGutterCollapsed: undefined,
@@ -1494,7 +1499,7 @@ export function getWorkspaceState(workspacePath: string): WorkspaceState {
  * resolution paid for all of it on every lookup. Only for fields that
  * normalizeWorkspaceState passes through unchanged; attachedFolders is sanitized.
  */
-export function getWorkspaceStateField<K extends 'localOrgBinding' | 'ollamaCloudUsage'>(
+export function getWorkspaceStateField<K extends 'localOrgBinding' | 'agentInboundProjects' | 'ollamaCloudUsage'>(
   workspacePath: string,
   field: K,
 ): WorkspaceState[K] {
@@ -2797,6 +2802,15 @@ export function isSettingsAgentToolsDisabled(): boolean {
 
 export function setSettingsAgentToolsDisabled(disabled: boolean): void {
   getAppStore().set('settingsAgentToolsDisabled', disabled);
+}
+
+export function getStoredProjectOrchestration(): { project: string | null; targets: string[] } {
+  const stored = getAppStore().get('projectOrchestration');
+  return { project: stored?.project ?? null, targets: stored?.targets ?? [] };
+}
+
+export function saveProjectOrchestration(config: { project: string | null; targets: string[] }): void {
+  getAppStore().set('projectOrchestration', config);
 }
 
 // Per-project agent tracker-tools opt-out. The `nimbalyst-trackers` MCP server

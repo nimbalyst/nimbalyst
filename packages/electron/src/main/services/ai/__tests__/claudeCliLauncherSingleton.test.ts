@@ -88,9 +88,11 @@ describe('claudeCliLauncherSingleton', () => {
     vi.doMock('../claudeCliPermissionHookPath', () => ({
       resolveClaudePermissionHookScriptPath: () => undefined,
     }));
+    const recordBoundary = vi.fn(async () => {});
     vi.doMock('../claudeCliObservationSingleton', () => ({
       startClaudeCliProxyObservation: vi.fn(),
       fireClaudeCliTurnCompletion: vi.fn(),
+      recordClaudeCliTurnBoundary: recordBoundary,
     }));
     vi.doMock('../claudeCliQueueFlushSingleton', () => ({
       flushNextClaudeCliQueuedPromptForSession: vi.fn(async () => false),
@@ -128,7 +130,7 @@ describe('claudeCliLauncherSingleton', () => {
     }));
 
     const mod = await import('../claudeCliLauncherSingleton');
-    return { ...mod, manager, stateManager, launch, launcherOptions };
+    return { ...mod, manager, stateManager, launch, launcherOptions, recordBoundary };
   }
 
   it('coalesces concurrent ensure calls for the same session', async () => {
@@ -186,8 +188,69 @@ describe('claudeCliLauncherSingleton', () => {
     await h.ensureClaudeCliSession({ sessionId: 'session-1', workspacePath: '/work' });
     onExit?.(7);
 
-    expect(h.stateManager.endSession).toHaveBeenCalledWith('session-1');
+    await vi.waitFor(() => expect(h.stateManager.endSession).toHaveBeenCalledWith('session-1'));
   }, 20000);
+
+  it('records an idle boundary before publishing completion and drops stale idle after a newer running event', async () => {
+    const h = await loadHarness({ metadata: { projectAsk: { sourceSessionId: 'hub' } } });
+    let onTurnState!: (state: 'idle' | 'running') => void;
+    h.launch.mockImplementationOnce(async (input: any) => { onTurnState = input.onTurnState; });
+    await h.ensureClaudeCliSession({ sessionId: 'session-1', workspacePath: '/work' });
+    let complete!: () => void;
+    h.recordBoundary.mockImplementationOnce(() => new Promise<void>(resolve => { complete = resolve; }));
+    onTurnState('idle');
+    expect(h.stateManager.updateActivity).not.toHaveBeenCalled();
+    onTurnState('running');
+    complete();
+    await Promise.resolve();
+    expect(h.stateManager.updateActivity).toHaveBeenCalledTimes(1);
+    expect(h.stateManager.updateActivity).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'running' }));
+    onTurnState('idle');
+    await vi.waitFor(() => expect(h.stateManager.updateActivity).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'idle' })));
+  });
+
+  it('keeps ordinary CLI idle and exit handling synchronous and writes no delegation boundary', async () => {
+    const h = await loadHarness();
+    let callbacks: any;
+    h.launch.mockImplementationOnce(async (input: any) => { callbacks = input; });
+    await h.ensureClaudeCliSession({ sessionId: 'ordinary', workspacePath: '/work' });
+    callbacks.onTurnState('idle');
+    expect(h.stateManager.updateActivity).toHaveBeenCalledWith(expect.objectContaining({ status: 'idle' }));
+    callbacks.onExit(0);
+    expect(h.stateManager.endSession).toHaveBeenCalledWith('ordinary');
+    expect(h.recordBoundary).not.toHaveBeenCalled();
+  });
+
+  it('publishes idle and exit even if the delegated boundary write fails', async () => {
+    const h = await loadHarness({ metadata: { projectAsk: { sourceSessionId: 'hub' } } });
+    let callbacks: any;
+    h.launch.mockImplementationOnce(async (input: any) => { callbacks = input; });
+    await h.ensureClaudeCliSession({ sessionId: 'failing-write', workspacePath: '/work' });
+    h.recordBoundary.mockRejectedValue(new Error('database unavailable'));
+    callbacks.onTurnState('idle');
+    await vi.waitFor(() => expect(h.stateManager.updateActivity).toHaveBeenCalledWith(expect.objectContaining({ status: 'idle' })));
+    callbacks.onExit(0);
+    await vi.waitFor(() => expect(h.stateManager.endSession).toHaveBeenCalledWith('failing-write'));
+  });
+
+  it('does not erase a submitted Enter while the preceding idle boundary is being written', async () => {
+    const h = await loadHarness({ metadata: { projectAsk: { sourceSessionId: 'hub' } } });
+    const { beginClaudeCliTyping, isClaudeCliIdleNow } = await import('../claudeCliTurnTracker');
+    let callbacks: any;
+    h.launch.mockImplementationOnce(async (input: any) => { callbacks = input; });
+    await h.ensureClaudeCliSession({ sessionId: 'enter-race', workspacePath: '/work' });
+    callbacks.onTurnState('running');
+    h.stateManager.updateActivity.mockClear();
+    let finish!: () => void;
+    h.recordBoundary.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    callbacks.onTurnState('idle');
+    beginClaudeCliTyping('enter-race')(true);
+    finish();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(h.stateManager.updateActivity).toHaveBeenCalledWith(expect.objectContaining({ status: 'idle' }));
+    expect(isClaudeCliIdleNow('enter-race')).toBe(false);
+    expect(isClaudeCliIdleNow('enter-race', Date.now() + 6000)).toBe(true);
+  });
 
   it('short-circuits without launching when claude is not installed (NIM-852)', async () => {
     const h = await loadHarness({ claudeInstalled: false });

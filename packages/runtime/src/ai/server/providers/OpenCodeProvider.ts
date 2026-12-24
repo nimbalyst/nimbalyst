@@ -356,7 +356,13 @@ export class OpenCodeProvider extends BaseAgentProvider {
         action: existingSessionId ? 'RESUME' : 'CREATE'
       });
 
-      const mcpServers = await this.mcpConfigService.getMcpServersConfig({ sessionId, workspacePath: mcpConfigWorkspacePath });
+      const mcpServers = await this.mcpConfigService.getMcpServersConfig({
+        sessionId,
+        workspacePath: mcpConfigWorkspacePath,
+        // One `opencode serve` holds every session's servers by name and
+        // directory, and adding a name again replaces it (seen on 1.19.6).
+        sharedRegistration: true,
+      });
       const env = OpenCodeProvider.buildOpenCodeEnvironment();
 
       const sessionOptions = {

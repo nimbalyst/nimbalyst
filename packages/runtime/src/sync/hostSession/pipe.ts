@@ -80,6 +80,16 @@ export type HostRouteFailureCode =
   | 'hostNotRunning'
   /** The state directory or socket belongs to someone else or is unsafe. */
   | 'hostNotOwned'
+  /** This device has no connection to the relay. */
+  | 'relayUnreachable'
+  /** The relay does not list the host as connected. */
+  | 'hostOffline'
+  /** What answers through the relay did not prove to be the host on record. */
+  | 'hostNotVerified'
+  /** The host proved who it is and refused this device. */
+  | 'hostRefused'
+  /** Two live machines answer as the same host. */
+  | 'hostDuplicated'
   /** A connection that was working ended. */
   | 'connectionDropped'
   /** Anything else ssh or the bridge reported. */

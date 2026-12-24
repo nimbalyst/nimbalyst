@@ -1,0 +1,56 @@
+{
+  "note": "Public test values. The signing key is the Ed25519 key whose seed is the bytes 00 to 1f, the secret is not used anywhere, and the origin does not exist.",
+  "now": 1797800000,
+  "signingSeed": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "signingPublicKey": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+  "noisePublicKey": "MeAwP9ZBjS-MDni5HyLoyu0Pvkhlbc9HZ-SDT3Abj2I",
+  "keyId": "bf43f3a31849714cd1abb5379af51b0c",
+  "fingerprint": "QX1Z-78RR-95RM-SMDB",
+  "noiseKeyId": "f52ebb737bfd213dfe8f379af59e0856",
+  "noiseFingerprint": "YMQB-PWVV-ZMGK-VZMF",
+  "hostId": "host_1",
+  "org": "org-1",
+  "user": "user-1",
+  "origin": "https://relay.example.test",
+  "kid": "a",
+  "secret": "relay-fixture-secret-test-only-0001",
+  "binding": {
+    "message": "6e696d62616c7973742d72656c61792d62696e642d7631000006686f73745f3131e0303fd6418d2f8c0e78b91f22e8caed0fbe48656dcf4767e4834f701b8f62",
+    "signature": "usXVO-F3SWCb1rn8wEf3ehaqcHcfdpYbznkAfmD12VCE4sFErG6SVBjXuEbCaA00moaGBnSxUE57Leb9DI75Cg"
+  },
+  "challenge": {
+    "claims": {
+      "kid": "a",
+      "keyId": "bf43f3a31849714cd1abb5379af51b0c",
+      "nonce": "oKGio6SlpqeoqaqrrK2urw",
+      "exp": 1797800120
+    },
+    "text": "nimrelaych_v1~eyJraWQiOiJhIiwia2V5SWQiOiJiZjQzZjNhMzE4NDk3MTRjZDFhYmI1Mzc5YWY1MWIwYyIsIm5vbmNlIjoib0tHaW82U2xwcWVvcWFxcnJLMnVydyIsImV4cCI6MTc5NzgwMDEyMH0~nFoN85IAvwVK6eRAy8z9k9Bbb9xtDuI6jvLZurULvQY"
+  },
+  "answers": {
+    "token": {
+      "message": "6e696d62616c7973742d72656c61792d686f73742d763100746f6b656e0068747470733a2f2f72656c61792e6578616d706c652e74657374006e696d72656c617963685f76317e65794a72615751694f694a684969776961325635535751694f694a695a6a517a5a6a4e684d7a45344e446b334d54526a5a444668596d49314d7a6335595759314d57497759794973496d3576626d4e6c496a6f696230744861573832553278776357567663574678636e4a4c4d6e567964794973496d5634634349364d5463354e7a67774d4445794d48307e6e466f4e383549417677564b3665524179387a396b39426262397874447549366a764c5a7572554c765159",
+      "signature": "nSyX8iOOoJScfE8uvBr_1P5Qu2tf73YP5Q19Z2owT0BbX4Yc6dAeTheWG42PcC2Ri3bemzc7LAlH5jHEQVYVAA"
+    },
+    "unenroll": {
+      "message": "6e696d62616c7973742d72656c61792d686f73742d763100756e656e726f6c6c0068747470733a2f2f72656c61792e6578616d706c652e74657374006e696d72656c617963685f76317e65794a72615751694f694a684969776961325635535751694f694a695a6a517a5a6a4e684d7a45344e446b334d54526a5a444668596d49314d7a6335595759314d57497759794973496d3576626d4e6c496a6f696230744861573832553278776357567663574678636e4a4c4d6e567964794973496d5634634349364d5463354e7a67774d4445794d48307e6e466f4e383549417677564b3665524179387a396b39426262397874447549366a764c5a7572554c765159",
+      "signature": "auHjlyBY5aJSokoLKZyls2OvrvJZjvtyR-ymynTC6bI5orUeYSuGpIEv4TnGtXFVQ9NDCqGcqvrMQlJMgNtQAA"
+    }
+  },
+  "token": {
+    "claims": {
+      "v": 1,
+      "kid": "a",
+      "typ": "relayHost",
+      "org": "org-1",
+      "user": "user-1",
+      "room": "relay",
+      "hostId": "host_1",
+      "keyId": "bf43f3a31849714cd1abb5379af51b0c",
+      "noiseKey": "MeAwP9ZBjS-MDni5HyLoyu0Pvkhlbc9HZ-SDT3Abj2I",
+      "iat": 1797800000,
+      "exp": 1797821600
+    },
+    "text": "nimrelay_v1~eyJ2IjoxLCJraWQiOiJhIiwidHlwIjoicmVsYXlIb3N0Iiwib3JnIjoib3JnLTEiLCJ1c2VyIjoidXNlci0xIiwicm9vbSI6InJlbGF5IiwiaG9zdElkIjoiaG9zdF8xIiwia2V5SWQiOiJiZjQzZjNhMzE4NDk3MTRjZDFhYmI1Mzc5YWY1MWIwYyIsIm5vaXNlS2V5IjoiTWVBd1A5WkJqUy1NRG5pNUh5TG95dTBQdmtobGJjOUhaLVNEVDNBYmoySSIsImlhdCI6MTc5NzgwMDAwMCwiZXhwIjoxNzk3ODIxNjAwfQ~DOPk1GMOMXhIkSJuly1o-eM3if8weCfIr9i13OvRfIw"
+  }
+}

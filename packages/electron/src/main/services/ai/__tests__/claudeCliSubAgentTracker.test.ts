@@ -13,10 +13,10 @@ const turn = (blocks: Array<{ type: string; name?: string; id?: string }>) => ({
 describe('claudeCliSubAgentTracker', () => {
   beforeEach(() => clearSubAgentTracking(SID));
 
-  it('treats turns as visible until a Task is in flight, hides them during, then restores', () => {
+  it.each(['Task', 'Agent'])('treats turns as visible until a %s is in flight, hides them during, then restores', name => {
     // Parent turn ends with a Task call — itself still visible (checked before noting).
     expect(isSubAgentTurnInFlight(SID)).toBe(false);
-    noteAssistantTaskCalls(SID, turn([{ type: 'tool_use', name: 'Task', id: 'toolu_task1' }]));
+    noteAssistantTaskCalls(SID, turn([{ type: 'tool_use', name, id: 'toolu_task1' }]));
 
     // Sub-agent turns observed while the Task runs are in flight (→ hidden).
     expect(isSubAgentTurnInFlight(SID)).toBe(true);
