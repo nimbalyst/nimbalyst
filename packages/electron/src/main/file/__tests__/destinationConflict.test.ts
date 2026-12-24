@@ -1,9 +1,14 @@
 // @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'fs/promises';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { link, lstat, mkdtemp, mkdir, rm, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { isBlockedByExistingPath } from '../destinationConflict';
+
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  return { ...actual, lstat: vi.fn(actual.lstat) };
+});
 
 describe('isBlockedByExistingPath', () => {
   let root: string;
@@ -27,6 +32,34 @@ describe('isBlockedByExistingPath', () => {
   it.skipIf(process.platform === 'win32')('blocks a move onto a link whose target is missing', async () => {
     await symlink(join(root, 'gone.md'), join(root, 'b', 'notes.md'));
     expect(await isBlockedByExistingPath(join(root, 'a', 'notes.md'), join(root, 'b', 'notes.md'))).toBe(true);
+  });
+
+  it('blocks a move onto another hard link of the same file, which would move nothing', async () => {
+    await link(join(root, 'a', 'notes.md'), join(root, 'b', 'notes.md'));
+    expect(await isBlockedByExistingPath(join(root, 'a', 'notes.md'), join(root, 'b', 'notes.md'))).toBe(true);
+  });
+
+  describe('a rename that only changes case', () => {
+    afterEach(() => { vi.mocked(lstat).mockReset(); });
+
+    // Two inode numbers that become equal when read as JavaScript numbers.
+    const stubInodes = (first: bigint, second: bigint) => {
+      const inodes = [first, second];
+      vi.mocked(lstat).mockImplementation((async (_path: string, options?: { bigint?: boolean }) => {
+        const ino = inodes.shift()!;
+        return options?.bigint ? { dev: 1n, ino } : { dev: 1, ino: Number(ino) };
+      }) as unknown as typeof lstat);
+    };
+
+    it('is allowed when both names are the same file', async () => {
+      stubInodes(1152921500312624262n, 1152921500312624262n);
+      expect(await isBlockedByExistingPath(join(root, 'a', 'notes.md'), join(root, 'a', 'Notes.md'))).toBe(false);
+    });
+
+    it('is blocked when the other name is a different file with a close inode number', async () => {
+      stubInodes(1152921500312624262n, 1152921500312624264n);
+      expect(await isBlockedByExistingPath(join(root, 'a', 'notes.md'), join(root, 'a', 'Notes.md'))).toBe(true);
+    });
   });
 
   it('allows a move to a free name', async () => {
