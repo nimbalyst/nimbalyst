@@ -49,6 +49,7 @@ const REPLIES: Record<string, unknown> = {
   'extensions.permissions.listDescriptors': [],
   'permissions:getWorkspacePermissions': {
     permissionMode: 'ask', allowedPatterns: [], additionalDirectories: [], allowedUrlPatterns: [],
+    inboundProjects: [], orchestration: { project: null, targets: [] },
   },
   'tracker-local-key:get-prefix-config': { prefix: 'APP', hasIssuedNumbers: false },
   'stytch.getAuthState': { isAuthenticated: true, user: { user_id: 'u' } },

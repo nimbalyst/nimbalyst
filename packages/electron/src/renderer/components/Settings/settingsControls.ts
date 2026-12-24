@@ -205,6 +205,7 @@ const CONTROLS = {
   'project-agent-permissions.mode': { title: 'Permission Mode', aliases: ['allow all', 'ask', 'bypass'], needs: 'a trusted workspace' },
   'project-agent-permissions.directories': { title: 'Additional Directories', needs: 'a trusted workspace' },
   'project-agent-permissions.urls': { title: 'Allowed URL Patterns', aliases: ['allowed domains'], needs: 'a trusted workspace' },
+  'project-agent-permissions.orchestration': { title: 'Project Orchestration', aliases: ['delegate tasks', 'delegation', 'target projects'] },
   'project-trackers.agent-access': { title: 'AI Agent Access', aliases: ['tracker tools'] },
   'project-trackers.local-prefix': { title: 'Local Number Prefix', aliases: ['issue key'] },
   'project-trackers.team-prefix': { title: 'Team Issue Key Prefix', aliases: ['issue key'] },
