@@ -312,21 +312,21 @@ describe('promoted rows survive a rescan', () => {
       expect(await fs.readFile(copyPath, 'utf-8')).toContain('The copy has its own text.');
     });
 
-    it('still collapses the origin file after sync clears source_ref', async () => {
-      // With no recorded origin path, the declared id is the only link left,
-      // so the origin file keeps its old behaviour.
+    it.each([null, ''])('keeps its body when the item records no origin path (%j)', async (sourceRef) => {
+      // With no recorded path a copy and the origin look the same, and guessing
+      // wrong deletes the only text the copy has.
       const newId = await promoteViaShare();
-      await pglite.query(
-        `UPDATE tracker_items SET source_ref = NULL, document_path = NULL, body_version = 1 WHERE id = $1`,
-        [newId],
-      );
-      await seedPlanFile(FILE_BODY, `trackerId: ${newId}\n`);
+      const copyPath = await seedCopy(newId);
+      await pglite.query(`UPDATE tracker_items SET source_ref = $1, document_path = NULL WHERE id = $2`, [sourceRef, newId]);
 
-      await (service as any).ensureFrontmatterProjectionRow(REL, 'plan');
+      await (service as any).ensureFrontmatterProjectionRow(COPY_REL, 'plan');
+      expect(await fs.readFile(copyPath, 'utf-8')).toContain('The copy has its own text.');
 
-      const written = await fs.readFile(path.join(tempDir, REL), 'utf-8');
-      expect(written).toContain('Moved to the team tracker');
-      expect(written).not.toContain('Original file contents.');
+      await (service as any).captureFrontmatterTrackerTransition(COPY_REL, {
+        trackerId: newId,
+        planStatus: { planId: 'p2', title: 'Copy', status: 'draft' },
+      });
+      expect(await fs.readFile(copyPath, 'utf-8')).toContain('The copy has its own text.');
     });
 
     it('leaves a renamed origin file intact', async () => {

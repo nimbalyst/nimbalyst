@@ -174,23 +174,19 @@ export function isPromotedTrackerRow(
 }
 
 /**
- * Whether `relativePath` may be the origin file of a promoted row, so the
+ * Whether `relativePath` is the recorded origin file of a promoted row, so the
  * scan may collapse it into a provenance pointer.
  *
  * A copied plan keeps the original's `trackerId`, so the declared id alone
- * does not prove the file is the origin. When the row still records its
- * origin in `source_ref`, only that path qualifies. When the sync round-trip
- * has cleared `source_ref`, the declared id is the only link left, and the
- * file counts as the origin as before. A renamed origin file no longer
- * matches `source_ref` either; it is deliberately left as it is, since
- * keeping a stale body loses nothing.
+ * does not prove the file is the origin; only the path in `source_ref` does.
+ * A row that records no path, or an origin file that was renamed, is left as
+ * it is: keeping a stale body loses nothing, collapsing a copy loses its text.
  */
 export function isPromotedOriginPath(
   row: { source_ref?: string | null } | null,
   relativePath: string,
 ): boolean {
-  const sourceRef = row?.source_ref;
-  return typeof sourceRef !== 'string' || sourceRef.length === 0 || sourceRef === relativePath;
+  return !!row?.source_ref && row.source_ref === relativePath;
 }
 
 /**
