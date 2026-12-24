@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Remote hosts (alpha): a host's session list keeps its rows, status badges and titles current by itself while its group is shown. A new session the host has not made yet is listed in its group, with Send again once connected.
 - Remote hosts (alpha): a prompt to a host session now runs with the host's default effort and model unless you choose one in the composer. It previously sent effort "high" every time. The composer shows "Default" and the planning tag for Claude Code sessions.
 - Remote hosts (alpha): an older Nimbalyst no longer opens or rewrites a host's saved state written by a newer version. That host shows as unavailable there and can be removed.
+- Remote hosts (alpha): a host can have several folders. Add or remove a folder on the host's card in Settings > Remote hosts; each folder has its own group in the session list.
 
 ### Fixed
 <!-- Bug fixes go here -->

@@ -1,10 +1,11 @@
 /**
- * Remote host sessions in the session list: one group per configured host,
- * under the host's name, after the local sessions. Renders nothing (and
+ * Remote host sessions in the session list: one group per folder of a
+ * configured host, after the local sessions: under the host's name, and with
+ * the folder's too when the host has several. Renders nothing (and
  * subscribes to one empty id list) when no host is configured.
  *
- * The parent subscribes to the host ids, each group to its host and its
- * list, and each row to its own session and whether it is the one shown.
+ * The parent subscribes to the host ids, each host to its folders' ids, each
+ * group to its host and its list, and each row to its own session and whether it is the one shown.
  * A group on screen (open, in the mode that shows the list) has its list kept
  * fresh by main. New sessions the host has not made yet are listed above its
  * sessions. Clicking a row shows the session in Agent mode through
@@ -29,9 +30,10 @@ import {
 import { dropHostCreateOutcome, hostRouteFence, hostRouteToken, keepHostCreateOutcome, refreshHostSessions, showHostList } from '../../store/listeners/remoteHostListeners';
 import { windowModeAtom } from '../../store/atoms/windowMode';
 import { hostFailureSentence, type HostRequestFailure } from '../UnifiedAI/hostRequestWords';
-import { HOST_CONTROLS, reasonGiven } from '../../../shared/remoteHostSentences';
+import { HOST_CONTROLS, reasonGiven, whyFailed } from '../../../shared/remoteHostSentences';
 import {
   hostCreateMessage,
+  hostGroupPlace,
   hostGroupView,
   hostPendingCreateLines,
   hostProviderChoices,
@@ -60,10 +62,16 @@ export function HostSessionGroups({ workspacePath, query, otherFilterActive, scr
   return (
     <div className={scrolls ? 'host-session-groups nim-scrollbar min-h-0 flex-1 overflow-y-auto' : 'host-session-groups'} data-testid="host-session-groups">
       {routeIds.map((routeId) => (
-        <HostSessionGroup key={routeId} routeId={routeId} workspacePath={workspacePath} query={query} />
+        <HostFolderGroups key={routeId} routeId={routeId} workspacePath={workspacePath} query={query} />
       ))}
     </div>
   );
+}
+
+function HostFolderGroups({ routeId, workspacePath, query }: { routeId: string; workspacePath: string; query: string }) {
+  // One value that changes only with the folders, not with every status of the host.
+  const ids = useAtomValue(useMemo(() => atom((get) => JSON.stringify((get(hostRouteAtom(routeId))?.folders ?? []).map((folder) => folder.folderId))), [routeId]));
+  return (JSON.parse(ids) as string[]).map((folderId) => <HostSessionGroup key={folderId} routeId={routeId} folderId={folderId} workspacePath={workspacePath} query={query} />);
 }
 
 /** The mode that shows the session list is the one on screen. */
@@ -83,12 +91,13 @@ function GroupLine({ line, testId }: { line: HostGroupLine; testId: string }) {
   );
 }
 
-function HostSessionGroup({ routeId, workspacePath, query }: { routeId: string; workspacePath: string; query: string }) {
+function HostSessionGroup({ routeId, folderId, workspacePath, query }: { routeId: string; folderId: string; workspacePath: string; query: string }) {
   const jotai = useStore();
   const route = useAtomValue(hostRouteAtom(routeId));
-  const list = useAtomValue(hostSessionListAtom(routeId));
-  const expanded = useAtomValue(hostGroupExpandedAtom(routeId));
-  const setExpanded = useSetAtom(hostGroupExpandedAtom(routeId));
+  const folder = route?.folders.find((f) => f.folderId === folderId);
+  const list = useAtomValue(hostSessionListAtom(folderId));
+  const expanded = useAtomValue(hostGroupExpandedAtom(folderId));
+  const setExpanded = useSetAtom(hostGroupExpandedAtom(folderId));
   const sending = useAtomValue(hostCreatesSendingAtom(routeId));
   // The session list stays mounted behind the other modes, where nobody sees it.
   const onScreen = useAtomValue(agentModeShownAtom);
@@ -97,57 +106,59 @@ function HostSessionGroup({ routeId, workspacePath, query }: { routeId: string; 
   // without a search. Every row reads its own title.
   const matches = useAtomValue(useMemo(() => atom((get) => {
     const q = searchText(query);
-    const current = get(hostSessionListAtom(routeId));
+    const current = get(hostSessionListAtom(folderId));
     return q && current.phase === 'loaded' ? matchingKeys(current.keys, q, (key) => get(hostSessionItemAtom(key))?.title).join('\n') : '';
-  }), [routeId, query]));
+  }), [folderId, query]));
 
   const view = useMemo(
-    () => (route ? hostGroupView(route, list, query, (key) => jotai.get(hostSessionItemAtom(key))?.title) : null),
+    () => (route && folder ? hostGroupView(route, folder, list, query, (key) => jotai.get(hostSessionItemAtom(key))?.title) : null),
     // `matches`: the titles are read from the store above.
-    [route, list, query, jotai, matches],
+    [route, folder, list, query, jotai, matches],
   );
-  const pending = useMemo(() => (route ? hostPendingCreateLines(route, sending) : []), [route, sending]);
-  const outcomes = useAtomValue(hostCreateOutcomesAtom(routeId));
+  const pending = useMemo(() => (route && folder ? hostPendingCreateLines(route, sending, folder) : []), [route, folder, sending]);
+  const outcomes = useAtomValue(hostCreateOutcomesAtom(folderId));
   // Why a request that main no longer lists went.
   const ended = outcomes.filter((o) => o.from === 'line' && !pending.some((line) => line.id === o.id));
 
-  useEffect(() => { void refreshHostSessions(routeId); }, [routeId]);
+  useEffect(() => { void refreshHostSessions(routeId, folderId); }, [routeId, folderId]);
   // Shown is drawn: a group the search hides shows nothing.
   const drawn = !!view && !view.hidden && expanded && onScreen;
-  useEffect(() => (drawn ? showHostList(routeId) : undefined), [routeId, drawn]);
-  if (!route || !view || view.hidden) return null;
+  useEffect(() => (drawn ? showHostList(routeId, folderId) : undefined), [routeId, folderId, drawn]);
+  if (!route || !folder || !view || view.hidden) return null;
+  const place = hostGroupPlace(route, folder);
 
   return (
-    <div className="host-session-group mb-1" data-testid="host-session-group" data-route-id={routeId}>
+    <div className="host-session-group mb-1" data-testid="host-session-group" data-route-id={routeId} data-folder-id={folderId}>
       <div className="host-session-group-header flex items-center gap-1 pr-2 hover:bg-[var(--nim-bg-hover)]">
         <button
           className="host-session-group-toggle flex min-w-0 flex-1 items-center gap-2 border-none bg-transparent py-2 pl-3 text-left text-xs font-semibold text-[var(--nim-text-muted)] cursor-pointer"
           onClick={() => setExpanded(!expanded)}
           aria-expanded={expanded}
-          aria-label={`${route.label} group, ${expanded ? 'expanded' : 'collapsed'}`}
+          title={route.folders.length > 1 ? folder.path : undefined}
+          aria-label={`${place.title} group, ${expanded ? 'expanded' : 'collapsed'}`}
         >
           <MaterialSymbol icon="chevron_right" size={12} className={`shrink-0 text-[var(--nim-text-faint)] transition-transform duration-200 ${expanded ? 'rotate-90' : ''}`} />
           <MaterialSymbol icon="dns" size={12} className="shrink-0 text-[var(--nim-text-faint)]" />
-          <span className="host-session-group-title flex-1 overflow-hidden text-ellipsis whitespace-nowrap uppercase tracking-wide">{route.label}</span>
+          <span className="host-session-group-title flex-1 overflow-hidden text-ellipsis whitespace-nowrap uppercase tracking-wide">{place.title}</span>
           {list.phase === 'loaded' && <span className="shrink-0 text-[0.625rem] font-normal text-[var(--nim-text-faint)]">{view.keys.length}</span>}
         </button>
         <button
           className="host-session-group-refresh flex items-center justify-center rounded border-none bg-transparent p-1 text-[var(--nim-text-faint)] cursor-pointer hover:text-[var(--nim-text)]"
-          onClick={() => void refreshHostSessions(routeId, true)}
+          onClick={() => void refreshHostSessions(routeId, folderId, true)}
           title={`Ask ${route.label} for its sessions again`}
-          aria-label={`Refresh sessions on ${route.label}`}
+          aria-label={`Refresh sessions ${place.where}`}
           data-testid="host-session-group-refresh"
         >
           <MaterialSymbol icon="refresh" size={14} />
         </button>
-        {view.canCreate && <HostNewSessionButton key={hostRouteToken(routeId)} routeId={routeId} label={route.label} workspacePath={workspacePath} />}
+        {view.canCreate && <HostNewSessionButton key={hostRouteToken(routeId)} routeId={routeId} folderId={folderId} label={route.label} where={place.where} workspacePath={workspacePath} />}
       </div>
       {expanded && (
         <div className="host-session-group-content">
           {view.connection && <GroupLine line={view.connection} testId="host-session-group-connection" />}
           {view.note && <GroupLine line={view.note} testId="host-session-group-note" />}
-          {pending.map((line) => <HostPendingSession key={line.id} routeId={routeId} label={route.label} line={line} came={outcomes.find((o) => o.from === 'line' && o.id === line.id)?.text ?? null} />)}
-          {ended.map((outcome) => <HostEndedCreate key={outcome.id} routeId={routeId} outcome={outcome} />)}
+          {pending.map((line) => <HostPendingSession key={line.id} routeId={routeId} folderId={folderId} label={route.label} line={line} came={outcomes.find((o) => o.from === 'line' && o.id === line.id)?.text ?? null} />)}
+          {ended.map((outcome) => <HostEndedCreate key={outcome.id} routeId={routeId} folderId={folderId} outcome={outcome} />)}
           {view.keys.map((key) => <HostSessionRow key={key} sessionKey={key} workspacePath={workspacePath} stale={view.stale} />)}
         </div>
       )}
@@ -160,12 +171,12 @@ function HostSessionGroup({ routeId, workspacePath, query }: { routeId: string; 
  * request under its own id; the session shows as a row once the host made it,
  * and is not opened by itself (the person may be reading another by then).
  */
-function HostPendingSession({ routeId, label, line, came }: { routeId: string; label: string; line: HostPendingCreateLine; /** What this window's last Send again came to, while that stands. */ came: string | null }) {
+function HostPendingSession({ routeId, folderId, label, line, came }: { routeId: string; folderId: string; label: string; line: HostPendingCreateLine; /** What this window's last Send again came to, while that stands. */ came: string | null }) {
   const setSending = useSetAtom(hostCreatesSendingAtom(routeId));
 
   const sendAgain = async () => {
     const current = hostRouteFence(routeId);
-    dropHostCreateOutcome(routeId, 'line', line.id);
+    dropHostCreateOutcome(routeId, folderId, 'line', line.id);
     setSending((ids) => [...ids.filter((id) => id !== line.id), line.id]);
     let failure: HostRequestFailure | null = null;
     try {
@@ -177,7 +188,7 @@ function HostPendingSession({ routeId, label, line, came }: { routeId: string; l
     }
     if (!current()) return;
     setSending((ids) => ids.filter((id) => id !== line.id));
-    if (failure) keepHostCreateOutcome(routeId, { id: line.id, from: 'line', title: line.title, text: hostFailureSentence(failure, 'The request for this session', label) }, failure);
+    if (failure) keepHostCreateOutcome(routeId, folderId, { id: line.id, from: 'line', title: line.title, text: hostFailureSentence(failure, 'The request for this session', label) }, failure);
   };
 
   return (
@@ -203,7 +214,7 @@ function HostPendingSession({ routeId, label, line, came }: { routeId: string; l
 }
 
 /** Where a new session's line was, once main stopped listing it for a reason the person has not seen: what became of it, until dismissed. */
-function HostEndedCreate({ routeId, outcome }: { routeId: string; outcome: KeptCreateOutcome }) {
+function HostEndedCreate({ routeId, folderId, outcome }: { routeId: string; folderId: string; outcome: KeptCreateOutcome }) {
   return (
     <div className="host-pending-session flex items-start gap-2 py-1.5 pl-8 pr-3" data-testid="host-pending-session" data-request-id={outcome.id}>
       <div className="min-w-0 flex-1">
@@ -213,7 +224,7 @@ function HostEndedCreate({ routeId, outcome }: { routeId: string; outcome: KeptC
       <button
         type="button"
         className="host-pending-session-dismiss shrink-0 rounded border border-[var(--nim-border)] bg-transparent px-2 py-0.5 text-[11px] text-[var(--nim-text)] cursor-pointer hover:bg-[var(--nim-bg-hover)]"
-        onClick={() => dropHostCreateOutcome(routeId, 'line', outcome.id)}
+        onClick={() => dropHostCreateOutcome(routeId, folderId, 'line', outcome.id)}
       >
         {HOST_CONTROLS.dismiss}
       </button>
@@ -255,18 +266,18 @@ type ProviderMenuState =
   | { phase: 'failed'; message: string };
 
 /** Keyed by the route's token: nothing the menu held of one host (its agents, a call out) is there for the next. */
-function HostNewSessionButton({ routeId, label, workspacePath }: { routeId: string; label: string; workspacePath: string }) {
+function HostNewSessionButton({ routeId, folderId, label, where, workspacePath }: { routeId: string; folderId: string; label: string; where: string; workspacePath: string }) {
   const menu = useFloatingMenu({ placement: 'bottom-end' });
   const select = useSetAtom(selectedHostSessionAtom(workspacePath));
   const [providers, setProviders] = useState<ProviderMenuState>({ phase: 'loading' });
   const [creating, setCreating] = useState<string | null>(null);
   // What the last request came to, for as long as that stands.
-  const message = useAtomValue(hostCreateOutcomesAtom(routeId)).find((o) => o.from === 'menu')?.text;
+  const message = useAtomValue(hostCreateOutcomesAtom(folderId)).find((o) => o.from === 'menu')?.text;
 
   const open = () => {
     if (menu.isOpen) { menu.setIsOpen(false); return; }
     menu.setIsOpen(true);
-    dropHostCreateOutcome(routeId, 'menu');
+    dropHostCreateOutcome(routeId, folderId, 'menu');
     setProviders({ phase: 'loading' });
     window.electronAPI.invoke('remote-hosts:list-providers', routeId).then(
       (result: { providers: HostProviderStatusLike[] }) => setProviders({ phase: 'loaded', choices: hostProviderChoices(result.providers, label) }),
@@ -276,26 +287,26 @@ function HostNewSessionButton({ routeId, label, workspacePath }: { routeId: stri
 
   const create = async (provider: string) => {
     setCreating(provider);
-    dropHostCreateOutcome(routeId, 'menu');
+    dropHostCreateOutcome(routeId, folderId, 'menu');
     // A host removed or replaced while this is out takes its reply with it,
     // however it ends: nothing is refreshed, selected or said for another host.
     const current = hostRouteFence(routeId);
     const requestId = crypto.randomUUID();
     // The entry it is about as main lists it when the call ended, before anything else is waited for.
-    const ended = (failure: HostRequestFailure, text: string | null) => { if (text) keepHostCreateOutcome(routeId, { id: requestId, from: 'menu', title: '', text }, failure); };
+    const ended = (failure: HostRequestFailure, text: string | null) => { if (text) keepHostCreateOutcome(routeId, folderId, { id: requestId, from: 'menu', title: '', text }, failure); };
     try {
-      const outcome = await window.electronAPI.invoke('remote-hosts:create-session', routeId, { provider, requestId }) as HostCreateOutcome;
+      const outcome = await window.electronAPI.invoke('remote-hosts:create-session', routeId, { folderId, provider, requestId }) as HostCreateOutcome;
       if (!current()) return;
       const shown = hostCreateMessage(outcome, label);
       if (!outcome.ok) ended({ state: outcome.state ?? 'notSaved' }, shown.message);
-      await refreshHostSessions(routeId, true);
+      await refreshHostSessions(routeId, folderId, true);
       if (!current()) return;
       if (shown.created) {
         select(shown.created);
         menu.setIsOpen(false);
       }
     } catch (error) {
-      if (current()) ended({ state: 'threw' }, `This computer could not tell whether the session was created.${reasonGiven(error instanceof Error ? error.message : String(error))}`);
+      if (current()) ended({ state: 'threw' }, `This computer could not tell whether the session was created.${whyFailed(error instanceof Error ? error.message : String(error))}`);
     } finally {
       setCreating(null);
     }
@@ -308,8 +319,8 @@ function HostNewSessionButton({ routeId, label, workspacePath }: { routeId: stri
         {...menu.getReferenceProps()}
         className="host-session-group-new flex items-center justify-center rounded border-none bg-transparent p-1 text-[var(--nim-text-faint)] cursor-pointer hover:text-[var(--nim-text)]"
         onClick={open}
-        title={`New session on ${label}`}
-        aria-label={`New session on ${label}`}
+        title={`New session ${where}`}
+        aria-label={`New session ${where}`}
         data-testid="host-session-group-new"
       >
         <MaterialSymbol icon="add" size={14} />
@@ -324,7 +335,7 @@ function HostNewSessionButton({ routeId, label, workspacePath }: { routeId: stri
             role="menu"
             data-testid="host-session-new-menu"
           >
-            <div className="px-3 py-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--nim-text-faint)]">New session on {label}</div>
+            <div className="px-3 py-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--nim-text-faint)]">New session {where}</div>
             {providers.phase === 'loading' && <div className="px-3 py-1.5 text-xs text-[var(--nim-text-faint)]">Asking {label} which agents it has…</div>}
             {providers.phase === 'failed' && <div className="px-3 py-1.5 text-xs text-[var(--nim-warning)]">Could not ask {label} which agents it has.{providers.message}</div>}
             {providers.phase === 'loaded' && providers.choices.length === 0 && (

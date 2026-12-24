@@ -12,6 +12,11 @@
  * - Use the new host: only when the route reaches a different host.
  * - Remove: always, except while a removal or a switch is in flight.
  * - Set up this host, Update the host: as `remoteHostSetupView` offers them.
+ * - Add a folder, and Remove folder on each: while ssh can reach the host in
+ *   this version, except as Remove, and not beside a confirmation.
+ *
+ * What a card says of a host with one folder is about that folder. With
+ * several, the line sums them up and each folder's row says its own.
  *
  * On an entry whose host Nimbalyst installed, "start it on that machine" is
  * not the person's to do, so the setup run's own words stand in its place.
@@ -34,15 +39,16 @@
  * confirmed when last asked, as the group does.
  */
 
-import { hostRouteNotice, type HostRouteView } from '../../AgenticCoding/hostGroupView';
+import { hostRouteNotice, type HostRouteFolder, type HostRouteView } from '../../AgenticCoding/hostGroupView';
 import { failureAction } from '../../UnifiedAI/hostSessionStatus';
-import { HOST_CONTROLS, hostSaid, reasonGiven, STORE_IN_USE } from '../../../../shared/remoteHostSentences';
+import { HOST_CONTROLS, HOST_LIST_UNCONFIRMED, hostSaid, STORE_IN_USE, whyFailed } from '../../../../shared/remoteHostSentences';
+import type { HostRemovalReply } from '../../../../shared/remoteHostSetup';
 import { remoteHostSetupView, type RemoteHostSetupFacts, type RemoteHostSetupView } from './remoteHostSetupView';
 
 export type RemoteHostAction = 'retry' | 'useNewHost' | 'remove';
 
 /** What this window asked main for and has not heard back about. */
-export type RemoteHostInFlight = 'retry' | 'remove' | 'useNewHost';
+export type RemoteHostInFlight = 'retry' | 'remove' | 'useNewHost' | 'addFolder' | 'removeFolder';
 
 /** A confirmation this window opened and the person has not answered. `uninstall`: they ticked "Also uninstall"; absent until they do. */
 export type RemoteHostIntent = { kind: 'remove'; uninstall?: boolean } | { kind: 'useNewHost'; hostId: string };
@@ -61,7 +67,27 @@ export interface RemoteHostLine {
   tone: 'ready' | 'pending' | 'problem' | 'muted';
 }
 
+/** One folder of the host, on its card. */
+export interface RemoteHostFolderRow {
+  folderId: string;
+  path: string;
+  /** How many sessions its list has, when a list is known. */
+  count?: string;
+  /** Why it is not open there, on a host with several folders. */
+  state?: RemoteHostLine;
+  /** The Remove folder button; null where it is not offered. */
+  remove: { label: string; enabled: boolean } | null;
+}
+
+/** A folder's session list, as far as this window knows it: how many, and whether the host just said so. */
+export type RemoteHostFolderCounts = Readonly<Record<string, { count: number; cached: boolean }>>;
+
 export interface RemoteHostCardView {
+  /** What ssh reaches, and the folder of a host with one. */
+  address: string;
+  folders: RemoteHostFolderRow[];
+  /** Another folder can be added; null where that is not offered. */
+  addFolder: { label: string; enabled: boolean } | null;
   line: RemoteHostLine;
   /** What to do about the failure, in the route's own words. */
   action?: string;
@@ -134,10 +160,11 @@ export function sendsByItself(state: HostRouteView['status']['state']): boolean 
 /** The saved requests for new sessions that are not on their way, by what is known of them. */
 function newSessionParts(route: HostRouteView, total: number): Array<{ n: number; text: string }> {
   const { label } = route;
+  const where = route.folders.length > 0 ? `, listed under ${label} in the session list` : '';
   const listed = (route.pendingCreates ?? []).filter((c) => c.state !== 'pending');
   const refused = Math.min(total, listed.filter((c) => c.state === 'refused').length);
   const unconfirmed = Math.min(total - refused, listed.length - refused);
-  const part = (n: number, came: string) => ({ n, text: `for ${n === 1 ? 'a new session' : 'new sessions'}${came}, listed under ${label} in the session list` });
+  const part = (n: number, came: string) => ({ n, text: `for ${n === 1 ? 'a new session' : 'new sessions'}${came}${where}` });
   return [part(refused, ` ${label} refused`), part(unconfirmed, ` ${label} had not confirmed when last asked`), part(total - refused - unconfirmed, '')].filter((p) => p.n > 0);
 }
 
@@ -219,7 +246,41 @@ export function uninstallText(alias: string, sharedWith: readonly string[] = [])
   return `Stops the host on ${alias}, which interrupts turns running on it, and deletes the program. The config, sessions and transcripts stay on that machine.${others}`;
 }
 
-export function remoteHostCardView(route: HostRouteView, inFlight: RemoteHostInFlight | null, intent: RemoteHostIntent | null = null, setupFacts: RemoteHostSetupFacts | null = null): RemoteHostCardView {
+/** What a connected host's line says of its folders, and whether Retry has a place beside it. */
+function foldersLine(route: HostRouteView, host: string): { line: RemoteHostLine; retry: boolean } {
+  const connected = `Connected to ${route.label}${host}`;
+  const { folders } = route;
+  if (folders.length === 0) return { line: { text: `${connected}. No folder on it is shown here.`, tone: 'muted' }, retry: false };
+  const open = { line: { text: `${connected}. Its sessions are in the session list.`, tone: 'ready' as const }, retry: false };
+  if (folders.length === 1) {
+    const [{ path, projectId, registering, error }] = folders;
+    // A registration running says so, even if a refusal from an earlier one is still published.
+    if (registering) return { line: { text: `${connected}. Opening the folder ${path}…`, tone: 'pending' }, retry: false };
+    if (error) return { line: { text: `${connected}, but the folder ${path} could not be opened there.${hostSaid(error, route.label)}`, tone: 'problem' }, retry: true };
+    return projectId ? open : { line: { text: `${connected}. The folder ${path} is not open there yet.`, tone: 'problem' }, retry: true };
+  }
+  const opening = folders.filter((f) => f.registering);
+  const shut = folders.filter((f) => !f.projectId && !f.registering).length;
+  if (opening.length > 0) return { line: { text: `${connected}. Opening ${opening.length === 1 ? `the folder ${opening[0].path}` : `${opening.length} folders`}…`, tone: 'pending' }, retry: shut > 0 };
+  if (shut > 0) return { line: { text: `${connected}, but ${shut} of its ${folders.length} folders ${isAre(shut)} not open there.`, tone: 'problem' }, retry: true };
+  return open;
+}
+
+/** Why one of several folders is not open on a connected host. */
+function folderState(route: HostRouteView, folder: HostRouteFolder): RemoteHostLine | undefined {
+  if (route.folders.length < 2 || route.status.state !== 'ready') return undefined;
+  if (folder.registering) return { text: 'Opening…', tone: 'pending' };
+  if (folder.error) return { text: `Could not be opened there.${hostSaid(folder.error, route.label)}`, tone: 'problem' };
+  return folder.projectId ? undefined : { text: 'Not open there yet.', tone: 'problem' };
+}
+
+function countText(known: { count: number; cached: boolean } | undefined): string | undefined {
+  if (!known || (known.cached && known.count === 0)) return undefined;
+  const sessions = known.count === 0 ? 'No sessions' : `${known.count} ${known.count === 1 ? 'session' : 'sessions'}`;
+  return known.cached ? `${sessions} when last listed` : sessions;
+}
+
+export function remoteHostCardView(route: HostRouteView, inFlight: RemoteHostInFlight | null, intent: RemoteHostIntent | null = null, setupFacts: RemoteHostSetupFacts | null = null, counts: RemoteHostFolderCounts = {}): RemoteHostCardView {
   const { label, status } = route;
   const failure = failureOf(route);
   const code = (status as { lastFailure?: { code?: unknown } }).lastFailure?.code;
@@ -240,20 +301,9 @@ export function remoteHostCardView(route: HostRouteView, inFlight: RemoteHostInF
   switch (status.state) {
     case 'ready': {
       const host = route.hostName && route.hostName !== label ? ` (the host calls itself ${route.hostName})` : '';
-      // A registration running says so, even if a refusal from an earlier one is still published.
-      if (route.projectRegistering) {
-        line = { text: `Connected to ${label}${host}. Opening the folder ${route.remoteFolder ?? ''}…`, tone: 'pending' };
-        actions = ['remove'];
-      } else if (route.projectError) {
-        line = { text: `Connected to ${label}${host}, but the folder ${route.remoteFolder ?? ''} could not be opened there.${hostSaid(route.projectError, label)}`, tone: 'problem' };
-        actions = ['retry', 'remove'];
-      } else if (!route.projectId) {
-        line = { text: `Connected to ${label}${host}. The folder ${route.remoteFolder ?? ''} is not open there yet.`, tone: 'problem' };
-        actions = ['retry', 'remove'];
-      } else {
-        line = { text: `Connected to ${label}${host}. Its sessions are in the session list.`, tone: 'ready' };
-        actions = ['remove'];
-      }
+      const said = foldersLine(route, host);
+      line = said.line;
+      actions = said.retry ? ['retry', 'remove'] : ['remove'];
       break;
     }
     case 'connecting': {
@@ -278,7 +328,7 @@ export function remoteHostCardView(route: HostRouteView, inFlight: RemoteHostInF
     case 'stopped':
       line = status.after === 'removalFailed'
         ? hostRouteNotice(status, label, false)!
-        : { text: `Not connected to ${label} yet. It connects when its sessions are listed.`, tone: 'muted' };
+        : { text: `Not connected to ${label} yet.${route.folders.length > 0 ? ' It connects when its sessions are listed.' : ''}`, tone: 'muted' };
       actions = ['retry', 'remove'];
       retryLabel = HOST_CONTROLS.connect;
       break;
@@ -302,6 +352,8 @@ export function remoteHostCardView(route: HostRouteView, inFlight: RemoteHostInF
   // A running call is described by what it is (the route and the action), never by the route now: the host the
   // route reaches may have changed since the call named its host.
   else if (inFlight === 'useNewHost') { busy = `Switching ${label}…`; actions = []; }
+  else if (inFlight === 'addFolder') busy = `Adding a folder on ${label}…`;
+  else if (inFlight === 'removeFolder') busy = `Removing a folder from ${label}…`;
   // A retry in flight is said in the Retry slot itself ("Retrying…").
   else if (inFlight === 'retry') { actions = actions.filter((a) => a !== 'retry'); }
 
@@ -373,7 +425,19 @@ export function remoteHostCardView(route: HostRouteView, inFlight: RemoteHostInF
     for (const key of ['action', 'hint', 'detail'] as const) delete shown[key];
     shown.commands = [];
   }
-  return { ...shown, line, actions, retryLabel, retrySlot, busy, ...(confirm ? { confirm } : {}), ...(setup ? { setup } : {}), ...(setup && code === 'commandNotFound' ? { adviceLast: true as const } : {}), buttons };
+  // A host this version cannot reach could not be asked for the folder; one being removed or switched, or a question on the card, comes first.
+  const foldersOffered = route.sshAlias !== null && !confirm && inFlight !== 'remove' && inFlight !== 'useNewHost';
+  const folderCall = inFlight === 'addFolder' || inFlight === 'removeFolder';
+  const folders = route.folders.map((folder): RemoteHostFolderRow => {
+    const [count, state] = [countText(counts[folder.folderId]), folderState(route, folder)];
+    return {
+      folderId: folder.folderId, path: folder.path, ...(count ? { count } : {}), ...(state ? { state } : {}),
+      remove: foldersOffered ? { label: HOST_CONTROLS.removeFolder, enabled: !folderCall } : null,
+    };
+  });
+  const address = [route.sshAlias, route.folders.length === 1 ? route.folders[0].path : null].filter(Boolean).join(':');
+  const addFolder = foldersOffered ? { label: HOST_CONTROLS.addFolder, enabled: !folderCall } : null;
+  return { ...shown, address, folders, addFolder, line, actions, retryLabel, retrySlot, busy, ...(confirm ? { confirm } : {}), ...(setup ? { setup } : {}), ...(setup && code === 'commandNotFound' ? { adviceLast: true as const } : {}), buttons };
 }
 
 // ---------------------------------------------------------------------------
@@ -403,14 +467,24 @@ export function dismissRemoteHostNotice(notices: readonly RemoteHostNotice[], id
 }
 
 /** What the page says once a host is removed (`remote-hosts:remove`'s answer). */
-export function removedNoticeText(label: string, result: { keptUnconfirmed: number; keptRecovered: number }, uninstalledFrom?: string): string {
+export function removedNoticeText(label: string, result: Omit<Extract<HostRemovalReply, { removed: true }>, 'removed'>, uninstalledFrom?: string): string {
   const parts = [`Removed ${label}.`];
   if (uninstalledFrom !== undefined) parts.push(`The host was uninstalled from ${uninstalledFrom}; its config, sessions and transcripts stay on that machine.`);
   const n = result.keptUnconfirmed;
   if (n > 0) parts.push(`${requests(n)} it had not confirmed ${n === 1 ? 'was' : 'were'} kept on this computer.`);
   const r = result.keptRecovered;
   if (r > 0) parts.push(`${r} recovered ${r === 1 ? 'copy' : 'copies'} of damaged saved state ${r === 1 ? 'was' : 'were'} kept on this computer.`);
+  if (result.listUnconfirmed) parts.push(HOST_LIST_UNCONFIRMED);
   return parts.join(' ');
+}
+
+/** A removal that failed (the same channel's other answer). What became of the saved requests comes before the cause, which may be anything. */
+export function removalFailedNoticeText(label: string, { setAside, cause }: Extract<HostRemovalReply, { removed: false }>): string {
+  const were = setAside === 1 ? 'was' : 'were';
+  const saved = setAside === null
+    ? ' This computer could not tell whether the requests saved for it were set aside.'
+    : setAside > 0 ? ` ${requests(setAside)} it had not confirmed ${were} set aside on this computer and ${were} no longer waiting to be sent.` : '';
+  return `${ATTEMPTED.remove(label)} failed.${saved}${whyFailed(cause)}`;
 }
 
 // What an action did, as history. Every notice names the route and says
@@ -438,6 +512,11 @@ export function switchRefusedNoticeText(label: string, reason: 'notReplaced' | '
     : `Did not switch ${label}: by then it was no longer waiting on a different host.`;
 }
 
+/** A folder no longer shown. */
+export function folderRemovedNoticeText(label: string, path: string): string {
+  return `Removed the folder ${path} of ${label} from this list. Its files and sessions were left on ${label}.`;
+}
+
 /** A removal that was asked to uninstall first, where that did not work. Why is on the card, except for one that did not begin. */
 export function notRemovedNoticeText(label: string, reply: { uninstall: 'notStarted' | 'failed' | 'uncertain'; message: string }): string {
   switch (reply.uninstall) {
@@ -451,9 +530,11 @@ const ATTEMPTED: Record<RemoteHostInFlight, (label: string) => string> = {
   retry: (label) => `Retrying ${label}`,
   remove: (label) => `Removing ${label}`,
   useNewHost: (label) => `Switching ${label} to the new host`,
+  addFolder: (label) => `Adding a folder on ${label}`,
+  removeFolder: (label) => `Removing a folder from ${label}`,
 };
 
-/** An action whose call threw: what was attempted, and main's reason as a quoted past cause. */
+/** An action whose call threw: what was attempted, and main's reason. */
 export function actionFailedNoticeText(kind: RemoteHostInFlight, label: string, reason: string): string {
-  return `${ATTEMPTED[kind](label)} failed.${reasonGiven(reason)}`;
+  return `${ATTEMPTED[kind](label)} failed.${whyFailed(reason)}`;
 }

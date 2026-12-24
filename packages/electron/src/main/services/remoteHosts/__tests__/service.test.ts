@@ -81,7 +81,7 @@ describe('the service', () => {
     await expect.poll(() => hosts.status(routeId).status, { timeout: 8_000 }).toMatchObject({ state: 'unreachable', lastFailure: { code: 'commandNotFound' } });
     expect(getHostSetup().act(routeId, 'setup')).toMatchObject({ ok: true });
     await expect.poll(() => getHostSetup().state(routeId).installed, { timeout: 8_000 }).toMatchObject({ version: '0.1.0' });
-    expect(JSON.parse(readFileSync(join(app.getPath('userData'), 'remote-hosts.json'), 'utf8')).hosts).toMatchObject([{ remoteCommand: [launcher], installed: { version: '0.1.0' } }]);
+    expect(JSON.parse(readFileSync(join(app.getPath('userData'), 'remote-hosts-v2.json'), 'utf8')).hosts).toMatchObject([{ transports: { ssh: { command: [launcher], installed: { version: '0.1.0' } } } }]);
     // The rebuilt connection finds no host: one start asked for by itself, then the existing failure, while attempts go on.
     await expect.poll(() => bridges(), { timeout: 10_000 }).toBeGreaterThanOrEqual(3);
     expect(ran()).toEqual(['ran look  person', 'ran setup /srv/host.tgz person', 'ran start  connect']);

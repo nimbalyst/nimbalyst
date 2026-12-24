@@ -158,6 +158,26 @@ export interface HostNotRemovedReply {
   message: string;
 }
 
+/** What removing a host did. */
+export type HostRemovalReply =
+  | {
+    removed: true;
+    /** Requests the host had not confirmed, kept on disk. Some may have reached it; none is sent again. */
+    keptUnconfirmed: number;
+    /** Kept copies of damaged or interrupted saved state. */
+    keptRecovered: number;
+    /** The list without the host was written, but could not be read back. */
+    listUnconfirmed?: true;
+  }
+  | {
+    /** The host stayed in the list. */
+    removed: false;
+    /** Requests taken out of what is sent before it failed; they stay so. Null when that could not be told. */
+    setAside: number | null;
+    /** Why, for `whyFailed`. */
+    cause?: string;
+  };
+
 /** An action's reply comes when it has started, not when it is over: the rest is published. `busy`: this entry's own action is still running. */
 export type HostSetupReply =
   | { ok: true; state: HostSetupState }

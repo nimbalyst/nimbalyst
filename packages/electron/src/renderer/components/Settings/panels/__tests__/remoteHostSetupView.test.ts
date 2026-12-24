@@ -29,7 +29,7 @@ const notRunning = (waiting: boolean) => ({ state: 'connecting', attempt: 2, ...
 
 function card(status: HostRouteView['status'], state: HostSetupState | null, extra: Partial<HostRouteView> = {}, more: { providers?: HostProviderStatusLike[]; intent?: RemoteHostIntent; inFlight?: RemoteHostInFlight } = {}) {
   const waiting = status.state === 'unreachable' || (status as { waiting?: boolean }).waiting === true;
-  const route: HostRouteView = { routeId: 'rh_1', label: 'My box', sshAlias: 'devbox', remoteFolder: '/srv', status, projectId: 'p', outbox: 0, retryActs: waiting, ...extra };
+  const route: HostRouteView = { routeId: 'rh_1', label: 'My box', sshAlias: 'devbox', folders: [{ folderId: 'rh_1', path: '/srv', projectId: 'p', registering: false }], status, outbox: 0, retryActs: waiting, ...extra };
   return remoteHostCardView(route, more.inFlight ?? null, more.intent ?? null, { state, providers: more.providers ?? null });
 }
 const enabled = (view: ReturnType<typeof card>) => view.buttons.filter((b) => b.enabled).map((b) => b.id);
@@ -51,8 +51,8 @@ describe('setting up a host from its card', () => {
   it('offers nothing new to an entry with a host installed by hand, whatever its state', () => {
     const states: HostRouteView['status'][] = [READY, notRunning(true), { state: 'incompatible', action: 'updateHost', message: 'too old' }, { state: 'stopped' }];
     for (const status of states) {
-      const before = remoteHostCardView({ routeId: 'rh_1', label: 'My box', sshAlias: 'devbox', status, projectId: 'p', outbox: 0, retryActs: true }, null, { kind: 'remove' });
-      const now = remoteHostCardView({ routeId: 'rh_1', label: 'My box', sshAlias: 'devbox', status, projectId: 'p', outbox: 0, retryActs: true }, null, { kind: 'remove' }, { state: setupState({ typedCommand: true }), providers: [{ provider: 'openai-codex', installed: true, signIn: 'notSignedIn' }] });
+      const before = remoteHostCardView({ routeId: 'rh_1', label: 'My box', sshAlias: 'devbox', folders: [{ folderId: 'rh_1', path: '/srv', projectId: 'p', registering: false }], status, outbox: 0, retryActs: true }, null, { kind: 'remove' });
+      const now = remoteHostCardView({ routeId: 'rh_1', label: 'My box', sshAlias: 'devbox', folders: [{ folderId: 'rh_1', path: '/srv', projectId: 'p', registering: false }], status, outbox: 0, retryActs: true }, null, { kind: 'remove' }, { state: setupState({ typedCommand: true }), providers: [{ provider: 'openai-codex', installed: true, signIn: 'notSignedIn' }] });
       const { setup, ...rest } = now;
       expect(rest).toEqual(before);
       expect(setup).toMatchObject({ notes: [], signIn: [], lookFor: null });

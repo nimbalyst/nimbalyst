@@ -28,7 +28,7 @@
  * which that does not limit.
  */
 
-import type { RemoteHostRecord } from './hostList';
+import type { SshHost } from './hostList';
 import type { HostView } from './HostConnections';
 import { HOST_PACKAGE_NAME, HOST_PACKAGE_VERSION, type HostSetupRemoteAction } from './hostSetupScript';
 import { lookFrom, missingAgentsFrom, nodeFailure, type SetupActionRequest, type SetupActionResult } from './hostSetupStep';
@@ -69,13 +69,13 @@ const STEPS: Record<HostSetupAction, HostSetupStepName[]> = {
 
 export interface HostSetupDeps {
   /** Throws for a route that is not configured. */
-  record(routeId: string): RemoteHostRecord;
-  records(): RemoteHostRecord[];
+  record(routeId: string): SshHost;
+  records(): SshHost[];
   /** `command`: the new stored command. `rebuild`: connect anew with what is stored. `installed: null`: no longer an install of setup's. */
   setInstall(routeId: string, change: { installed: HostInstall | null; command?: string[]; rebuild?: boolean }): void;
   /** Connect now: starts a stopped route, attempts now on one waiting. */
   reconnect(routeId: string): void;
-  run(record: RemoteHostRecord, request: Pick<SetupActionRequest, 'action' | 'node' | 'packageSpec' | 'authority' | 'signal' | 'onLine' | 'onStep' | 'onStepFailed'>): Promise<SetupActionResult>;
+  run(record: SshHost, request: Pick<SetupActionRequest, 'action' | 'node' | 'packageSpec' | 'authority' | 'signal' | 'onLine' | 'onStep' | 'onStepFailed'>): Promise<SetupActionResult>;
   /** npm's spec for `setup` and `update`; null uses the published package at the expected version. */
   packageSpec?(): string | null;
   publish(state: HostSetupState): void;
@@ -146,7 +146,7 @@ export function createHostSetup(deps: HostSetupDeps): HostSetup {
     return route;
   }
 
-  function stateOf(record: RemoteHostRecord): HostSetupState {
+  function stateOf(record: SshHost): HostSetupState {
     const route = routes.get(record.routeId);
     const run = route?.run;
     return {
@@ -176,18 +176,18 @@ export function createHostSetup(deps: HostSetupDeps): HostSetup {
   }
 
   /** The other entries for the same destination with the same command. */
-  function sameCommand(record: RemoteHostRecord): RemoteHostRecord[] {
+  function sameCommand(record: SshHost): SshHost[] {
     const command = JSON.stringify(record.remoteCommand ?? null);
     return deps.records().filter((other) => other.routeId !== record.routeId && other.sshAlias === record.sshAlias && JSON.stringify(other.remoteCommand ?? null) === command);
   }
 
   /** Those that run the install this entry's launcher is in. */
-  function sharing(record: RemoteHostRecord): RemoteHostRecord[] {
+  function sharing(record: SshHost): SshHost[] {
     return runsLauncher(record) ? sameCommand(record) : [];
   }
 
   /** Whether this entry's command is the launcher a setup returned, to it or to another entry for the same destination. */
-  function runsLauncher(record: RemoteHostRecord): boolean {
+  function runsLauncher(record: SshHost): boolean {
     return !!record.installed || sameCommand(record).some((other) => !!other.installed);
   }
 
@@ -301,7 +301,7 @@ export function createHostSetup(deps: HostSetupDeps): HostSetup {
     try { return deps.record(routeId).sshAlias; } catch { return 'The machine'; }
   }
 
-  function begin(record: RemoteHostRecord, action: HostSetupAction, startedBy: HostSetupRun['startedBy'], node?: string): void {
+  function begin(record: SshHost, action: HostSetupAction, startedBy: HostSetupRun['startedBy'], node?: string): void {
     const route = routeOf(record.routeId);
     const before = route.active;
     const run: HostSetupRun = {
@@ -380,7 +380,7 @@ export function createHostSetup(deps: HostSetupDeps): HostSetup {
       if (!route.attempting) return;
       route.attempting = false;
       if (status.lastFailure?.code !== 'hostNotRunning' || route.asked || route.active) return;
-      let record: RemoteHostRecord;
+      let record: SshHost;
       try { record = deps.record(routeId); } catch { return; }
       if (!runsLauncher(record)) return;
       const startedBy = route.retried ? 'person' : 'connect';

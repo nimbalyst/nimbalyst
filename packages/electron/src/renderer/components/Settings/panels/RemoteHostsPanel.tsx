@@ -1,7 +1,8 @@
 /**
  * Settings > Remote hosts (alpha). A person adds a machine they control that
  * runs `nimbalyst-node host`, reached over the system ssh, and from then on
- * finds its sessions in the session list of every window.
+ * finds its sessions in the session list of every window. A host has one or
+ * more folders, listed on its card; each is a group in the session list.
  *
  * State: the host list and each host's connection live in main and arrive in
  * `hostRouteAtom(routeId)` (see `remoteHostListeners.ts`), so every window
@@ -26,15 +27,15 @@
  * person the card shows ssh's message and the command to run in a terminal.
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
-import { useAtom, useAtomValue } from 'jotai';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { atom, useAtom, useAtomValue } from 'jotai';
 import { AlphaBadge } from '../../common/AlphaBadge';
-import { hostProvidersAtom, hostRouteActionAtom, hostRouteAtom, hostRouteIdsAtom, hostSetupAtom } from '../../../store/atoms/hostSessions';
-import { refreshHostProviders, refreshHostSetup } from '../../../store/listeners/remoteHostListeners';
-import { HOST_CONTROLS } from '../../../../shared/remoteHostSentences';
-import type { HostNotRemovedReply, HostSetupReply } from '../../../../shared/remoteHostSetup';
+import { hostListProblemAtom, hostProvidersAtom, hostRouteActionAtom, hostRouteAtom, hostRouteIdsAtom, hostSessionListAtom, hostSetupAtom } from '../../../store/atoms/hostSessions';
+import { refreshHostListProblem, refreshHostProviders, refreshHostSetup } from '../../../store/listeners/remoteHostListeners';
+import { HOST_CONTROLS, HOST_LIST_PROBLEMS } from '../../../../shared/remoteHostSentences';
+import type { HostNotRemovedReply, HostRemovalReply, HostSetupReply } from '../../../../shared/remoteHostSetup';
 import { setupDoneNoticeText, setupNotStartedNoticeText, type RemoteHostSetupView } from './remoteHostSetupView';
-import { actionFailedNoticeText, dismissRemoteHostNotice, notRemovedNoticeText, pushRemoteHostNotice, removedNoticeText, remoteHostCardView, switchedNoticeText, switchRefusedNoticeText, type RemoteHostButtonId, type RemoteHostInFlight, type RemoteHostIntent, type RemoteHostLine, type RemoteHostNotice, type RemoteHostNoticeTone } from './remoteHostCardView';
+import { actionFailedNoticeText, dismissRemoteHostNotice, folderRemovedNoticeText, notRemovedNoticeText, pushRemoteHostNotice, removalFailedNoticeText, removedNoticeText, remoteHostCardView, switchedNoticeText, switchRefusedNoticeText, type RemoteHostButtonId, type RemoteHostCardView, type RemoteHostFolderCounts, type RemoteHostInFlight, type RemoteHostIntent, type RemoteHostLine, type RemoteHostNotice, type RemoteHostNoticeTone } from './remoteHostCardView';
 import './RemoteHostsPanel.css';
 
 const headingClass = 'text-[13px] font-semibold text-[var(--nim-text)] mb-1';
@@ -211,6 +212,69 @@ function RemoteHostSetup({ view, node, nodeRefusal, onNode }: { view: RemoteHost
   );
 }
 
+/** The host's folders, each with its own Remove, and the field to add another. */
+function RemoteHostFolders({ routeId, label, view, onNotice }: { routeId: string; label: string; view: RemoteHostCardView; onNotice: AddNotice }): React.ReactElement {
+  const [, setAction] = useAtom(hostRouteActionAtom(routeId));
+  const [open, setOpen] = useState(false);
+  const [path, setPath] = useState('');
+  const [refusal, setRefusal] = useState<string | null>(null);
+
+  const call = async (kind: 'addFolder' | 'removeFolder', work: () => Promise<void>) => {
+    const id = ++callIds;
+    setAction({ kind, id });
+    try { await work(); } catch (error) { onNotice(actionFailedNoticeText(kind, label, errorText(error)), 'problem'); } finally {
+      setAction((current) => (current?.id === id ? null : current));
+    }
+  };
+  const add = (event: React.FormEvent) => {
+    event.preventDefault();
+    setRefusal(null);
+    void call('addFolder', async () => {
+      const reply = await window.electronAPI.invoke('remote-hosts:add-folder', routeId, { path: path.trim() }) as AddReply;
+      if (!reply.ok) { setRefusal(reply.message); return; }
+      setPath('');
+      setOpen(false);
+    });
+  };
+  const remove = (folderId: string, folderPath: string) => void call('removeFolder', async () => {
+    await window.electronAPI.invoke('remote-hosts:remove-folder', routeId, folderId);
+    onNotice(folderRemovedNoticeText(label, folderPath), 'muted');
+  });
+
+  return (
+    <div className="remote-host-folders mt-2" data-testid="remote-host-folders">
+      <div className="remote-host-field-label">Folders</div>
+      <ul aria-label={`Folders on ${label}`}>
+        {view.folders.map((folder) => (
+          <li key={folder.folderId} className="remote-host-folder flex items-start justify-between gap-2 mt-1" data-folder-id={folder.folderId}>
+            <div className="min-w-0 text-[12px] leading-relaxed">
+              <span className="remote-host-folder-path text-[var(--nim-text)] select-text">{folder.path}</span>
+              {folder.count && <span className="remote-host-folder-count text-[var(--nim-text-muted)]"> · {folder.count}</span>}
+              {folder.state && <div className={`remote-host-folder-state select-text ${TONE_CLASS[folder.state.tone]}`}>{folder.state.text}</div>}
+            </div>
+            {folder.remove && (
+              <button type="button" className="remote-host-folder-remove shrink-0 text-[12px] text-[var(--nim-link)] hover:text-[var(--nim-link-hover)] disabled:opacity-50" disabled={!folder.remove.enabled} aria-label={`${folder.remove.label} ${folder.path}`} onClick={() => remove(folder.folderId, folder.path)}>{folder.remove.label}</button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {view.addFolder && !open && (
+        <button type="button" className="remote-host-folder-add mt-1 text-[12px] text-[var(--nim-link)] hover:text-[var(--nim-link-hover)] disabled:opacity-50" disabled={!view.addFolder.enabled} onClick={() => setOpen(true)}>{view.addFolder.label}</button>
+      )}
+      {view.addFolder && open && (
+        <form className="remote-host-folder-form mt-2" onSubmit={add} aria-label={`Add a folder on ${label}`}>
+          <input className={inputClass} aria-label={`Folder on ${label}`} value={path} onChange={(event) => { setPath(event.target.value); setRefusal(null); }} placeholder="/home/me/src/app or ~/src/app" spellCheck={false} autoFocus />
+          {refusal && <p className="remote-host-field-error text-[12px] text-[var(--nim-error)] mt-1 select-text" role="alert">{refusal}</p>}
+          <div className="flex items-center gap-2 mt-2">
+            <button type="submit" className={buttonClass} disabled={!view.addFolder.enabled}>{HOST_CONTROLS.saveFolder}</button>
+            <button type="button" className={buttonClass} onClick={() => { setOpen(false); setRefusal(null); }}>{HOST_CONTROLS.cancel}</button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}
+
 type ReplacementReply =
   | { ok: true; hostId: string; keptUnconfirmed: number | null }
   | { ok: false; reason: 'notReplaced' | 'differentHost'; hostId?: string; message: string };
@@ -234,7 +298,7 @@ function RemoteHostCard({ routeId, onNotice }: { routeId: string; onNotice: AddN
   /** The setup run this window asked for and has not said the end of. */
   const [asked, setAsked] = useState<{ runId: number; action: 'setup' | 'update'; label: string } | null>(null);
 
-  const run = useCallback(async (kind: RemoteHostInFlight, label: string, target?: { hostId: string; hostName?: string }, uninstall?: { alias: string; node?: string }) => {
+  const run = useCallback(async (kind: 'retry' | 'remove' | 'useNewHost', label: string, target?: { hostId: string; hostName?: string }, uninstall?: { alias: string; node?: string }) => {
     setIntent(null);
     const id = ++callIds;
     setAction({ kind, id });
@@ -248,9 +312,9 @@ function RemoteHostCard({ routeId, onNotice }: { routeId: string; onNotice: AddN
       } else {
         const result = await (uninstall
           ? window.electronAPI.invoke('remote-hosts:remove', routeId, { uninstall: true, ...(uninstall.node ? { node: uninstall.node } : {}) })
-          : window.electronAPI.invoke('remote-hosts:remove', routeId)) as { removed: true; keptUnconfirmed: number; keptRecovered: number } | HostNotRemovedReply;
-        if (result.removed === false) onNotice(notRemovedNoticeText(label, result), 'problem');
-        else onNotice(removedNoticeText(label, result, uninstall?.alias), 'muted');
+          : window.electronAPI.invoke('remote-hosts:remove', routeId)) as HostRemovalReply | HostNotRemovedReply;
+        if (result.removed) onNotice(removedNoticeText(label, result, uninstall?.alias), 'muted');
+        else onNotice('uninstall' in result ? notRemovedNoticeText(label, result) : removalFailedNoticeText(label, result), 'problem');
       }
     } catch (error) {
       onNotice(actionFailedNoticeText(kind, label, errorText(error)), 'problem');
@@ -301,7 +365,18 @@ function RemoteHostCard({ routeId, onNotice }: { routeId: string; onNotice: AddN
     return () => window.removeEventListener('focus', ask);
   }, [asksProviders, routeId]);
 
-  const view = route ? remoteHostCardView(route, action?.kind ?? null, intent, { state: setupState, providers }) : null;
+  // How many sessions each folder's list has, as one value that changes only with them.
+  const counted = useAtomValue(useMemo(() => atom((get) => {
+    const counts: Record<string, { count: number; cached: boolean }> = {};
+    for (const { folderId } of get(hostRouteAtom(routeId))?.folders ?? []) {
+      const list = get(hostSessionListAtom(folderId));
+      if (list.phase === 'loaded') counts[folderId] = { count: list.keys.length, cached: list.cached };
+    }
+    return JSON.stringify(counts);
+  }), [routeId]));
+  const counts = useMemo(() => JSON.parse(counted) as RemoteHostFolderCounts, [counted]);
+
+  const view = route ? remoteHostCardView(route, action?.kind ?? null, intent, { state: setupState, providers }, counts) : null;
   // Asking is not looking: main runs one look for all pages and windows, and none over a failure that is shown. The result is published.
   const lookFor = view?.setup?.lookFor ?? null;
   useEffect(() => {
@@ -369,7 +444,7 @@ function RemoteHostCard({ routeId, onNotice }: { routeId: string; onNotice: AddN
         <div className="min-w-0">
           <div className="text-[13px] font-semibold text-[var(--nim-text)] truncate">{route.label}</div>
           <div className="text-[12px] text-[var(--nim-text-muted)] truncate select-text">
-            {route.sshAlias ?? ''}{route.remoteFolder ? `:${route.remoteFolder}` : ''}
+            {view.address}
           </div>
         </div>
       </div>
@@ -377,6 +452,7 @@ function RemoteHostCard({ routeId, onNotice }: { routeId: string; onNotice: AddN
       {!view.adviceLast && advice}
       {view.detail && <pre className="remote-host-detail select-text">{view.detail}</pre>}
       {view.outboxLine && <p className={`text-[12px] mt-1 ${TONE_CLASS[view.outboxLine.tone]}`}>{view.outboxLine.text}</p>}
+      <RemoteHostFolders routeId={routeId} label={route.label} view={view} onNotice={onNotice} />
       {view.setup && <RemoteHostSetup view={view.setup} node={node} nodeRefusal={nodeRefusal} onNode={(value) => { setNode(value); setNodeRefusal(null); }} />}
       {view.adviceLast && advice}
       {view.busy && <p className={`${hintClass} mt-1`} role="status">{view.busy}</p>}
@@ -401,6 +477,8 @@ function RemoteHostCard({ routeId, onNotice }: { routeId: string; onNotice: AddN
 
 export function RemoteHostsPanel(): React.ReactElement {
   const routeIds = useAtomValue(hostRouteIdsAtom);
+  const listProblem = useAtomValue(hostListProblemAtom);
+  useEffect(() => { void refreshHostListProblem(); }, []);
   // The page's own: they stand until dismissed or the page is left. A call that finishes after the page was left
   // adds to the state of a page that is gone, so nothing shows on a later visit.
   const [notices, setNotices] = useState<RemoteHostNotice[]>([]);
@@ -422,6 +500,7 @@ export function RemoteHostsPanel(): React.ReactElement {
 
       <section className="remote-hosts-section py-4">
         <h4 className={headingClass}>Hosts</h4>
+        {listProblem && <p className="remote-hosts-list-problem text-[12px] leading-relaxed mb-2 text-[var(--nim-error)] select-text" role="status">{HOST_LIST_PROBLEMS[listProblem]}</p>}
         {notices.length > 0 && (
           <ul className="remote-host-notices flex flex-col gap-1 mb-2" aria-label="Notices">
             {notices.map((notice) => (

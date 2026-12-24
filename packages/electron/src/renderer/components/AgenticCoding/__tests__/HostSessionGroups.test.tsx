@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@nimbalyst/runtime/ui/icons/MaterialSymbol', () => ({ MaterialSymbol: ({ icon }: { icon: string }) => <span data-icon={icon} /> }));
 import { store } from '@nimbalyst/runtime/store';
 import { HostSessionGroups } from '../HostSessionGroups';
-import { initRemoteHostListeners } from '../../../store/listeners/remoteHostListeners';
-import { hostGroupExpandedAtom, hostIntentsAtom, hostRouteActionAtom, hostRouteIdsAtom, hostSessionItemAtom, hostSessionListAtom, selectedHostSessionAtom } from '../../../store/atoms/hostSessions';
+import { refreshHostListProblem, initRemoteHostListeners } from '../../../store/listeners/remoteHostListeners';
+import { hostListProblemAtom, hostGroupExpandedAtom, hostIntentsAtom, hostRouteActionAtom, hostRouteIdsAtom, hostSessionItemAtom, hostSessionListAtom, selectedHostSessionAtom } from '../../../store/atoms/hostSessions';
 import { acquireRemoteSession } from '../../../store/listeners/remoteSessionViews';
 import { dispatchHostCards, hostCardsAtom } from '../../../store/atoms/hostCardsStore';
 import { EMPTY_HOST_CARDS } from '../../UnifiedAI/hostCards';
@@ -73,6 +73,8 @@ afterEach(() => {
   store.set(windowModeAtom, 'files');
 });
 
+/** The folder a host was added with: it has the host's id. */
+const folderOf = (folderId: string, over: Record<string, unknown> = {}) => ({ folderId, path: '/srv/app', projectId: null, registering: false, ...over });
 const channels = () => calls.map(([channel]) => channel);
 const renderGroups = (query = '') => render(
   <Provider store={store}><HostSessionGroups workspacePath="/project" query={query} otherFilterActive={false} /></Provider>,
@@ -86,7 +88,7 @@ describe('host groups in the session list', () => {
     return null;
   }
   const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>((r) => { resolve = r; }); return { promise, resolve }; };
-  const route = { routeId: 'rh_1', label: 'lab', status: { state: 'ready' } };
+  const route = { routeId: 'rh_1', folders: [folderOf('rh_1')], label: 'lab', status: { state: 'ready' } };
   const row = (key: string) => ({ sessionKey: key, routeId: 'rh_1', title: 'Fix the parser', provider: 'claude-code', status: 'idle', openDecisions: 0, queued: 0, updatedAt: 2 });
   const known = (family: { getParams(): Iterable<string> }) => [...family.getParams()];
 
@@ -114,13 +116,13 @@ describe('host groups in the session list', () => {
     expect(known(hostSessionItemAtom)).not.toContain('host:rh_1:a');
 
     // Another window adds a host: main's status broadcast for it shows its group here.
-    act(() => statusListener!({ routeId: 'rh_2', label: 'box', status: { state: 'connecting', attempt: 1 } }));
+    act(() => statusListener!({ routeId: 'rh_2', folders: [folderOf('rh_2')], label: 'box', status: { state: 'connecting', attempt: 1 } }));
     expect(store.get(hostRouteIdsAtom)).toEqual(['rh_2']);
     await waitFor(() => expect(screen.getAllByTestId('host-session-group').length).toBe(1));
   });
 
   it('a removed host leaves no state of its own behind: its group, rows of sessions no longer listed, and prompts sent to its sessions', async () => {
-    handlers['remote-hosts:list'] = () => [route, { ...route, routeId: 'rh_2', label: 'box' }];
+    handlers['remote-hosts:list'] = () => [route, { ...route, routeId: 'rh_2', folders: [folderOf('rh_2')], label: 'box' }];
     handlers['remote-hosts:list-sessions'] = () => ({ sessions: [], cached: false });
     const own = (routeId: string) => {
       store.set(hostGroupExpandedAtom(routeId), false);
@@ -140,9 +142,9 @@ describe('host groups in the session list', () => {
   });
 
   it('asks main to keep a host\'s list fresh only while its group is on screen, once however many groups show it, and shows what main then sends', async () => {
-    handlers['remote-hosts:list'] = () => [{ ...route, projectId: 'prj_1' }];
+    handlers['remote-hosts:list'] = () => [{ ...route, folders: [folderOf('rh_1', { projectId: 'prj_1' })] }];
     handlers['remote-hosts:list-sessions'] = () => ({ sessions: [row('host:rh_1:a'), row('host:rh_1:b')], cached: false });
-    const shows = () => calls.filter(([channel]) => channel === 'remote-hosts:show-list').map(([, routeId, on]) => [routeId, on]);
+    const shows = () => calls.filter(([channel]) => channel === 'remote-hosts:show-list').map(([, routeId, , on]) => [routeId, on]);
     const lists = () => channels().filter((c) => c === 'remote-hosts:list-sessions').length;
     act(() => store.set(windowModeAtom, 'agent'));
     stopListeners = initRemoteHostListeners();
@@ -153,7 +155,7 @@ describe('host groups in the session list', () => {
 
     // Main's own fetch: the changed row changes, the other keeps its object, and nothing is asked for.
     const [asked, rowA, rowB, list] = [lists(), store.get(hostSessionItemAtom('host:rh_1:a')), store.get(hostSessionItemAtom('host:rh_1:b')), store.get(hostSessionListAtom('rh_1'))];
-    const publish = (sessions: unknown[], routeId = 'rh_1') => act(() => channelListeners.get('remote-hosts:sessions-changed')!({ routeId, sessions }));
+    const publish = (sessions: unknown[], routeId = 'rh_1') => act(() => channelListeners.get('remote-hosts:sessions-changed')!({ routeId, folderId: routeId, sessions }));
     publish([{ ...row('host:rh_1:a'), status: 'running' }, row('host:rh_1:b')]);
     expect(screen.getAllByTestId('host-session-row')[0].textContent).toBe('Fix the parserWorking');
     expect(store.get(hostSessionItemAtom('host:rh_1:a'))).not.toBe(rowA);
@@ -186,7 +188,7 @@ describe('host groups in the session list', () => {
 
   it('lists a new session the host has not taken, and Send again re-sends that one', async () => {
     const reply = deferred<unknown>();
-    const waiting = (extra: Record<string, unknown> = {}) => ({ ...route, projectId: 'prj_1', pendingCreates: [{ id: 'c-1', provider: 'claude-code', text: 'Fix the parser', createdAt: 1, state: 'needsUser', active: false, ...extra }] });
+    const waiting = (extra: Record<string, unknown> = {}) => ({ ...route, folders: [folderOf('rh_1', { projectId: 'prj_1' })], pendingCreates: [{ id: 'c-1', folderId: 'rh_1', provider: 'claude-code', text: 'Fix the parser', createdAt: 1, state: 'needsUser', active: false, ...extra }] });
     handlers['remote-hosts:list'] = () => [waiting()];
     handlers['remote-hosts:list-sessions'] = () => ({ sessions: [], cached: false });
     handlers['remote-hosts:send-again'] = () => reply.promise;
@@ -216,7 +218,7 @@ describe('host groups in the session list', () => {
   });
 
   it.each([['its reply', false], ['main\'s next status', true]])('a new session refused for good keeps why after main stops listing it (%s first), until it is dismissed', async (_first, statusFirst) => {
-    const create = { id: 'c-1', provider: 'claude-code', text: 'Fix the parser', createdAt: 1, state: 'needsUser', active: false };
+    const create = { id: 'c-1', folderId: 'rh_1', provider: 'claude-code', text: 'Fix the parser', createdAt: 1, state: 'needsUser', active: false };
     const reply = deferred<unknown>();
     handlers['remote-hosts:list'] = () => [{ ...route, pendingCreates: [create] }];
     handlers['remote-hosts:list-sessions'] = () => ({ sessions: [], cached: false });
@@ -242,7 +244,7 @@ describe('host groups in the session list', () => {
   });
 
   it('what became of a new session on the earlier host goes with a confirmed replacement, and a call still out then is never shown for the new one', async () => {
-    const create = (id: string) => ({ id, provider: 'claude-code', text: `ask ${id}`, createdAt: 1, state: 'needsUser', active: false });
+    const create = (id: string) => ({ id, folderId: 'rh_1', provider: 'claude-code', text: `ask ${id}`, createdAt: 1, state: 'needsUser', active: false });
     let rejectAgain!: (error: Error) => void;
     let rejectCreate!: (error: Error) => void;
     handlers['remote-hosts:list'] = () => [{ ...route, pendingCreates: [create('c-1'), create('c-2')] }];
@@ -291,6 +293,32 @@ describe('host groups in the session list', () => {
     expect(shown()[0]).toBe('Third');
     await act(async () => { asked[3].resolve(titled('Fourth')); await asked[3].promise; });
     expect(shown()[0]).toBe('Fourth');
+  });
+
+  it('a host with two folders has a group for each with its own list, and a folder that goes takes its rows but neither a shared one, the open session, nor a late reply', async () => {
+    const two = { ...route, folders: [folderOf('rh_1', { projectId: 'p1' }), folderOf('fd_2', { path: '/srv/docs', projectId: 'p2' })] };
+    const late = deferred<unknown>();
+    let second = 0;
+    handlers['remote-hosts:list'] = () => [two];
+    handlers['remote-hosts:list-sessions'] = (_routeId: string, folderId: string) => {
+      if (folderId === 'rh_1') return { sessions: [row('host:rh_1:a'), row('host:rh_1:both')], cached: false };
+      return second++ === 0 ? { sessions: [row('host:rh_1:b'), row('host:rh_1:both')], cached: false } : late.promise;
+    };
+    stopListeners = initRemoteHostListeners();
+    renderGroups();
+    const rows = () => screen.getAllByTestId('host-session-group').map((group) => [...group.querySelectorAll('[data-session-key]')].map((r) => r.getAttribute('data-session-key')));
+    await waitFor(() => expect(rows()).toEqual([['host:rh_1:a', 'host:rh_1:both'], ['host:rh_1:b', 'host:rh_1:both']]));
+    expect(screen.getByLabelText('lab: docs group, expanded')).toBeDefined();
+    store.set(selectedHostSessionAtom('/project'), 'host:rh_1:b');
+    const reply = refreshHostSessions('rh_1', 'fd_2', true);
+    act(() => statusListener!({ ...route, folders: [two.folders[0]] }));
+    expect(rows()).toEqual([['host:rh_1:a', 'host:rh_1:both']]);
+    expect(screen.getByLabelText('lab group, expanded')).toBeDefined();
+    await act(async () => { late.resolve({ sessions: [row('host:rh_1:b')], cached: false }); await reply; });
+    expect(known(hostSessionItemAtom).filter((key) => store.get(hostSessionItemAtom(key)))).toEqual(['host:rh_1:a', 'host:rh_1:both']);
+    expect(known(hostSessionListAtom)).not.toContain('fd_2');
+    // It is still the host's session: what the person reads stays.
+    expect(store.get(selectedHostSessionAtom('/project'))).toBe('host:rh_1:b');
   });
 
   it('stopping the listeners drops each host\'s running-call state too, as a removal does', async () => {
@@ -366,7 +394,7 @@ describe('host groups in the session list', () => {
 
   it('a host whose folder was refused reads one sentence, and its list is fetched again once the folder is registered (live check, 2026-12-22)', async () => {
     let reply: unknown = { sessions: [], cached: true, error: '/srv/missing does not exist on this host.' };
-    handlers['remote-hosts:list'] = () => [{ ...route, projectId: null, projectError: '/srv/missing does not exist on this host.' }];
+    handlers['remote-hosts:list'] = () => [{ ...route, folders: [folderOf('rh_1', { error: '/srv/missing does not exist on this host.' })] }];
     handlers['remote-hosts:list-sessions'] = () => reply;
     stopListeners = initRemoteHostListeners();
     renderGroups();
@@ -374,11 +402,11 @@ describe('host groups in the session list', () => {
     const asked = channels().filter((c) => c === 'remote-hosts:list-sessions').length;
     // Retry on the settings page registered the folder: main's next status says so, with the host still ready.
     reply = { sessions: [row('host:rh_1:a')], cached: false };
-    act(() => statusListener!({ ...route, projectId: 'prj_1' }));
+    act(() => statusListener!({ ...route, folders: [folderOf('rh_1', { projectId: 'prj_1' })] }));
     await waitFor(() => expect(channels().filter((c) => c === 'remote-hosts:list-sessions').length).toBe(asked + 1));
     await waitFor(() => expect(screen.getAllByTestId('host-session-row')).toHaveLength(1));
     // A status that changes nothing about the folder asks for nothing.
-    act(() => statusListener!({ ...route, projectId: 'prj_1' }));
+    act(() => statusListener!({ ...route, folders: [folderOf('rh_1', { projectId: 'prj_1' })] }));
     await Promise.resolve();
     expect(channels().filter((c) => c === 'remote-hosts:list-sessions').length).toBe(asked + 1);
   });
@@ -400,7 +428,7 @@ describe('host groups in the session list', () => {
   });
 
   it('removal leaves a selected session of another host that is still configured', async () => {
-    handlers['remote-hosts:list'] = () => [route, { routeId: 'rh_2', label: 'box', status: { state: 'ready' } }];
+    handlers['remote-hosts:list'] = () => [route, { routeId: 'rh_2', folders: [folderOf('rh_2')], label: 'box', status: { state: 'ready' } }];
     handlers['remote-hosts:list-sessions'] = () => ({ sessions: [], cached: false });
     stopListeners = initRemoteHostListeners();
     renderGroups();
@@ -408,6 +436,29 @@ describe('host groups in the session list', () => {
     act(() => store.set(selectedHostSessionAtom('/project'), 'host:rh_2:x'));
     act(() => removedListener!({ routeId: 'rh_1' }));
     expect(store.get(selectedHostSessionAtom('/project'))).toBe('host:rh_2:x');
+  });
+
+  it('a host with no folder has no group, and nothing is asked for it', async () => {
+    handlers['remote-hosts:list'] = () => [{ routeId: 'rh_1', folders: [], label: 'lab', status: { state: 'ready', binding: {} } }];
+    stopListeners = initRemoteHostListeners();
+    renderGroups();
+    await waitFor(() => expect(store.get(hostRouteAtom('rh_1'))).toBeTruthy());
+    expect(screen.queryByTestId('host-session-group')).toBeNull();
+    expect(calls.map(([channel]) => channel).filter((c) => c === 'remote-hosts:show-list' || c === 'remote-hosts:list-sessions')).toEqual([]);
+  });
+
+  it('what main says of the host list after a save stands over an older answer that arrives later', async () => {
+    const reply = deferred<unknown>();
+    handlers['remote-hosts:list'] = () => [];
+    handlers['remote-hosts:list-problem'] = () => reply.promise;
+    stopListeners = initRemoteHostListeners();
+    store.set(hostListProblemAtom, 'notSaved');
+    const asked = refreshHostListProblem();
+    channelListeners.get('remote-hosts:list-problem-changed')!({ problem: null });
+    expect(store.get(hostListProblemAtom)).toBeNull();
+    reply.resolve('notSaved');
+    await asked;
+    expect(store.get(hostListProblemAtom)).toBeNull();
   });
 
   it('with no host configured, asks main once, subscribes to status, and renders nothing', async () => {
@@ -420,7 +471,7 @@ describe('host groups in the session list', () => {
   });
 
   it('shows "cannot tell" from an empty cached list, then the sessions once the host is ready, and opens one without the local selection path', async () => {
-    const route = { routeId: 'rh_1', label: 'lab', status: { state: 'stopped' } };
+    const route = { routeId: 'rh_1', folders: [folderOf('rh_1')], label: 'lab', status: { state: 'stopped' } };
     handlers['remote-hosts:list'] = () => [route];
     handlers['remote-hosts:list-sessions'] = () => ({ sessions: [], cached: true, error: 'lab has not been reached yet.' });
     stopListeners = initRemoteHostListeners();
@@ -458,7 +509,7 @@ describe('host groups in the session list', () => {
   });
 
   it('filters host sessions by title, and hides a group whose fresh list has no match', async () => {
-    handlers['remote-hosts:list'] = () => [{ routeId: 'rh_1', label: 'lab', status: { state: 'ready' } }];
+    handlers['remote-hosts:list'] = () => [{ routeId: 'rh_1', folders: [folderOf('rh_1')], label: 'lab', status: { state: 'ready' } }];
     handlers['remote-hosts:list-sessions'] = () => ({
       sessions: [
         { sessionKey: 'host:rh_1:a', routeId: 'rh_1', title: 'Fix the parser', provider: 'claude-code', status: 'idle', updatedAt: 2 },
@@ -477,10 +528,10 @@ describe('host groups in the session list', () => {
   });
 
   it('a title main sends changes what a search shows, both ways, and a group the search hides is not said to be on screen', async () => {
-    const shows = () => calls.filter(([channel]) => channel === 'remote-hosts:show-list').map(([, , on]) => on);
-    const publish = (title: string) => act(() => channelListeners.get('remote-hosts:sessions-changed')!({ routeId: 'rh_1', sessions: [{ ...row('host:rh_1:a'), title }] }));
+    const shows = () => calls.filter(([channel]) => channel === 'remote-hosts:show-list').map(([, , , on]) => on);
+    const publish = (title: string) => act(() => channelListeners.get('remote-hosts:sessions-changed')!({ routeId: 'rh_1', folderId: 'rh_1', sessions: [{ ...row('host:rh_1:a'), title }] }));
     const shown = () => screen.queryAllByTestId('host-session-row').map((r) => r.textContent);
-    handlers['remote-hosts:list'] = () => [{ ...route, projectId: 'prj_1' }];
+    handlers['remote-hosts:list'] = () => [{ ...route, folders: [folderOf('rh_1', { projectId: 'prj_1' })] }];
     handlers['remote-hosts:list-sessions'] = () => ({ sessions: [row('host:rh_1:a')], cached: false });
     act(() => store.set(windowModeAtom, 'agent'));
     stopListeners = initRemoteHostListeners();
@@ -497,8 +548,8 @@ describe('host groups in the session list', () => {
   });
 
   it('stopping the listeners says of every list it had said is on screen that it is not', async () => {
-    const shows = () => calls.filter(([channel]) => channel === 'remote-hosts:show-list').map(([, routeId, on]) => [routeId, on]);
-    handlers['remote-hosts:list'] = () => [route, { ...route, routeId: 'rh_2', label: 'box' }];
+    const shows = () => calls.filter(([channel]) => channel === 'remote-hosts:show-list').map(([, routeId, , on]) => [routeId, on]);
+    handlers['remote-hosts:list'] = () => [route, { ...route, routeId: 'rh_2', folders: [folderOf('rh_2')], label: 'box' }];
     handlers['remote-hosts:list-sessions'] = () => ({ sessions: [], cached: false });
     act(() => store.set(windowModeAtom, 'agent'));
     stopListeners = initRemoteHostListeners();
@@ -511,7 +562,7 @@ describe('host groups in the session list', () => {
 
   it('creates a session with a provider the host offers, shows the reason for one it does not, and opens the new session', async () => {
     let sessions: unknown[] = [];
-    handlers['remote-hosts:list'] = () => [{ routeId: 'rh_1', label: 'lab', status: { state: 'ready' } }];
+    handlers['remote-hosts:list'] = () => [{ routeId: 'rh_1', folders: [folderOf('rh_1')], label: 'lab', status: { state: 'ready' } }];
     handlers['remote-hosts:list-sessions'] = () => ({ sessions, cached: false });
     handlers['remote-hosts:list-providers'] = () => ({ providers: [
       { provider: 'claude-code', installed: true, signIn: 'unknown', checkedAt: 1 },
@@ -542,7 +593,7 @@ describe('host groups in the session list', () => {
   });
 
   it('keeps the menu open with what is true when the new session was not created', async () => {
-    handlers['remote-hosts:list'] = () => [{ routeId: 'rh_1', label: 'lab', status: { state: 'ready' } }];
+    handlers['remote-hosts:list'] = () => [{ routeId: 'rh_1', folders: [folderOf('rh_1')], label: 'lab', status: { state: 'ready' } }];
     handlers['remote-hosts:list-sessions'] = () => ({ sessions: [], cached: false });
     handlers['remote-hosts:list-providers'] = () => ({ providers: [{ provider: 'claude-code', installed: true, signIn: 'signedIn', checkedAt: 1 }] });
     handlers['remote-hosts:create-session'] = () => ({ ok: false, id: 'r', state: 'queued', message: 'disk full' });
@@ -556,7 +607,7 @@ describe('host groups in the session list', () => {
     expect(store.get(selectedHostSessionAtom('/project'))).toBeNull();
     // Main lists the request, then says it is being sent: the group's line speaks for it, and the menu says nothing old.
     const id = (calls.find(([channel]) => channel === 'remote-hosts:create-session')![2] as { requestId: string }).requestId;
-    const publish = (active: boolean) => act(() => statusListener!({ ...route, pendingCreates: [{ id, provider: 'claude-code', createdAt: 1, state: 'pending', active }] }));
+    const publish = (active: boolean) => act(() => statusListener!({ ...route, pendingCreates: [{ id, folderId: 'rh_1', provider: 'claude-code', createdAt: 1, state: 'pending', active }] }));
     publish(false);
     expect(screen.queryByTestId('host-session-new-message')).not.toBeNull();
     publish(true);
@@ -574,7 +625,7 @@ describe('host groups in the session list', () => {
 describe('what main publishes about setting up a machine', () => {
   it('reaches the route\'s card, a reply asked for earlier never replaces it, and nothing is written for a route that is gone', async () => {
     let answer!: (state: unknown) => void;
-    handlers['remote-hosts:list'] = () => [{ routeId: 'rh_1', label: 'box', status: { state: 'ready', binding: {} }, installed: { version: '0.1.0', at: 1 } }];
+    handlers['remote-hosts:list'] = () => [{ routeId: 'rh_1', folders: [folderOf('rh_1')], label: 'box', status: { state: 'ready', binding: {} }, installed: { version: '0.1.0', at: 1 } }];
     handlers['remote-hosts:setup-state'] = () => new Promise((resolve) => { answer = resolve; });
     stopListeners = initRemoteHostListeners();
     await act(async () => {});
@@ -632,19 +683,19 @@ describe('two routes to one host, through the real main service (G34)', () => {
     };
     const s: HostConnections = createHostConnections({
       root: scratchDir(), hostList: createMemoryHostList(),
-      connectFor: (record) => (record.sshAlias === 'lab-a' ? connectA : lab.connect),
+      connectFor: (record) => (record.transports.ssh?.alias === 'lab-a' ? connectA : lab.connect),
       client: { name: 'desktop-test', version: '0', instanceId: 'test' }, log: () => {},
       broadcastStatus: (view) => channelListeners.get('remote-hosts:status-changed')?.(view),
       broadcastRemoved: (routeId: string) => channelListeners.get('remote-hosts:removed')?.({ routeId }),
-      broadcastSessions: (routeId, sessions) => channelListeners.get('remote-hosts:sessions-changed')?.({ routeId, sessions }),
+      broadcastSessions: (routeId, sessions, folderId) => channelListeners.get('remote-hosts:sessions-changed')?.({ routeId, folderId, sessions }),
       snapshotDelayMs: 0, readyTimeoutMs: 4_000,
     } as HostConnectionsDeps);
     routeCleanups.push(() => s.shutdown());
     // Main's side of the channels, as `registerRemoteHostHandlers.ts` maps them.
     const watches = new Map<string, () => void>();
     handlers['remote-hosts:list'] = () => s.list();
-    handlers['remote-hosts:list-sessions'] = (routeId: string) => s.listSessions(routeId);
-    handlers['remote-hosts:show-list'] = (routeId: string, on: boolean) => (on ? s.showList(routeId, 'w') : s.hideList(routeId, 'w'));
+    handlers['remote-hosts:list-sessions'] = (routeId: string, folderId: string) => s.listSessions(routeId, folderId);
+    handlers['remote-hosts:show-list'] = (routeId: string, folderId: string, on: boolean) => (on ? s.showList(routeId, 'w', folderId) : s.hideList(routeId, 'w', folderId));
     handlers['ai:watchRemoteSession'] = (key: string, _workspacePath: string, watchId: string) => {
       const watch = s.watch as unknown as (key: string, watcherKey: string, listener: (snapshot: HostSessionSnapshot) => void, onClosed: () => void) => () => void;
       watches.set(watchId, watch(key, watchId, (snapshot) => channelListeners.get('ai:remoteSessionSnapshot')?.({ watchId, snapshot }), () => watches.delete(watchId)));
@@ -658,8 +709,8 @@ describe('two routes to one host, through the real main service (G34)', () => {
     const stopViews = initRemoteSessionListeners();
     stopListeners = () => { stopViews(); stopRoutes(); };
     await until('both routes in this window', () => store.get(hostRouteIdsAtom).length === 2);
-    await refreshHostSessions(a.routeId);
-    await refreshHostSessions(b.routeId);
+    await refreshHostSessions(a.routeId, a.routeId);
+    await refreshHostSessions(b.routeId, b.routeId);
     const keyOf = (routeId: string) => { const list = store.get(hostSessionListAtom(routeId)); return list.phase === 'loaded' ? list.keys.find((key) => key.endsWith(`:${created.sessionId}`)) : undefined; };
     const keyA = keyOf(a.routeId)!;
     const keyB = keyOf(b.routeId)!;
@@ -701,12 +752,12 @@ describe('two routes to one host, through the real main service (G34)', () => {
 
   it('a row follows its session while the group is on screen, with no list asked for by the window', async () => {
     const t = await twoRoutes();
-    routeCleanups.push(showHostList(t.a.routeId), acquireRemoteSession(t.keyA, '/pa'));
+    routeCleanups.push(showHostList(t.a.routeId, t.a.routeId), acquireRemoteSession(t.keyA, '/pa'));
     await until('A\'s view from the host', () => snap(t.keyA)?.host.cached === false);
     const before = store.get(hostSessionItemAtom(t.keyA))!;
     const other = store.get(hostSessionItemAtom(t.keyB));
     // Showing the group asks once, now; from here on main does.
-    await refreshHostSessions(t.a.routeId);
+    await refreshHostSessions(t.a.routeId, t.a.routeId);
     const asked = channels().filter((c) => c === 'remote-hosts:list-sessions').length;
     await t.s.submitPrompt(t.keyA, { text: 'work' });
     await until('the turn to run', () => t.lab.turns.some((turn) => turn.prompt === 'work' && turn.outcome === 'completed'));

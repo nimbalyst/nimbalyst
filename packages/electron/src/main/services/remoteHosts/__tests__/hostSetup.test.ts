@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { liveSshChildCount, type SshProcess, type SshStart } from '@nimbalyst/runtime/sync/hostSession/sshTransport';
 import { createHostSetup, SETUP_LINES_KEPT, type HostSetupDeps } from '../hostSetup';
 import { runSetupAction, SETUP_CONNECT_MS, SETUP_STEP_BOUNDS_MS, type SetupActionRequest, type SetupActionResult } from '../hostSetupStep';
-import { createMemoryHostList, validRecords, type RemoteHostRecord } from '../hostList';
+import { createMemoryHostList, hostOfRecord, sshHostOf, validRecords, type RemoteHostRecord } from '../hostList';
 import { HOST_PACKAGE_VERSION, HOST_SETUP_SCRIPT } from '../hostSetupScript';
 import type { HostView } from '../HostConnections';
 import type { HostSetupState, HostSetupStepName } from '../../../../shared/remoteHostSetup';
@@ -246,7 +246,8 @@ function routeId(n: number) { return `rh_00000000-0000-4000-8000-00000000000${n}
 type Answer = SetupActionResult | 'hold' | { steps: string[]; result: SetupActionResult };
 
 function setupLab(records: Array<Partial<RemoteHostRecord>> = [{}], answers: Partial<Record<string, Answer>> = {}) {
-  const list = createMemoryHostList(records.map((record, i) => ({ routeId: routeId(i), label: 'dev', sshAlias: 'devbox', remoteFolder: '/srv', createdAt: 1, ...record })));
+  const hosts = createMemoryHostList(records.map((record, i) => hostOfRecord({ routeId: routeId(i), label: 'dev', sshAlias: 'devbox', remoteFolder: '/srv', createdAt: 1, ...record })));
+  const list = { list: () => hosts.list().map((host) => sshHostOf(host)!), remove: hosts.remove };
   const time = clock();
   const ran: string[] = [];
   const requests: Array<Parameters<HostSetupDeps['run']>[1]> = [];
@@ -257,7 +258,7 @@ function setupLab(records: Array<Partial<RemoteHostRecord>> = [{}], answers: Par
   const setup = createHostSetup({
     record: (id) => { const found = list.list().find((r) => r.routeId === id); if (!found) throw new Error('not configured'); return found; },
     records: () => list.list(),
-    setInstall: (id, change) => { installs.push(change); const { installed: _was, ...record } = list.list().find((r) => r.routeId === id)!; list.put({ ...record, ...(change.command ? { remoteCommand: change.command } : {}), ...(change.installed ? { installed: change.installed } : {}) }); },
+    setInstall: (id, change) => { installs.push(change); const host = hosts.list().find((r) => r.hostKey === id)!; const { installed: _was, ...ssh } = host.transports.ssh!; hosts.put({ ...host, transports: { ssh: { ...ssh, ...(change.command ? { command: change.command } : {}), ...(change.installed ? { installed: change.installed } : {}) } } }); },
     reconnect: (id) => { reconnects.push(id); },
     run: (record, request) => {
       ran.push(request.action === 'start' ? `start ${request.authority}` : request.action);
@@ -392,7 +393,7 @@ describe('the actions', () => {
     expect(l.reconnects).toEqual([routeId(0)]);
     expect(l.installs).toEqual([]);
     expect(l.list.list()[0].installed).toEqual(INSTALL);
-    const view = remoteHostSetupView({ routeId: routeId(0), label: 'dev', sshAlias: 'devbox', status: { state: 'ready' }, installed: INSTALL }, { state: l.setup.state(routeId(0)), providers: null }, null);
+    const view = remoteHostSetupView({ routeId: routeId(0), label: 'dev', sshAlias: 'devbox', folders: [], status: { state: 'ready' }, installed: INSTALL }, { state: l.setup.state(routeId(0)), providers: null }, null);
     expect(view!.outcome!.text).toBe('Updating the host on devbox failed while installing the host. why The program that was there before was started again.');
   });
 
@@ -594,7 +595,7 @@ describe('the look a page asks for by itself', () => {
     const answers: Partial<Record<string, Answer>> = { look: failure('look', 'cannotConnect') };
     const l = setupLab([MANAGED], answers);
     const state = () => l.setup.state(routeId(0));
-    const card = () => remoteHostSetupView({ routeId: routeId(0), label: 'dev', sshAlias: 'devbox', status: { state: 'ready' }, installed: state().installed! }, { state: state(), providers: [{ provider: 'openai-codex', installed: true, signIn: 'notSignedIn' }] }, null)!;
+    const card = () => remoteHostSetupView({ routeId: routeId(0), label: 'dev', sshAlias: 'devbox', folders: [], status: { state: 'ready' }, installed: state().installed! }, { state: state(), providers: [{ provider: 'openai-codex', installed: true, signIn: 'notSignedIn' }] }, null)!;
     const act = async (action: 'look' | 'setup' | 'update') => { l.setup.act(routeId(0), action); await settle(); };
     l.view({ state: 'ready' });
     l.setup.lookByItself(routeId(0));

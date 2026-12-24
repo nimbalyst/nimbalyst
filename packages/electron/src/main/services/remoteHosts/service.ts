@@ -11,6 +11,8 @@ import * as path from 'node:path';
 import { createSshConnect, DEFAULT_SSH_POLICY, validateSshAlias, type SshPolicy } from '@nimbalyst/runtime/sync/hostSession/sshTransport';
 import { logger } from '../../utils/logger';
 import { createHostConnections, type HostConnections } from './HostConnections';
+import { hostNotReachableHere, type HostListProblem } from '../../../shared/remoteHostSentences';
+import { sshHostOf, sshOf, type HostListStore, type HostRecord, type SshHost } from './hostList';
 import { createSettingsHostList } from './hostListSettings';
 import { createHostSetup, type HostSetup } from './hostSetup';
 import { runSetupAction } from './hostSetupStep';
@@ -28,9 +30,11 @@ export const DESKTOP_SSH_POLICY: SshPolicy = DEFAULT_SSH_POLICY;
 export const REMOTE_HOSTS_STATUS_CHANNEL = 'remote-hosts:status-changed';
 export const REMOTE_HOSTS_REMOVED_CHANNEL = 'remote-hosts:removed';
 export const REMOTE_HOSTS_REPLACED_CHANNEL = 'remote-hosts:host-replaced';
+export const REMOTE_HOSTS_LIST_PROBLEM_CHANNEL = 'remote-hosts:list-problem-changed';
 export const REMOTE_HOSTS_SESSIONS_CHANNEL = 'remote-hosts:sessions-changed';
 
 let instance: HostConnections | null = null;
+let hostList: HostListStore | null = null;
 let setup: HostSetup | null = null;
 
 export function remoteHostsRoot(): string {
@@ -45,11 +49,26 @@ function broadcastToAllWindows(channel: string, payload: unknown): void {
   }
 }
 
+const theHostList = () => (hostList ??= createSettingsHostList((problem) => broadcastToAllWindows(REMOTE_HOSTS_LIST_PROBLEM_CHANNEL, { problem })));
+
+/** Why the hosts shown are not simply the saved list; null when they are. */
+export function hostListProblem(): HostListProblem | null {
+  return theHostList().problem?.() ?? null;
+}
+
+/** What ssh and setup need of a host. Throws for one this version cannot reach over ssh. */
+function sshHost(record: HostRecord): SshHost {
+  const host = sshHostOf(record);
+  if (!host) throw new Error(hostNotReachableHere(record.label));
+  return host;
+}
+
 export function getHostConnections(): HostConnections {
   instance ??= createHostConnections({
     root: remoteHostsRoot(),
-    hostList: createSettingsHostList(),
-    connectFor: (record) => {
+    hostList: theHostList(),
+    connectFor: (host) => {
+      const record = sshHost(host);
       const connectWith = (program: string | null) => createSshConnect({
         alias: record.sshAlias,
         ...(record.remoteCommand ? { remoteCommand: record.remoteCommand } : {}),
@@ -80,7 +99,7 @@ export function getHostConnections(): HostConnections {
       broadcastToAllWindows(REMOTE_HOSTS_REMOVED_CHANNEL, { routeId });
       setup?.onRouteRemoved(routeId);
     },
-    broadcastSessions: (routeId, sessions) => broadcastToAllWindows(REMOTE_HOSTS_SESSIONS_CHANNEL, { routeId, sessions }),
+    broadcastSessions: (routeId, sessions, folderId) => broadcastToAllWindows(REMOTE_HOSTS_SESSIONS_CHANNEL, { routeId, folderId, sessions }),
     broadcastHostReplaced: (routeId) => broadcastToAllWindows(REMOTE_HOSTS_REPLACED_CHANNEL, { routeId }),
     // Wake, unlock and an online edge: a waiting route attempts now, a ready one checks it is still connected.
     onNetworkAvailable,
@@ -92,8 +111,8 @@ export function getHostConnections(): HostConnections {
 /** Setting up hosts, over the same routes. Built on first use, like the connections. */
 export function getHostSetup(): HostSetup {
   setup ??= createHostSetup({
-    record: (routeId) => getHostConnections().record(routeId),
-    records: () => getHostConnections().records(),
+    record: (routeId) => sshHost(getHostConnections().record(routeId)),
+    records: () => getHostConnections().records().filter((host) => sshOf(host) !== null).map(sshHost),
     setInstall: (routeId, change) => getHostConnections().setInstall(routeId, change),
     reconnect: (routeId) => { getHostConnections().retry(routeId); },
     run: (record, request) => {

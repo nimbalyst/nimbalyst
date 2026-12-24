@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from 'jotai';
 import { answerFailure, createHostConnections, type HostConnections, type HostConnectionsDeps } from '../HostConnections';
-import { createMemoryHostList } from '../hostList';
+import { createMemoryHostList, hostOfRecord } from '../hostList';
 import { HostProjection } from '../hostProjection';
 import { createMemoryPipePair, type HostPipe } from '@nimbalyst/runtime/sync/hostSession/pipe';
 import { HOST_CLIENT_CONTROL_TIMEOUT_MS } from '@nimbalyst/collab-protocol';
@@ -220,7 +220,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 function service(host: ReturnType<typeof scriptedHost>, extra: Partial<HostConnectionsDeps> = {}, given?: string): HostConnections {
   const root = given ?? mkdtempSync(join(tmpdir(), 'nimbalyst-host-card-exits-'));
   if (!given) cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  const hostList = createMemoryHostList([{ routeId: ROUTE, label: 'lab', sshAlias: 'lab-mac', remoteFolder: '/work', projectId: 'prj_s', createdAt: 1 }]);
+  const hostList = createMemoryHostList([hostOfRecord({ routeId: ROUTE, label: 'lab', sshAlias: 'lab-mac', remoteFolder: '/work', projectId: 'prj_s', createdAt: 1 })]);
   const s = createHostConnections({ root, hostList, connectFor: () => host.connect, client: { name: 't', version: '0', instanceId: 't' }, log: () => {}, broadcastStatus: () => {}, snapshotDelayMs: 0, storeOptions: { fs: FAST_FS },
     // The scripted host takes an answer and never sends its result row, which a real host always does: no test here waits for it, except where it says so.
     answerRowHoldMs: 0, ...extra });

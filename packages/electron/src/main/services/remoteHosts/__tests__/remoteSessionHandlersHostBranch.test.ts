@@ -158,24 +158,25 @@ describe('remote-session channels with the host branch', () => {
   it('a session list on screen is kept fresh until its window hides it, starts its page again, or goes', async () => {
     registerRemoteHostHandlers();
     const sender = new Sender();
-    await call('remote-hosts:show-list', sender, 'rh_1', true);
-    await call('remote-hosts:show-list', sender, 'rh_2', true);
+    await call('remote-hosts:show-list', sender, 'rh_1', 'rh_1', true);
+    await call('remote-hosts:show-list', sender, 'rh_2', 'rh_2', true);
     expect([...host.lists]).toEqual(['7:rh_1', '7:rh_2']);
     expect(sender.listenerCount('destroyed')).toBe(1);
-    await call('remote-hosts:show-list', sender, 'rh_1', false);
+    await call('remote-hosts:show-list', sender, 'rh_1', 'rh_1', false);
     expect([...host.lists]).toEqual(['7:rh_2']);
     // A reloaded page asks for the host list first, and shows nothing yet.
     await call('remote-hosts:list', sender);
     expect([...host.lists]).toEqual([]);
-    await call('remote-hosts:show-list', sender, 'rh_1', true);
+    await call('remote-hosts:show-list', sender, 'rh_1', 'rh_1', true);
     expect(sender.listenerCount('destroyed')).toBe(1);
     sender.destroyed = true;
     sender.emit('destroyed');
     expect([...host.lists]).toEqual([]);
     // A window already gone shows nothing.
-    await call('remote-hosts:show-list', sender, 'rh_1', true);
+    await call('remote-hosts:show-list', sender, 'rh_1', 'rh_1', true);
     expect([...host.lists]).toEqual([]);
-    await expect(call('remote-hosts:show-list', sender, '', true)).rejects.toThrow(/routeId is required/);
+    await expect(call('remote-hosts:show-list', sender, '', 'rh_1', true)).rejects.toThrow(/routeId is required/);
+    await expect(call('remote-hosts:show-list', sender, 'rh_1', undefined, true)).rejects.toThrow(/folderId is required/);
   });
 
   it.each([
@@ -184,10 +185,10 @@ describe('remote-session channels with the host branch', () => {
   ])('a session list on screen is no longer kept fresh once %s, and is again when the next page shows one', async (_name, leave) => {
     registerRemoteHostHandlers();
     const sender = new Sender();
-    await call('remote-hosts:show-list', sender, 'rh_1', true);
+    await call('remote-hosts:show-list', sender, 'rh_1', 'rh_1', true);
     leave(sender);
     expect([...host.lists]).toEqual([]);
-    await call('remote-hosts:show-list', sender, 'rh_2', true);
+    await call('remote-hosts:show-list', sender, 'rh_2', 'rh_2', true);
     expect([...host.lists]).toEqual(['7:rh_2']);
     leave(sender);
     expect([...host.lists]).toEqual([]);
@@ -316,6 +317,10 @@ describe('remote-session channels with the host branch', () => {
     hostSetup.uninstallFirst.mockResolvedValue(kept);
     await expect(call('remote-hosts:remove', sender, 'rh_1', { uninstall: true })).resolves.toEqual(kept);
     expect(order).toEqual([]);
+    // A removal that failed answers as the service does: a thrown error would reach the window as one string.
+    const failed = { removed: false, setAside: 2, cause: 'EIO' };
+    remove.mockResolvedValue(failed as never);
+    await expect(call('remote-hosts:remove', sender, 'rh_1')).resolves.toEqual(failed);
   });
 
   it('gives each setup action its own channel, and takes nothing from the window but the route and a path to node', async () => {
@@ -377,11 +382,11 @@ describe('remote-session channels with the host branch', () => {
     await expect(call('remote-hosts:answer-decision', sender, 'host:h:s', withoutCard)).rejects.toThrow(/card the answer came from/);
 
     h.createSession = vi.fn(async () => { throw new HostStoreWriteError('r1', new Error('disk full'), 'queued'); });
-    await expect(call('remote-hosts:create-session', sender, 'rh_1', { provider: 'claude-code', requestId: 'r1' })).resolves.toMatchObject({ ok: false, id: 'r1', state: 'queued' });
+    await expect(call('remote-hosts:create-session', sender, 'rh_1', { folderId: 'rh_1', provider: 'claude-code', requestId: 'r1' })).resolves.toMatchObject({ ok: false, id: 'r1', state: 'queued' });
     h.createSession = vi.fn(async () => { throw new HostConnectionsError('notReady', 'lab has not been reached yet.'); });
-    await expect(call('remote-hosts:create-session', sender, 'rh_1', { provider: 'claude-code', requestId: 'r2' })).resolves.toMatchObject({ ok: false, id: 'r2', state: 'notSaved' });
+    await expect(call('remote-hosts:create-session', sender, 'rh_1', { folderId: 'rh_1', provider: 'claude-code', requestId: 'r2' })).resolves.toMatchObject({ ok: false, id: 'r2', state: 'notSaved' });
     h.createSession = vi.fn(async () => ({ sessionId: 's9', sessionKey: 'host:h:s9' }));
-    await expect(call('remote-hosts:create-session', sender, 'rh_1', { provider: 'claude-code' })).resolves.toMatchObject({ ok: true, sessionKey: 'host:h:s9' });
+    await expect(call('remote-hosts:create-session', sender, 'rh_1', { folderId: 'rh_1', provider: 'claude-code' })).resolves.toMatchObject({ ok: true, sessionKey: 'host:h:s9' });
   });
 
   it('lists no hosts without creating the host service while no host list file exists, and lists them once it does', async () => {

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -8,7 +8,7 @@ import type { HostError, HostFrame, HostTranscriptEntry } from '@nimbalyst/colla
 import { createHostClient, createMemoryHostClientStore, HOST_CLIENT_SEND_RETRY_MS, type HostClient, type HostClientStore, type OutboxEntry, type RouteBinding } from '../hostClient';
 import { createMemoryPipePair, type HostPipe } from '../pipe';
 import { createHostResponder, type HostBackend } from '../hostResponder';
-import { createFileHostClientStore, hostStoreHasOutbox, HostStoreLockedError, removeHostStore, type FileHostClientStore, type FileHostClientStoreOptions, type FileStoreFs, type FileStoreReport } from '../fileHostClientStore';
+import { createFileHostClientStore, hostStoreHasOutbox, HostStoreLockedError, HostStoreUnverifiedWriteError, removeHostStore, setAsideHostOutbox, type FileHostClientStore, type FileHostClientStoreOptions, type FileStoreFs, type FileStoreReport } from '../fileHostClientStore';
 import { FAST_FS, faultFs, filesUnder, lostTexts, recoveredFiles, textsOnDisk, type FaultFs, type FaultSpec } from './storeFaults';
 
 /**
@@ -535,10 +535,11 @@ describe('one store per directory in this process', () => {
     'a leftover temp file': CONDITIONS['a leftover temp file'],
     'an unparsable client.json': CONDITIONS['an unparsable client.json'],
   };
-  type Call = 'open' | 'removal' | 'a write, then close';
+  type Call = 'open' | 'removal' | 'setting aside' | 'a write, then close';
 
   function run(call: Call, dir: string, fs: Partial<FileStoreFs>): void {
     if (call === 'removal') { removeHostStore(dir, { fs, flushDelayMs: 60_000 }); return; }
+    if (call === 'setting aside') { setAsideHostOutbox(dir, { fs, flushDelayMs: 60_000 }); return; }
     const store = createFileHostClientStore(dir, { fs, flushDelayMs: 60_000 });
     try {
       if (call === 'a write, then close') seedEntry(store, NEW_ENTRY);
@@ -581,7 +582,7 @@ describe('one store per directory in this process', () => {
   it('refuses a second open and a removal while a store is live, and frees the directory after every call that failed, died or finished', () => {
     const cells: Array<[string, string[]]> = [];
     for (const setup of Object.keys(SETUPS)) {
-      for (const call of ['open', 'removal', 'a write, then close'] as Call[]) {
+      for (const call of ['open', 'removal', 'setting aside', 'a write, then close'] as Call[]) {
         const probe = scratch();
         SETUPS[setup](probe);
         const counting = faultFs();
@@ -773,6 +774,7 @@ describe('keeping files in recovered/', () => {
   const VIA: Record<string, (dir: string, options: FileHostClientStoreOptions) => void> = {
     open: (dir, options) => { createFileHostClientStore(dir, options).close(); },
     removal: (dir, options) => { removeHostStore(dir, options); },
+    'setting aside': (dir, options) => { setAsideHostOutbox(dir, options); },
   };
   const optionsFor = (reports: FileStoreReport[], fs: Partial<FileStoreFs> = FAST_FS): FileHostClientStoreOptions => ({ fs, now: () => NOW, flushDelayMs: 60_000, onReport: (r) => reports.push({ ...r }) });
   const recoveredIn = (dir: string) => path.join(dir, 'recovered');
@@ -852,7 +854,7 @@ describe('keeping files in recovered/', () => {
           for (const arrangement of ['twice in a row', 'the first name already taken'] as const) cells.push([`${source} / ${via} / ${arrangement}`, collisionCell(source, via, arrangement)]);
         }
       }
-      expect(cells).toHaveLength(16);
+      expect(cells).toHaveLength(24);
       expect(report(cells)).toBe('');
     } finally {
       fixedRandom.on = false;
@@ -906,6 +908,162 @@ describe('the launch check', () => {
     };
     const wrong = Object.entries(CASES).filter(([, c]) => { const dir = scratch(); c.setup(dir); return hostStoreHasOutbox(dir) !== c.expected; }).map(([name]) => name);
     expect(wrong).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Setting the requests aside when a host is removed
+// ---------------------------------------------------------------------------
+
+/**
+ * The first step of removing a host. Afterwards an open, by this build or the
+ * one before several folders (which reads `client.json` the same way), finds
+ * nothing to send, and every request is in `recovered/` byte for byte. A
+ * damaged file with no request that can be read is not written at all.
+ */
+describe('setting a store\'s requests aside', () => {
+  const INVALID = 'a valid client.json with one invalid entry';
+  const NOTHING = 'nothing typed';
+  const REQUESTS = 'saved requests';
+  const ALL_INVALID = 'a client.json with only invalid entries';
+  /** Nothing in these can be read as a request, by any build. */
+  const DAMAGED = ['an empty client.json', 'an unparsable client.json', 'a parseable client.json with a wrong envelope', 'a client.json of an older format', ALL_INVALID];
+  const setups: Record<string, (dir: string) => void> = {
+    ...CONDITIONS,
+    [ALL_INVALID]: (dir) => { mkdirSync(dir, { recursive: true }); writeFileSync(path.join(dir, 'client.json'), JSON.stringify({ format: 1, binding, outbox: [{ id: 'bad', op: 'mystery', request: { text: NEW_TEXT } }], sessions: L1 })); },
+    [REQUESTS]: (dir) => { seedOld(dir); const s = createFileHostClientStore(dir, { fs: FAST_FS, flushDelayMs: 60_000 }); seedEntry(s, NEW_ENTRY); s.close(); },
+    [NOTHING]: (dir) => { seedOld(dir); const s = createFileHostClientStore(dir, { fs: FAST_FS, flushDelayMs: 60_000 }); dropEntry(s, 'old-1'); s.close(); },
+  };
+  /** What setting aside finds in each: requests taken out of the outbox. The rest of what is kept was damaged or interrupted. */
+  const TAKEN: Record<string, number> = { [REQUESTS]: 2, 'a leftover temp file': 1, 'a leftover temp file cut short': 1, [INVALID]: 1 };
+  const typedFiles = (dir: string) => [...filesUnder(dir).values()].filter((text) => text.includes(OLD_TEXT) || text.includes(NEW_TEXT));
+  const setAside = (dir: string, fs: Partial<FileStoreFs> = FAST_FS, reports: FileStoreReport[] = []) => setAsideHostOutbox(dir, { fs, onReport: (r) => reports.push(r) });
+
+  it.each(Object.keys(setups).filter((name) => !DAMAGED.includes(name)))('%s: leaves nothing to send and everything else as it was, and does nothing the second time', (name) => {
+    const dir = scratch();
+    setups[name](dir);
+    const [before, was] = [typedFiles(dir), diskState(dir)];
+    const reports: FileStoreReport[] = [];
+    const first = setAside(dir, FAST_FS, reports);
+    expect(first.setAside).toBe(TAKEN[name] ?? 0);
+    expect(first.keptUnsent).toBe(first.setAside);
+    expect(hostStoreHasOutbox(dir)).toBe(false);
+    expect([...filesUnder(dir).values()]).toEqual(expect.arrayContaining(before));
+    expect(diskState(dir)).toEqual({ ...(was as DiskState), outbox: [] });
+    // Every copy was said before it was written, and what a removal set aside is not called damage.
+    expect(reports.filter((r) => r.kind === 'setAside').map((r) => r.unsentRequests)).toEqual(first.setAside > 0 ? [first.setAside] : []);
+    expect(first.keptRecovered).toBe(recoveredFiles(dir).length - (first.setAside > 0 ? 1 : 0));
+    const files = filesUnder(dir);
+    const shim = faultFs();
+    expect(setAside(dir, shim.fs)).toEqual({ ...first, setAside: 0 });
+    expect(shim.calls.filter(({ op }) => op === 'writeSync' || op === 'renameSync' || op === 'unlinkSync')).toEqual([]);
+    expect(filesUnder(dir)).toEqual(files);
+    // What a removal reports and keeps afterwards.
+    expect(removeHostStore(dir, { fs: FAST_FS })).toMatchObject({ removedDir: name === NOTHING, keptUnsent: first.keptUnsent, keptRecovered: first.keptRecovered });
+  });
+
+  const clientText = (dir: string) => readFileSync(path.join(dir, 'client.json'), 'utf8');
+
+  it.each(DAMAGED)('%s stays as it is, beside the copy opening it makes, also when that copy is stored wrong or nothing may replace the file', (name) => {
+    const fdPath = new Map<number, string>();
+    // A disk that keeps other bytes than it was given, as many, and says nothing.
+    const wrongCopy: Partial<FileStoreFs> = {
+      ...FAST_FS,
+      openSync: ((file: string, ...rest: [string, number?]) => { const fd = openSync(file, ...rest); fdPath.set(fd, file); return fd; }) as FileStoreFs['openSync'],
+      writeSync: ((fd: number, data: Buffer, offset: number, length: number) => writeSync(fd, fdPath.get(fd)!.includes('recovered') ? Buffer.alloc(data.length, 120) : data, offset, length)) as FileStoreFs['writeSync'],
+    };
+    const denied: Partial<FileStoreFs> = { ...FAST_FS, renameSync: () => { throw Object.assign(new Error('EACCES: permission denied, rename'), { code: 'EACCES' }); } };
+    for (const fs of [FAST_FS, wrongCopy, denied]) {
+      const dir = scratch();
+      setups[name](dir);
+      const before = clientText(dir);
+      expect(setAside(dir, fs)).toEqual({ setAside: 0, keptUnsent: 0, keptRecovered: 1, empty: false });
+      expect(clientText(dir)).toBe(before);
+      expect(recoveredFiles(dir).map((file) => readFileSync(file, 'utf8') === before)).toEqual([fs !== wrongCopy || before === '']);
+    }
+  });
+
+  it('leaves a client.json only a newer version can read, and everything beside it', () => {
+    const dir = scratch();
+    mkdirSync(path.join(dir, 'ranges'), { recursive: true });
+    writeFileSync(path.join(dir, 'client.json'), JSON.stringify({ format: 2, binding, outbox: [OLD_ENTRY], sessions: null, more: {} }));
+    writeFileSync(path.join(dir, 'client.json.tmp-999-1'), '{"format":2');
+    const files = filesUnder(dir);
+    expect(setAside(dir)).toEqual({ setAside: 0, keptUnsent: 1, keptRecovered: 0, empty: false });
+    expect(filesUnder(dir)).toEqual(files);
+  });
+
+  it('a rename that says it failed and cannot be checked at once is settled by reading again; one that never can be is not called done', () => {
+    for (const lasting of [false, true]) {
+      const dir = scratch();
+      setups[REQUESTS](dir);
+      const before = typedFiles(dir);
+      const shim = faultFs();
+      const client = path.join(path.resolve(dir), 'client.json');
+      shim.arm({ op: 'renameSync', kind: 'throwAfter', on: isClientTemp, then: { op: 'readFileSync', kind: 'throw', on: (f) => f === client } });
+      const renamed = () => shim.calls.some(({ op, path: at }) => op === 'renameSync' && isClientTemp(at!));
+      if (lasting) shim.persist({ op: 'readFileSync', kind: 'throw', on: (f) => f === client, when: renamed });
+      if (lasting) expect(() => setAside(dir, shim.fs)).toThrow(HostStoreUnverifiedWriteError);
+      else expect(setAside(dir, shim.fs)).toEqual({ setAside: 2, keptUnsent: 2, keptRecovered: 0, empty: false });
+      expect([...filesUnder(dir).values()]).toEqual(expect.arrayContaining(before));
+      expect(setAside(dir)).toMatchObject({ keptUnsent: 2, keptRecovered: 0 });
+    }
+  });
+
+  it('a copy that does not read back as written fails it, with the requests still in the outbox', () => {
+    const dir = scratch();
+    setups[REQUESTS](dir);
+    const was = diskState(dir);
+    const shim = faultFs();
+    shim.persist({ op: 'readFileSync', kind: 'throw', on: (f) => f.includes('recovered') });
+    expect(() => setAside(dir, shim.fs)).toThrow(/EIO/);
+    expect(diskState(dir)).toEqual(was);
+  });
+
+  function cell(name: string, fault: FaultSpec): string[] {
+    const problems: string[] = [];
+    const dir = scratch();
+    setups[name](dir);
+    const [before, was] = [typedFiles(dir), diskState(dir)];
+    const damaged = DAMAGED.includes(name) ? clientText(dir) : null;
+    const shim = faultFs(fault);
+    let failure: unknown = null;
+    try { setAside(dir, shim.fs); } catch (error) { failure = error; }
+    const lost = () => before.filter((text) => ![...filesUnder(dir).values()].includes(text)).length;
+    if (lost() > 0) problems.push('a file with what the person typed is nowhere byte for byte');
+    const now = diskState(dir);
+    const touched = (when: string) => { if (damaged !== null && clientText(dir) !== damaged) problems.push(`${when} changed a damaged client.json`); };
+    touched('it');
+    if (!failure && damaged === null && hostStoreHasOutbox(dir)) problems.push('returned with something left to send');
+    if (typeof was === 'object' && damaged === null) {
+      if (typeof now !== 'object') problems.push(`client.json is ${now}`);
+      else if (!same(now, was) && !same(now, { ...was, outbox: [] })) problems.push('client.json holds neither the old state nor the old state with no requests');
+      else if (failure && !shim.dead && !(failure instanceof HostStoreUnverifiedWriteError) && !same(now, was)) problems.push('failed plainly, but the requests are out of the outbox');
+    }
+    // With a disk that works again it is done, and counts each request once however many copies there are.
+    try {
+      const again = setAside(dir);
+      if (again.keptUnsent !== (TAKEN[name] ?? 0)) problems.push(`counts ${again.keptUnsent} requests, not ${TAKEN[name] ?? 0}`);
+    } catch (error) { problems.push(`a second try failed: ${(error as Error).message}`); }
+    touched('a second try');
+    if (damaged === null && hostStoreHasOutbox(dir)) problems.push('a second try left something to send');
+    if (lost() > 0) problems.push('a second try lost a file with what the person typed');
+    return problems;
+  }
+
+  it('loses nothing, and never returns with something left to send, when any one of its calls fails or is its last', () => {
+    const cells: Array<[string, string[]]> = [];
+    for (const name of Object.keys(setups)) {
+      const probe = scratch();
+      setups[name](probe);
+      const counting = faultFs();
+      setAside(probe, counting.fs);
+      for (let at = 1; at <= counting.calls.length; at++) {
+        for (const kind of ['throw', 'throwAfter', 'dieBefore', 'dieAfter'] as const) cells.push([`${name} / ${kind} at call ${at} (${counting.calls[at - 1].op} ${path.basename(counting.calls[at - 1].path ?? '')})`, cell(name, { at, kind })]);
+      }
+    }
+    expect(cells.length).toBeGreaterThan(400);
+    expect(report(cells)).toBe('');
   });
 });
 

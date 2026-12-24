@@ -1,6 +1,7 @@
 // @vitest-environment node
+import { HOST_LIST_UNREAD } from '../../../../shared/remoteHostSentences';
 import { describe, expect, it } from 'vitest';
-import { hostCreateMessage, hostGroupView, hostPendingCreateLines, hostProviderChoices, type HostRouteView, type HostSessionListState } from '../hostGroupView';
+import { hostCreateMessage, hostGroupPlace, hostGroupView as groupView, hostPendingCreateLines as createLines, hostProviderChoices, type HostRouteFolder, type HostRouteView, type HostSessionListState } from '../hostGroupView';
 import { laterPromises, wordProblems } from '../../UnifiedAI/__tests__/cardWords';
 
 /**
@@ -9,8 +10,13 @@ import { laterPromises, wordProblems } from '../../UnifiedAI/__tests__/cardWords
  * said so; a cached or failed list never reads as empty.
  */
 
-const ready: HostRouteView = { routeId: 'rh_1', label: 'lab', status: { state: 'ready' } };
-const unreachable: HostRouteView = { routeId: 'rh_1', label: 'lab', status: { state: 'unreachable', since: Date.UTC(2026, 11, 20, 12), lastFailure: { code: 'exit', message: 'ssh exited with 255.' } } };
+const folder: HostRouteFolder = { folderId: 'rh_1', path: '/srv/app', projectId: 'p1', registering: false };
+const folders = [folder];
+const ready: HostRouteView = { routeId: 'rh_1', label: 'lab', folders, status: { state: 'ready' } };
+const unreachable: HostRouteView = { routeId: 'rh_1', label: 'lab', folders, status: { state: 'unreachable', since: Date.UTC(2026, 11, 20, 12), lastFailure: { code: 'exit', message: 'ssh exited with 255.' } } };
+/** The group of a host with one folder. */
+const hostGroupView = (route: HostRouteView, list: HostSessionListState, query: string, titlesOf: (key: string) => string | undefined) => groupView(route, folder, list, query, titlesOf);
+const hostPendingCreateLines = (route: HostRouteView, sending: readonly string[]) => createLines(route, sending, folder);
 const titles: Record<string, string> = { 'host:h:a': 'Fix the parser', 'host:h:b': 'Write docs' };
 const titleOf = (key: string) => titles[key];
 const loaded = (keys: string[], cached: boolean, error?: string): HostSessionListState => ({ phase: 'loaded', keys, cached, ...(error ? { error } : {}) });
@@ -43,6 +49,8 @@ describe('a remote host group in the session list', () => {
 
     // The list call threw.
     expect(hostGroupView(ready, { phase: 'failed', error: 'That remote host was removed.' }, '', titleOf).note).toEqual({ text: 'The sessions on lab could not be listed. The reason given was: “That remote host was removed.”', tone: 'problem' });
+    // Main's own sentence for it is said as it is.
+    for (const list of [{ phase: 'failed' as const, error: HOST_LIST_UNREAD }, loaded([], true, HOST_LIST_UNREAD)]) expect(hostGroupView(ready, list, '', titleOf).note!.text.endsWith(` ${HOST_LIST_UNREAD}`)).toBe(true);
     // A cause that names a control is left out, wherever it would show.
     const names = 'Press Remove host, then Retry.';
     for (const list of [{ phase: 'failed' as const, error: names }, loaded([], true, names), loaded(['host:h:a'], true, names)]) expect(hostGroupView(ready, list, '', titleOf).note!.text).not.toMatch(/Press|Remove host|Retry/);
@@ -79,7 +87,7 @@ describe('a remote host group in the session list', () => {
   });
 
   it('says of each new session not made yet where it stands, and offers Send again only where that does something', () => {
-    const create = { id: 'c', provider: 'claude-code', createdAt: 1, state: 'pending' as const, active: false };
+    const create = { id: 'c', folderId: 'rh_1', provider: 'claude-code', createdAt: 1, state: 'pending' as const, active: false };
     const lines = (over: Partial<typeof create> | { state: 'needsUser' | 'refused'; refusalCode?: string }, route: HostRouteView = ready, sending: string[] = []) => hostPendingCreateLines({ ...route, pendingCreates: [{ ...create, ...over }] }, sending)[0];
     expect(lines({})).toMatchObject({ title: 'New Claude Code session', sendAgain: { label: 'Send again', enabled: true } });
     expect(lines({ active: true }).sendAgain).toBeNull();
@@ -99,7 +107,7 @@ describe('a remote host group in the session list', () => {
       { state: 'ready' }, { state: 'idle' }, { state: 'closed' }, { state: 'stopped' }, { state: 'stopped', after: 'removalFailed' }, { state: 'replacedHost', previousHostId: 'h1', hostId: 'h2' }, { state: 'storeUnavailable', message: 'x' },
       ...failures.flatMap((lastFailure) => [{ state: 'connecting' as const, attempt: 2, ...(lastFailure ? { lastFailure } : {}) }, { state: 'unreachable' as const, since: 1, ...(lastFailure ? { lastFailure } : {}) }]),
     ];
-    const creates = (['pending', 'needsUser', 'notConfirmed', 'refused'] as const).flatMap((state) => [true, false].map((active) => ({ id: `${state}${active}`, provider: 'claude-code', createdAt: 1, state, active })));
+    const creates = (['pending', 'needsUser', 'notConfirmed', 'refused'] as const).flatMap((state) => [true, false].map((active) => ({ id: `${state}${active}`, folderId: 'rh_1', provider: 'claude-code', createdAt: 1, state, active })));
     let tries = 0;
     for (const status of statuses) {
       const route: HostRouteView = { ...ready, status, pendingCreates: creates };
@@ -110,6 +118,20 @@ describe('a remote host group in the session list', () => {
       }
     }
     expect(tries).toBeGreaterThan(0);
+  });
+
+  it('groups of one host are told apart by their folder, a lone one goes by the host\'s name, and each lists its own new sessions', () => {
+    const other: HostRouteFolder = { ...folder, folderId: 'fd_2', path: '/srv/docs/' };
+    const both = { ...ready, folders: [folder, other] };
+    const titles = (of: HostRouteView) => of.folders.map((f) => hostGroupPlace(of, f).title);
+    expect(titles(ready)).toEqual([ready.label]);
+    // Also when the paths end the same.
+    for (const second of [other, { ...other, path: '/home/me/app' }]) expect(new Set(titles({ ...ready, folders: [folder, second] })).size).toBe(2);
+    const create = (id: string, folderId: string | null) => ({ id, folderId, provider: 'claude-code', createdAt: 1, state: 'needsUser' as const, active: false });
+    const waiting = { ...both, pendingCreates: [create('a', 'rh_1'), create('b', 'fd_2'), create('lost', null)] };
+    // One for a folder no longer shown is still to be seen somewhere.
+    expect([folder, other].map((f) => createLines(waiting, [], f).map((line) => line.id))).toEqual([['a', 'lost'], ['b']]);
+    for (const list of [{ phase: 'loading' as const }, loaded([], true, 'x'), loaded([], false)]) for (const status of [ready.status, unreachable.status]) expect(laterPromises(groupView({ ...both, status }, other, list, '', titleOf).note!.text, status.state)).toEqual([]);
   });
 
   it('matches host sessions on title only, hiding the group only when the host’s own list has no match', () => {

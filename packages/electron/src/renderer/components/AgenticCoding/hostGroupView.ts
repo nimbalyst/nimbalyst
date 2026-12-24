@@ -1,5 +1,7 @@
 /**
- * What one remote host's group in the session list shows, in plain words.
+ * What the group of one folder of a remote host shows in the session list, in
+ * plain words. A host with one folder has one group, under the host's name; with
+ * several, each group and what it says of its list name the folder too.
  * Pure, so every state can be tested without the list around it.
  *
  * The group never reads "no sessions" unless the host itself just said so:
@@ -10,25 +12,34 @@
 
 import { failureAction, failureSentence, type HostConnectionView } from '../UnifiedAI/hostSessionStatus';
 import { hostFailureSentence, hostRefusalSentence, type HostRequestFailure } from '../UnifiedAI/hostRequestWords';
-import { HOST_CONTROLS, hostSaid, reasonGiven } from '../../../shared/remoteHostSentences';
+import { HOST_CONTROLS, hostSaid, reasonGiven, whyFailed } from '../../../shared/remoteHostSentences';
 import type { HostInstall } from '../../../shared/remoteHostSetup';
 
+/** One folder of a host (main's `HostFolderView`). */
+export interface HostRouteFolder {
+  folderId: string;
+  path: string;
+  label?: string;
+  /** Its project on the host, once registered; null until then. */
+  projectId: string | null;
+  /** It is being registered on the host now. */
+  registering: boolean;
+  /** The host refused it: its reason. */
+  error?: string;
+}
+
 export interface HostRouteView {
+  /** Main's key for the host. */
   routeId: string;
   label: string;
   status: HostConnectionView;
   error?: string;
   /** What the settings page shows of the host; optional so a list row needs none of it. */
-  sshAlias?: string;
-  remoteFolder?: string;
+  /** Null for a host this version has no ssh transport for. */
+  sshAlias?: string | null;
+  folders: HostRouteFolder[];
   /** The name the host gave in its hello, once reached. */
   hostName?: string | null;
-  /** The folder's project on the host, once registered; null until then. */
-  projectId?: string | null;
-  /** The folder is being registered on the host now. */
-  projectRegistering?: boolean;
-  /** The host refused the folder: its reason. */
-  projectError?: string;
   /** Unconfirmed requests saved on this computer; null when that cannot be read. */
   outbox?: number | null;
   /** Of `outbox`, those the client sends by itself once connected. */
@@ -50,6 +61,8 @@ export interface HostRouteView {
 /** One saved new-session request (main's `HostPendingCreate`). */
 export interface HostPendingCreateView {
   id: string;
+  /** The folder it is for; null when that folder is no longer shown. */
+  folderId: string | null;
   provider: string;
   /** Its first prompt, when it has one. */
   text?: string;
@@ -95,6 +108,28 @@ export interface HostGroupView {
   canCreate: boolean;
   /** Search hides the group: the host's own list has no title that matches. */
   hidden: boolean;
+}
+
+/** A folder's short name: its label, or the last part of its path, or the whole path where another folder ends the same. */
+export function hostFolderName(route: Pick<HostRouteView, 'folders'>, folder: HostRouteFolder): string {
+  const short = (f: HostRouteFolder) => f.label || f.path.replace(/\/+$/, '').split('/').pop() || f.path;
+  return route.folders.some((other) => other.folderId !== folder.folderId && short(other) === short(folder)) ? folder.path : short(folder);
+}
+
+/** What a group is called, and how a sentence says where its sessions are. */
+export interface HostGroupPlace {
+  title: string;
+  /** `lab`, or `app on lab`. */
+  name: string;
+  /** `on lab`, or `in app on lab`. */
+  where: string;
+}
+
+export function hostGroupPlace(route: Pick<HostRouteView, 'label' | 'folders'>, folder: HostRouteFolder): HostGroupPlace {
+  const { label } = route;
+  if (route.folders.length <= 1) return { title: label, name: label, where: `on ${label}` };
+  const folderName = hostFolderName(route, folder);
+  return { title: `${label}: ${folderName}`, name: `${folderName} on ${label}`, where: `in ${folderName} on ${label}` };
 }
 
 function time(ms: number): string {
@@ -144,11 +179,16 @@ export interface HostPendingCreateLine {
   sendAgain: { label: string; enabled: boolean } | null;
 }
 
-/** `sending`: the requests this window is sending again now. */
-export function hostPendingCreateLines(route: HostRouteView, sending: readonly string[]): HostPendingCreateLine[] {
+/**
+ * `sending`: the requests this window is sending again now. One for a folder
+ * that is no longer shown is listed in the host's first group, so it can
+ * still be seen and sent.
+ */
+export function hostPendingCreateLines(route: HostRouteView, sending: readonly string[], folder: HostRouteFolder): HostPendingCreateLine[] {
   const { label } = route;
   const ready = route.status.state === 'ready';
-  return (route.pendingCreates ?? []).map((create) => {
+  const first = route.folders[0]?.folderId === folder.folderId;
+  return (route.pendingCreates ?? []).filter((create) => create.folderId === folder.folderId || (create.folderId === null && first)).map((create) => {
     const provider = PROVIDER_LABELS[create.provider] ?? create.provider;
     const firstLine = create.text?.trim().split('\n', 1)[0];
     const line = { id: create.id, title: firstLine || (provider ? `New ${provider} session` : 'New session') };
@@ -174,24 +214,26 @@ export function matchingKeys(keys: string[], q: string, titleOf: (sessionKey: st
 
 export function hostGroupView(
   route: HostRouteView,
+  folder: HostRouteFolder,
   list: HostSessionListState,
   query: string,
   titleOf: (sessionKey: string) => string | undefined,
 ): HostGroupView {
   const label = route.label;
+  const { name, where } = hostGroupPlace(route, folder);
   const notice = hostRouteNotice(route.status, label, list.phase === 'loading');
   const action = failureAction(route.status, !!route.installed);
   const connection = notice && action ? { ...notice, text: `${notice.text} ${action}` } : notice;
   const canCreate = route.status.state === 'ready';
   const q = searchText(query);
   const base = { connection, canCreate, hidden: false };
-  if (list.phase === 'loading') return { ...base, note: { text: `Loading sessions from ${label}…`, tone: 'pending' }, keys: [], stale: false };
-  if (list.phase === 'failed') return { ...base, note: { text: `The sessions on ${label} could not be listed.${reasonGiven(list.error)}`, tone: 'problem' }, keys: [], stale: false };
+  if (list.phase === 'loading') return { ...base, note: { text: `Loading sessions from ${name}…`, tone: 'pending' }, keys: [], stale: false };
+  if (list.phase === 'failed') return { ...base, note: { text: `The sessions ${where} could not be listed.${whyFailed(list.error)}`, tone: 'problem' }, keys: [], stale: false };
   const keys = matchingKeys(list.keys, q, titleOf);
   // The error is the connection's reason when the connection line already says it.
-  const why = connection ? '' : reasonGiven(list.error);
+  const why = connection ? '' : whyFailed(list.error);
   if (list.cached) {
-    if (list.keys.length === 0) return { ...base, note: { text: `Cannot tell which sessions ${label} has.${why}`, tone: 'problem' }, keys: [], stale: true };
+    if (list.keys.length === 0) return { ...base, note: { text: `Cannot tell which sessions ${name} has.${why}`, tone: 'problem' }, keys: [], stale: true };
     if (q && keys.length === 0) return { ...base, note: { text: `No saved session title matches. This saved list may be out of date.`, tone: 'muted' }, keys, stale: true };
     return { ...base, note: { text: `Saved on this computer; may be out of date.${why}`, tone: 'muted' }, keys, stale: true };
   }
@@ -199,7 +241,7 @@ export function hostGroupView(
   const stale = connection !== null;
   if (keys.length === 0) {
     if (q) return { ...base, note: null, keys, stale, hidden: true };
-    return { ...base, note: { text: stale ? `${label} had no sessions when last reached.` : `No sessions on ${label} yet.`, tone: 'muted' }, keys, stale };
+    return { ...base, note: { text: stale ? `${name} had no sessions when last reached.` : `No sessions ${where} yet.`, tone: 'muted' }, keys, stale };
   }
   return { ...base, note: stale ? { text: 'May be out of date until the host is reached again.', tone: 'muted' } : null, keys, stale };
 }

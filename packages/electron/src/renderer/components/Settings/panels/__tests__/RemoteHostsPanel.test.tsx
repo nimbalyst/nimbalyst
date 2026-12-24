@@ -19,13 +19,13 @@ let store: ReturnType<typeof createStore>;
 
 function publish(route: Partial<HostRouteView> & Pick<HostRouteView, 'status'>): void {
   act(() => {
-    store.set(hostRouteAtom('rh_1'), { routeId: 'rh_1', label: 'devbox', sshAlias: 'devbox', remoteFolder: '/srv/app', projectId: 'prj_1', projectRegistering: false, outbox: 0, outboxPending: 0, outboxNoSession: 0, earlierHostsUnsent: false, retryActs: false, ...route });
+    store.set(hostRouteAtom('rh_1'), { routeId: 'rh_1', label: 'devbox', sshAlias: 'devbox', folders: [{ folderId: 'rh_1', path: '/srv/app', projectId: 'prj_1', registering: false }], outbox: 0, outboxPending: 0, outboxNoSession: 0, earlierHostsUnsent: false, retryActs: false, ...route });
   });
 }
 
 const replaced = (hostId: string, hostName?: string) => ({ status: { state: 'replacedHost', previousHostId: 'host_a', hostId, ...(hostName ? { hostName } : {}) } as HostRouteView['status'] });
 const card = () => screen.getByTestId('remote-host-card');
-const buttonNames = () => within(card()).queryAllByRole('button').map((b) => b.textContent);
+const buttonNames = () => within(card()).queryAllByRole('button').filter((b) => !b.closest('.remote-host-folders')).map((b) => b.textContent);
 /** The page's notices, newest first, with the role each is announced with. */
 const noticeList = () => {
   const list = screen.queryByRole('list', { name: 'Notices' });
@@ -167,9 +167,9 @@ describe('Remote hosts panel, two windows', () => {
     invoke.mockReturnValueOnce(removal.promise);
     clickIn(card(), 'Remove host');
     expect(line()).toBe(`${STORE_IN_USE} Quit it.`);
-    await act(async () => { removal.reject(new Error(`Error invoking remote method 'remote-hosts:remove': Error: ${STORE_IN_USE}`)); });
+    await act(async () => { removal.resolve({ removed: false, setAside: 1, cause: STORE_IN_USE }); });
     expect(line()).toBe(`${STORE_IN_USE} Quit it, then retry.`);
-    expect(noticeList()[0]).toEqual({ text: `Removing devbox failed. The reason given was: “${STORE_IN_USE}”`, role: 'alert' });
+    expect(noticeList()[0]).toEqual({ text: expect.stringMatching(/^Removing devbox failed\. 1 request .* set aside .*Another Nimbalyst window or process/), role: 'alert' });
   });
 
   it('Copy says Copied under StrictMode and goes back after 1.5 s; a copy and a removal that finish after the page was left show nothing later', async () => {
@@ -321,5 +321,30 @@ describe('Remote hosts panel, adding a host', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Nimbalyst is quitting.'));
     type(/^Name/, 'Dev box');
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('the folders of a host', () => {
+  it('adds one with main\'s reason under the field when it is refused, and removes one with a notice', async () => {
+    publish({ status: { state: 'ready' } });
+    render(panel());
+    fireEvent.click(within(card()).getByText('Add a folder'));
+    const field = () => within(card()).queryByLabelText('Folder on devbox') as HTMLInputElement | null;
+    fireEvent.change(field()!, { target: { value: ' docs ' } });
+    invoke.mockImplementation(async (channel: string) => (channel === 'remote-hosts:add-folder' ? { ok: false, field: 'remoteFolder', message: 'Enter the folder as a full path.' } : undefined));
+    await act(async () => { fireEvent.click(within(card()).getByText('Add this folder')); });
+    expect(within(card()).getByRole('alert').textContent).toBe('Enter the folder as a full path.');
+    expect(field()!.value).toBe(' docs ');
+    fireEvent.change(field()!, { target: { value: '/srv/docs' } });
+    expect(within(card()).queryByRole('alert')).toBeNull();
+    invoke.mockImplementation(async (channel: string) => (channel === 'remote-hosts:add-folder' ? { ok: true } : undefined));
+    await act(async () => { fireEvent.click(within(card()).getByText('Add this folder')); });
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'remote-hosts:add-folder')).toEqual([['remote-hosts:add-folder', 'rh_1', { path: 'docs' }], ['remote-hosts:add-folder', 'rh_1', { path: '/srv/docs' }]]);
+    expect(field()).toBeNull();
+
+    await act(async () => { fireEvent.click(within(card()).getByLabelText('Remove folder /srv/app')); });
+    expect(invoke).toHaveBeenCalledWith('remote-hosts:remove-folder', 'rh_1', 'rh_1');
+    expect(document.body.textContent).toContain('Removed the folder /srv/app of devbox from this list.');
+    expect(store.get(hostRouteActionAtom('rh_1'))).toBeNull();
   });
 });
