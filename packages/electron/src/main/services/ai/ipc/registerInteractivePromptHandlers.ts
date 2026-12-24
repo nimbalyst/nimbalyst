@@ -8,7 +8,7 @@ import { TrayManager } from '../../../tray/TrayManager';
 import { safeHandle } from '../../../utils/ipcRegistry';
 import { logger } from '../../../utils/logger';
 import { getSyncProvider } from '../../SyncManager';
-import { persistInteractivePromptTerminalResult } from '.././askUserQuestionFallbackResolution';
+import { persistInteractivePromptTerminalResult, terminalRowSource } from '.././askUserQuestionFallbackResolution';
 import { buildToolPermissionResponseRecord } from '.././claudeCliToolPermission';
 import { setSessionPendingPrompt } from '.././pendingPromptPersistence';
 import { type AIServiceContext } from './AIServiceContext';
@@ -225,6 +225,7 @@ export function registerInteractivePromptHandlers(ctx: AIServiceContext): void {
         questionId,
         answers: {},
         cancelled: true,
+        source: terminalRowSource(session.provider),
       });
       return { success: true, staleCleared: true };
     }

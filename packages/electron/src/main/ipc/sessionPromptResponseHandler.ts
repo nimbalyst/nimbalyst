@@ -17,8 +17,10 @@ import { deliverCodexQuestionAnswer } from "../services/ai/codexQuestionDelivery
 import { isInteractivePromptClosed } from "../services/ai/questionTerminalResultLookup";
 import { settleOrphanedRequestUserInput } from "../services/ai/requestUserInputOrphanedAnswer";
 import {
+  getKnownInteractivePromptIds,
   getRequestUserInputFallbackResponseChannel,
   getRequestUserInputResponseChannel,
+  isFormAnswered,
   sessionFallbackMayCarryAnswer,
 } from "../mcp/tools/interactivePromptFallback";
 
@@ -289,6 +291,14 @@ export function registerSessionPromptResponseHandler(): void {
             canonicalPromptId,
           ];
           let notifiedWaiter = false;
+          // Read before looking for a waiter: polling could settle the form
+          // during any await between here and the choice of a channel.
+          // A failed read must not keep the answer from a form that is listening.
+          let sessionReadError: unknown;
+          const formSession = await AISessionsRepository.get(sessionId).catch((error) => {
+            sessionReadError = error;
+            return null;
+          });
 
           for (const waiterPromptId of waiterPromptIds) {
             const channel = getRequestUserInputResponseChannel(
@@ -305,11 +315,19 @@ export function registerSessionPromptResponseHandler(): void {
             }
           }
 
+          // Polling or the mobile app can deliver an answer before we get here.
+          if (isFormAnswered(sessionId, waiterPromptIds)) notifiedWaiter = true;
+          if (!notifiedWaiter && sessionReadError) throw sessionReadError;
+
           const fallbackChannel =
             getRequestUserInputFallbackResponseChannel(sessionId);
-          const formSession = await AISessionsRepository.get(sessionId);
+          // This card had its own waiter and it is gone, so whoever listens on
+          // the fallback is a different form and would only drop the answer.
+          const knownPromptIds = getKnownInteractivePromptIds(sessionId);
+          const ownWaiterEnded = waiterPromptIds.some((id) => knownPromptIds.has(id));
           if (
             !notifiedWaiter &&
+            !ownWaiterEnded &&
             sessionFallbackMayCarryAnswer(formSession?.provider, canonicalPromptId) &&
             ipcMain.listenerCount(fallbackChannel) > 0
           ) {

@@ -10,6 +10,7 @@ import { safeHandle } from "../../../utils/ipcRegistry";
 import { logger } from "../../../utils/logger";
 import {
   hasTerminalizedAskUserQuestion,
+  terminalRowSource,
   persistInteractivePromptTerminalResult,
 } from "../askUserQuestionFallbackResolution";
 import { deliverCodexQuestionAnswer } from "../codexQuestionDelivery";
@@ -210,6 +211,7 @@ export function registerAskUserQuestionAnswerHandler(
           questionId,
           answers,
           cancelled: false,
+          source: terminalRowSource(session.provider),
         });
 
         // The auto-resume is an in-process recovery: it re-enters the provider
