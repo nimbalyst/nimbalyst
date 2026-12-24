@@ -114,13 +114,18 @@ const WHOLE_CODE_PATH_RE = new RegExp(
 
 const WHOLE_FILE_PATH_RE = new RegExp(`^(?:${FILE_PATH_RE.source})$`, 'u');
 
+const RELATIVE_PATH_WITH_SPACES_RE = new RegExp(
+  String.raw`^(?:${PATH_SEGMENT}[\\/])+${PATH_SEGMENT}\.[A-Za-z0-9]{1,16}$`,
+  'u',
+);
+
 /**
- * True when all of `text` is one path this plugin would autolink. The
- * transcript renderer holds a relative markdown link href to the same rule, so
- * a link and a bare mention of a path agree on what is a file.
+ * True when a relative markdown link href has the shape of a file path: one
+ * this plugin would autolink, or the same with spaces and parentheses. The
+ * link marks where the path ends, so a space is not ambiguous here (#1275).
  */
-export function isAutolinkableFilePath(text: string): boolean {
-  return WHOLE_FILE_PATH_RE.test(text);
+export function isRelativeFileLinkPath(path: string): boolean {
+  return WHOLE_FILE_PATH_RE.test(path) || RELATIVE_PATH_WITH_SPACES_RE.test(path);
 }
 
 function makeAnchor(fullMatch: string): HastElement {

@@ -6,6 +6,31 @@ import { MarkdownRenderer } from '../MarkdownRenderer';
 const { render, screen, fireEvent } = rtl;
 
 describe('MarkdownRenderer file-path autolinking', () => {
+  // These links looked clickable but opened nothing (#1275).
+  it.each([
+    ['<C:\\Users\\Jane Doe\\inbox\\2026-08-16 run.md>', 'C:\\Users\\Jane Doe\\inbox\\2026-08-16 run.md', undefined],
+    ['<C:\\My Report.md:12>', 'C:\\My Report.md', { line: 12 }],
+    ['<inbox/2026-08-16 run.md>', 'inbox/2026-08-16 run.md', undefined],
+    ['inbox/2026-08-16%20run.md#next-steps', 'inbox/2026-08-16 run.md', { anchor: 'next-steps' }],
+    ['<../Shared Docs/plan (1).md:7>', '../Shared Docs/plan (1).md', { line: 7 }],
+    ['<./Мои заметки/план.md>', 'Мои заметки/план.md', undefined],
+  ])('opens a markdown link to %s', (destination, path, location) => {
+    const onOpenFile = vi.fn();
+    render(<MarkdownRenderer content={`[handoff](${destination})`} onOpenFile={onOpenFile} />);
+    fireEvent.click(screen.getByText('handoff'));
+    expect(onOpenFile).toHaveBeenCalledWith(path, location);
+  });
+
+  it.each(['<two words>', '<docs/some page>', 'https://example.com/My%20File.md', 'mailto:a@example.com'])(
+    'does not open %s as a file',
+    (destination) => {
+      const onOpenFile = vi.fn();
+      render(<MarkdownRenderer content={`[target](${destination})`} onOpenFile={onOpenFile} />);
+      fireEvent.click(screen.getByText('target'));
+      expect(onOpenFile).not.toHaveBeenCalled();
+    },
+  );
+
   it('autolinks a bare workspace-relative path and opens it on click', () => {
     const onOpenFile = vi.fn();
     render(
