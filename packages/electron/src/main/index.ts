@@ -1702,7 +1702,7 @@ app.whenReady().then(ownerOnly('app initialisation', async () => {
 
     logger.main.info('App ready');
 
-    // Start async PATH detection early (doesn't block startup)
+    // Start async PATH detection early. Only Windows waits for it, below.
     const pathReady = initEnhancedPath().catch(err => {
         logger.main.warn('Failed to initialize enhanced PATH:', err);
     });

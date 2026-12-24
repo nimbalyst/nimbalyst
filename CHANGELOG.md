@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- On Windows, looking up PATH for agents, terminals and git no longer runs two registry commands on the main thread each time. The value is read once at startup and refreshed in the background.
 - A binary file without its own viewer shows a warning instead of opening as text, where a save could overwrite it. This also applies to text with NUL characters near its start and to text files over 256 MB.
 - A Claude background agent that is resumed after it stopped counts as running again, so the session waits for it and a follow-up message reaches the same Claude process.
 - The transcript keeps its position when a message above grows or shrinks, or when a Mermaid diagram is drawn again after scrolling back to it.
@@ -115,7 +116,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Answering a tool permission no longer brings back the session's waiting-for-input badge, and with two permissions open the badge stays on until both are answered
 - Looping status indicators animate in steps at about 10 frames per second and pause when the window is unfocused or minimized
 - Installing or removing a theme keeps the built-in themes available
-- On Windows, Nimbalyst reads PATH from the registry in the background so lookups no longer pause the app
 - Double-clicking a local image in the editor opens it in its default app
 - Project file sync retries when it temporarily can't get a sign-in token
 - Tracker type changes pending when the connection drops are sent again on reconnect
