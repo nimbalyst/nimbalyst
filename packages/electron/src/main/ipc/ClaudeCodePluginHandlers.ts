@@ -522,7 +522,7 @@ async function cloneGitHubSubdirectory(
   destPath: string
 ): Promise<void> {
   // Create a temp directory for the clone
-  const tempDir = path.join(os.tmpdir(), `claude-plugin-${Date.now()}`);
+  const tempDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'claude-plugin-'));
   let copyCompleted = false;
 
   try {
@@ -608,10 +608,18 @@ async function getGitCommitSha(repoPath: string): Promise<string> {
   });
 }
 
+type PluginChangeResult = { success: boolean; error?: string };
+
+/** The last install started for each plugin, so a second one waits for it. */
+const pendingInstalls = new Map<string, Promise<PluginChangeResult>>();
+
 /**
- * Install a plugin directly by downloading from GitHub
+ * Install a plugin directly by downloading from GitHub.
+ *
+ * Installs of one plugin share a folder, which a failed install deletes, so
+ * they run one after another. Different plugins still download together.
  */
-async function installPlugin(pluginName: string, source: string): Promise<{ success: boolean; error?: string }> {
+async function installPlugin(pluginName: string, source: string): Promise<PluginChangeResult> {
   // Determine source name and plugin key
   let sourceName = 'claude-plugins-official';
   if (source.startsWith('http') && !source.includes('claude-plugins-official')) {
@@ -625,12 +633,31 @@ async function installPlugin(pluginName: string, source: string): Promise<{ succ
   const version = '1.0.0'; // Default version
   const installPath = path.join(getPluginsDirectory(), 'cache', sourceName, pluginName, version);
 
+  const start = () => downloadAndRecordPlugin({ pluginName, source, pluginKey, version, installPath });
+  const previous = pendingInstalls.get(installPath);
+  const run = previous ? previous.then(start, start) : start();
+  pendingInstalls.set(installPath, run);
+  try {
+    return await run;
+  } finally {
+    if (pendingInstalls.get(installPath) === run) pendingInstalls.delete(installPath);
+  }
+}
+
+async function downloadAndRecordPlugin({ pluginName, source, pluginKey, version, installPath }: {
+  pluginName: string;
+  source: string;
+  pluginKey: string;
+  version: string;
+  installPath: string;
+}): Promise<PluginChangeResult> {
   // Read the registry before anything below can touch the install folder: the
   // failure cleanup removes `installPath`, which may hold a real install the
-  // unreadable registry no longer shows.
+  // unreadable registry no longer shows. The lock waits for an uninstall that
+  // is still deleting this folder.
   let installedJson: InstalledPluginsJson;
   try {
-    installedJson = await readInstalledPluginsJson();
+    installedJson = await withRegistryLock(readInstalledPluginsJson);
   } catch (err) {
     logger.main.error('[ClaudePlugins] Could not read installed_plugins.json; not installing:', err);
     return { success: false, error: `Could not read the installed plugins list: ${err instanceof Error ? err.message : String(err)}` };

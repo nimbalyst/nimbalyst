@@ -23,7 +23,7 @@ vi.mock('../../file/safeFileWrite', async (importOriginal) => {
 
 const { handlers, dirs } = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => any>(),
-  dirs: { config: '', onClone: undefined as (() => void) | undefined },
+  dirs: { config: '', onClone: undefined as ((args: string[]) => number | void) | undefined },
 }));
 
 vi.mock('../../utils/ipcRegistry', () => ({
@@ -40,10 +40,10 @@ vi.mock('child_process', async () => {
   const actual = await vi.importActual<typeof import('child_process')>('child_process');
   return {
     ...actual,
-    spawn: () => {
-      dirs.onClone?.();
+    spawn: (_command: string, args: string[]) => {
+      const exitCode = dirs.onClone?.(args) ?? 0;
       const proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
-      queueMicrotask(() => proc.emit('close', 0));
+      queueMicrotask(() => proc.emit('close', exitCode));
       return proc;
     },
   };
@@ -197,6 +197,40 @@ describe('the installed-plugins registry on install', () => {
     expect(results).toEqual([{ success: true }, { success: true }]);
     const written = JSON.parse(fs.readFileSync(registryPath(), 'utf-8'));
     expect(Object.keys(written.plugins).sort()).toEqual(['alpha@acme-alpha', 'beta@acme-beta']);
+  });
+
+  it('keeps an installed plugin when a second install of it would fail', async () => {
+    const folder = path.join(dirs.config, 'plugins', 'cache', 'acme-same', 'same', '1.0.0');
+    let clones = 0;
+    dirs.onClone = args => {
+      if (args[0] !== 'clone') return 0;
+      if (++clones > 1) return 1;
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, 'plugin.json'), '{}');
+      return 0;
+    };
+
+    const results = await Promise.all([install('same'), install('same')]);
+
+    expect(results[0]).toEqual({ success: true });
+    expect(results[1]).toMatchObject({ success: false, error: expect.stringContaining('already installed') });
+    expect(fs.existsSync(path.join(folder, 'plugin.json'))).toBe(true);
+  });
+
+  it('waits for an uninstall to delete its folder before installing the plugin again', async () => {
+    const folder = path.join(dirs.config, 'plugins', 'cache', 'acme-same', 'same', '1.0.0');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(registryPath(), JSON.stringify({
+      version: 2, plugins: { 'same@acme-same': [{ scope: 'user', installPath: folder, version: '1.0.0' }] },
+    }));
+
+    const [removed, installed] = await Promise.all([
+      handlers.get('claude-plugin:uninstall')!({}, { name: 'same', source: 'acme-same' }),
+      install('same'),
+    ]);
+
+    expect(removed).toEqual({ success: true });
+    expect(installed).toEqual({ success: true });
   });
 
   it('keeps an uninstall that finishes while an install is still cloning', async () => {
