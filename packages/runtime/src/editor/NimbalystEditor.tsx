@@ -7,16 +7,18 @@
  */
 
 import type { JSX } from 'react';
-import { useMemo, useRef } from 'react';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 
+import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { LexicalExtensionComposer } from '@lexical/react/LexicalExtensionComposer';
 import { LexicalCollaboration } from '@lexical/react/LexicalCollaborationContext';
-import { $convertFromEnhancedMarkdownString } from './markdown';
+import { $convertFromEnhancedMarkdownString, $convertToEnhancedMarkdownString } from './markdown';
 import {
     $createParagraphNode,
     $createTextNode,
     $getRoot,
     DOMConversionMap,
+    type LexicalEditor,
 } from 'lexical';
 
 import { DEFAULT_EDITOR_CONFIG, type EditorConfig } from './EditorConfig';
@@ -32,12 +34,31 @@ import { useExtensionLexicalExtensions } from './extensions/extensionLexicalExte
 import { getEditorTransformers } from './markdown';
 import { DecisionsProvider } from './decisions/DecisionsContext';
 import { FrontmatterProvider } from './context/FrontmatterContext';
-import { $getFrontmatter, $setFrontmatter } from './markdown/FrontmatterUtils';
+import { $getFrontmatter, $restoreLoadedLineEndings, $setFrontmatter } from './markdown/FrontmatterUtils';
 
 const frontmatterUtils = { $getFrontmatter, $setFrontmatter };
 
 export interface NimbalystEditorProps {
     config?: EditorConfig;
+}
+
+interface LiveEditor {
+    editor: LexicalEditor;
+    initialContent: string | undefined;
+    transformers: ReturnType<typeof getEditorTransformers>;
+}
+
+/** Records the mounted editor so a rebuild can carry its content over. */
+function LiveEditorTracker({ liveRef, initialContent, transformers }: {
+    liveRef: { current: LiveEditor | null };
+    initialContent: string | undefined;
+    transformers: LiveEditor['transformers'];
+}): null {
+    const [editor] = useLexicalComposerContext();
+    useLayoutEffect(() => {
+        liveRef.current = { editor, initialContent, transformers };
+    }, [liveRef, editor, initialContent, transformers]);
+    return null;
 }
 
 function NimbalystEditor({config}: NimbalystEditorProps): JSX.Element {
@@ -61,6 +82,8 @@ function NimbalystEditor({config}: NimbalystEditorProps): JSX.Element {
     // useMemo below.
     const extensionLexicalExtensions = useExtensionLexicalExtensions();
 
+    const liveEditorRef = useRef<LiveEditor | null>(null);
+
     // The root extension must be stable across renders so the underlying
     // editor instance isn't recreated. We deliberately key only on inputs
     // that should rebuild the editor: collaboration mode toggle, initial
@@ -77,12 +100,22 @@ function NimbalystEditor({config}: NimbalystEditorProps): JSX.Element {
                 // CollaborationPlugin hydrates from Y.Doc; do not bootstrap.
                 return null;
             }
-            if (mergedConfig.initialContent) {
+            // A rebuild (an extension loaded or was toggled) must keep what the
+            // user has typed. `initialContent` is the text from mount time:
+            // seeding from it reverts the document, and the host's next save
+            // then writes that old text over the file. A new `initialContent`
+            // is a genuine load and still wins.
+            const live = liveEditorRef.current;
+            const content = live && live.initialContent === mergedConfig.initialContent
+                ? live.editor.read(() =>
+                    $restoreLoadedLineEndings($convertToEnhancedMarkdownString(live.transformers)))
+                : mergedConfig.initialContent;
+            if (content) {
                 return () => {
                     const root = $getRoot();
                     root.clear();
                     $convertFromEnhancedMarkdownString(
-                        mergedConfig.initialContent!,
+                        content,
                         markdownTransformers,
                     );
                 };
@@ -131,6 +164,11 @@ function NimbalystEditor({config}: NimbalystEditorProps): JSX.Element {
                 <FrontmatterProvider value={frontmatterUtils}>
                 <DecisionsProvider config={mergedConfig.decisions}>
                 <LexicalExtensionComposer extension={rootExtension} contentEditable={null}>
+                    <LiveEditorTracker
+                        liveRef={liveEditorRef}
+                        initialContent={mergedConfig.initialContent}
+                        transformers={markdownTransformers}
+                    />
                     <LexicalCollaboration>
                         <SharedHistoryContext>
                             <TableContext>

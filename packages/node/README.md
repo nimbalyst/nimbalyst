@@ -1,8 +1,122 @@
-# @nimbalyst/node
+# Nimbalyst agent host
 
-Run a Nimbalyst agent session from a plain Node process. No Electron, no renderer.
+Run a Nimbalyst agent session from a plain Node process. No Electron, no renderer. Published on npm as `@nimbalyst/agent-host`, with the command `nimbalyst-node`; built from the private workspace package `@nimbalyst/node`.
 
 This is the first consumer of `@nimbalyst/runtime`'s `node` export condition. It imports only deep `node`-condition subpaths — never the `@nimbalyst/runtime` barrel, which drags in the whole Lexical editor tree and is not emitted into `dist-node/` at all.
+
+## `host`: a machine the desktop reaches over SSH (alpha)
+
+The host runs Claude Code and Codex sessions on a machine of yours and serves them to the Nimbalyst desktop app over SSH. Sessions keep running when the desktop disconnects, and a desktop that reconnects catches up on the transcript and on any open question or plan approval. It needs no Nimbalyst account.
+
+### Install
+
+On the machine that will run the agent, with Node 22.14 or newer (on Node 23, 23.6 or newer):
+
+```sh
+npm install -g @nimbalyst/agent-host
+```
+
+Where npm's global folder belongs to root (`npm prefix -g` prints it), run it with `sudo`, or give npm a folder of your own first (`npm config set prefix ~/.npm-global`; the command is then in `~/.npm-global/bin`). The same goes for updating and removing it.
+
+This installs the `nimbalyst-node` command together with the Claude Code and Codex programs it runs, so it takes about 860 MB on disk (measured on an Apple silicon Mac). It does not use a `claude` or `codex` you installed yourself, only their sign-in. npm prints a peer dependency warning about `zod` during the install; the install still completes.
+
+### Set up and start
+
+```sh
+mkdir -p ~/.nimbalyst-node && chmod 700 ~/.nimbalyst-node
+printf '{ "databasePath": "./nimbalyst.sqlite", "trust": { "mode": "bypass-all" } }\n' > ~/.nimbalyst-node/config.json
+nimbalyst-node host --config ~/.nimbalyst-node/config.json
+```
+
+The last command runs in the foreground until you stop it; leave it running. The host reports which of the two agents it can run.
+
+### Sign in to Claude Code or Codex
+
+The host uses the sign-in stored for your user on that machine. If you already use `claude` or `codex` there as the same user, there is nothing to do.
+
+The user that counts is the one the desktop's `ssh` command runs as, which `ssh <destination> whoami` prints. On some machines an interactive login becomes a different user (a profile that switches to root, for example). Start the host and sign in as the user that command prints; `ssh -t <destination> <program>` runs a program as that user with a terminal attached.
+
+If not, the programs the host installed can sign in. They are not on your `PATH`, so find them (shown for an npm install):
+
+```sh
+ls "$(npm root -g)"/@nimbalyst/agent-host/node_modules/@anthropic-ai/claude-agent-sdk-*/claude
+ls "$(npm root -g)"/@nimbalyst/agent-host/node_modules/@openai/codex-*/vendor/*/bin/codex
+```
+
+Run the first one and type `/login`. Run the second one with `login`, or `login --device-auth` on a machine with no browser. Until an agent is signed in, a session on the host ends with that agent's own sign-in error.
+
+On Linux, Codex logs an error at the start of a turn when `bubblewrap` is not installed (it uses it for its sandbox). The turn still completed without it on the Alpine machine below; install `bubblewrap` with your package manager to give Codex what it asks for.
+
+`~/.nimbalyst-node` is the default state directory. It must be owned by you and not writable by group or others. To use another one, pass `--state-dir <dir>`.
+
+### Add it in the desktop app
+
+Open Settings > Remote hosts and add the machine: a name, the SSH destination (an alias from your SSH config, or `user@host`), and the folder on that machine to work in. Under Advanced, set State directory only if you passed `--state-dir`.
+
+`ssh` must reach the machine without a password prompt (a key in your SSH agent). The desktop runs the system `ssh` in batch mode and never asks for a password or reads SSH keys or configuration. If the connection fails, the host's card in Settings says why and what to run in a terminal.
+
+### If the desktop says the command was not found
+
+`ssh` runs commands in a non-login shell. When Node came from nvm, fnm or a similar tool, or npm installs into a folder in your home, that shell finds neither `nimbalyst-node` nor `node`. The full path to `nimbalyst-node` alone is not enough, because it starts `node` by name.
+
+In a normal terminal on the machine, find both paths:
+
+```sh
+command -v node
+command -v nimbalyst-node
+```
+
+Then add the host with both in the Host command field under Advanced, `node` first, separated by a space:
+
+```
+/full/path/to/node /full/path/to/nimbalyst-node
+```
+
+The desktop adds `bridge` itself.
+
+### Update
+
+```sh
+npm install -g @nimbalyst/agent-host@latest
+```
+
+Then stop the host and start it again. The host and the desktop agree on a protocol number when they connect. If they have none in common, the host's card says which side to update.
+
+| Host version | Protocol | Desktop version |
+| --- | --- | --- |
+| 0.1.0 | 1 | 0.87.2 or newer |
+
+### Remove
+
+Stop the host, remove it in Settings > Remote hosts, then on the machine:
+
+```sh
+npm uninstall -g @nimbalyst/agent-host
+rm -rf ~/.nimbalyst-node
+```
+
+The second command deletes that machine's sessions and transcripts.
+
+### What to know before trying it
+
+- Every tool is allowed on a host without asking, as `trust.mode: "bypass-all"` says. The agent has your permissions on that machine. Questions the agent asks and plans it wants approved still come to you in the session.
+- One host process owns a database and state directory at a time.
+- A host cannot be edited after it is added (remove it and add it again), attachments cannot be sent to a host session, and search matches host session titles only.
+
+What has and has not been run:
+
+- macOS on Apple silicon: installed from the packed package with npm and with pnpm, started, and answered a client through `nimbalyst-node bridge`, the command the desktop runs over SSH.
+- Alpine Linux (musl) on arm64: installed with npm and passed the same checks.
+- Glibc Linux on x64 and arm64, and an Intel Mac: installed with npm and with pnpm and passed the same checks on GitHub's runners.
+- SSH: the desktop connected to the Alpine host over a real SSH connection and registered a folder. A Claude Code session started from the desktop was answered, and the reply arrived in the desktop's copy of the session. After the host was stopped and started again, the desktop reconnected by itself and the sessions were still there.
+- Codex over SSH: a Codex session started from the desktop was answered on the host and the reply reached the desktop. With desktop 0.87.2 the reply is missing from a session the desktop has just created, and appears once the desktop's session list has been refreshed. That is fixed for the next desktop release; the fix has not been run against a host yet.
+- Signing in with the installed programs, as described above, was done on the Alpine host for both agents.
+- Not run: the desktop app as released (the runs above used a development build), a question or plan approval over SSH, and a machine that needs the Host command field.
+- Windows as a host: not supported.
+
+### How it works
+
+`nimbalyst-node host` serves a private socket (`<state-dir>/host.sock`) to clients running as the same OS user. The desktop runs `nimbalyst-node bridge` on the machine over `ssh`, which joins the SSH connection to that socket. The bridge starts nothing and stores nothing.
 
 ## Build from a checkout
 
@@ -16,6 +130,20 @@ pnpm --filter @nimbalyst/node run build
 ```
 
 The Node package builds explicitly after runtime's Node exports and declarations exist. It does not compile during installation, when those artifacts are absent in a clean checkout.
+
+To run a host from a checkout, use `node /path/to/checkout/packages/node/dist/bin/nimbalyst-node.js` wherever this page says `nimbalyst-node`, including in the Host command field.
+
+### The published package
+
+`packages/node/package.json` stays private. `@nimbalyst/agent-host` is a second build of the same source, which compiles the monorepo code in and leaves third-party packages as dependencies at their lockfile versions. It needs only the install, not the builds above:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm --filter @nimbalyst/node run build:package    # writes packages/node/package-dist/
+pnpm --filter @nimbalyst/node run verify:package   # packs it, installs it with npm and pnpm, runs it
+```
+
+`verify:package` starts no model turn. To check a tarball on another machine, copy it there with `scripts/verify-package.mjs` and run `node verify-package.mjs --tarball <file>` (add `--no-pnpm` where pnpm is not installed).
 
 ## What it does
 
@@ -113,42 +241,6 @@ A refresh has three outcomes, and the line between them is **whether the request
 - **Worktree requests.** `onCreateWorktreeRequest` is not subscribed; the desktop is still the only worktree host.
 - **Durable replay of unpublished transcript rows.** A publication covers the whole send (`onMessageCreated` awaits the provider's `pushChange`, so encryption and transport are included) and reports what happened rather than throwing — a failed connect or a withheld write comes back as `{ published: false }`, which is *not* success, and treating it as such meant a node that had never connected reported zero failures while sending nothing. Shutdown waits up to 10s for in-flight publications and 15s for everything, and a row that did not publish is held and retried on **every** reconnect via `onConnectionGenerationChange`, not just the twelve-minute rotation. But that buffer is memory only and capped at 500 rows: a row still unsent when the process exits stays correct in the local database and invisible to every other device. Durable replay needs a published-watermark per session and is deferred.
 
-## `host`: a machine the desktop reaches over SSH (alpha)
-
-```sh
-nimbalyst-node host --config ./nimbalyst-node.config.json [--state-dir <dir>]
-```
-
-Long-running. Serves agent sessions on a private socket (`<state-dir>/host.sock`) to clients running as the same OS user. It needs no sync account. The desktop reaches it by running `nimbalyst-node bridge` on the machine over `ssh`, which joins the SSH connection to that socket; the bridge starts nothing and stores nothing. Sessions keep running when the desktop disconnects, and a desktop that reconnects catches up on the transcript and on any open question or plan approval.
-
-There is no installer or published package yet. To try it:
-
-1. On the machine that will run the agent, clone this repository and build as in "Build from a checkout" above.
-2. Sign in to Claude Code or Codex on that machine as you normally would. The host uses whichever is installed and signed in there and reports which ones a session can use.
-3. Write a config file with `databasePath` and `trust.mode` (see Configuration below). `sync` is not needed.
-4. Create the state directory if it does not exist. It must be owned by you and not writable by group or others. The default is `~/.nimbalyst-node`:
-
-   ```sh
-   mkdir -p ~/.nimbalyst-node && chmod 700 ~/.nimbalyst-node
-   ```
-
-5. Start the host and leave it running:
-
-   ```sh
-   node /path/to/checkout/packages/node/dist/bin/nimbalyst-node.js host --config /path/to/nimbalyst-node.config.json
-   ```
-
-6. In the desktop app, open Settings > Remote hosts and add the machine: a name, the SSH destination (an alias from your SSH config, or `user@host`), and the folder on that machine to work in. Under Advanced, set Host command to the same `node` and script path you used in step 5, without `host` and its arguments (the desktop adds `bridge` itself). `ssh` runs commands in a non-login shell, so give `node` by its full path if it is only on a login shell's `PATH`. Set State directory only if you passed `--state-dir`.
-
-`ssh` must reach the machine without a password prompt (a key in your SSH agent). The desktop runs the system `ssh` in batch mode and never asks for a password or reads SSH keys or configuration. If the connection fails, the host's card in Settings says why and what to run in a terminal.
-
-What to know before trying it:
-
-- Every tool is allowed on a host without asking, as `trust.mode: "bypass-all"` says. The agent has your permissions on that machine. Questions the agent asks and plans it wants approved still come to you in the session.
-- One host process owns a database and state directory at a time.
-- It has been run against a host on the same machine as the desktop, through a stand-in for `ssh`. It has not yet been run over SSH to a separate machine.
-- A host cannot be edited after it is added (remove it and add it again), attachments cannot be sent to a host session, and search matches host session titles only.
-
 ## Configuration
 
 `--config` is required and has no default. Provider API keys and MCP servers must be explicitly provisioned in that file. The agent child receives only OS/runtime environment locations plus Nimbalyst's managed options; ambient provider keys and endpoint overrides are excluded. CLI OAuth login can still use the current user's credential store.
@@ -163,7 +255,7 @@ What to know before trying it:
 | Key | Required | Meaning |
 | --- | --- | --- |
 | `databasePath` | yes | SQLite file. Relative paths resolve against the config file's directory. |
-| `schemaDir` | no | Migration directory. Defaults to the in-repo copy under `packages/electron`. |
+| `schemaDir` | no | Migration directory. Defaults to the copy in the published package, or the one under `packages/electron` in a checkout. |
 | `claudeCodePath` | no | Explicit `claude` executable. Otherwise the SDK's bundled native binary is resolved. |
 | `providerApiKeys` | no | Explicitly-provisioned credentials by provider id. Claude Code needs none. |
 | `trust.mode` | yes | Explicit `bypass-all`. Missing, invalid, `ask`, and `allow-all` policies are rejected before opening the database; the latter two need a permission responder. |
@@ -177,7 +269,7 @@ Headless runs disable implicit MCP discovery and user/project/local settings sou
 
 The DDL is **not** restated in this package. `db/migrations.ts` reads the same numbered `.sql` files `packages/electron`'s `MigrationRunner` reads, applies them through an identical `_migrations` ledger, and `src/__tests__/migrations.test.ts` asserts the derived list matches `getMigrations()` exactly — so the day someone adds a non-file migration this fails here rather than producing a database that is silently a version behind.
 
-Those files currently live only inside the Electron app package, which means an installed copy of this package must be handed a `schemaDir`. Extracting the schema into a package both hosts depend on is the fix, and it is not in scope for phase 0.
+Those files live inside the Electron app package. The published package carries a copy in `schemas/`, made when it is built, so a host migrates its database to the schema it was built with.
 
 ## Not in scope
 

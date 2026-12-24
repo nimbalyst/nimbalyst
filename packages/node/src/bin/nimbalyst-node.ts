@@ -20,6 +20,11 @@
  *
  *   nimbalyst-node bridge [--nonce <hex>] [--state-dir <dir>]
  *
+ * Reaching a running host without ssh, from its own terminal:
+ *
+ *   nimbalyst-node link [--name <name>]
+ *   nimbalyst-node relay status|reset
+ *
  * Each mode loads only what it uses. The bridge in particular never loads the
  * agent runtime or the database driver: it starts on every connect, and a
  * broken native module must not stop it reporting that the host is down.
@@ -44,6 +49,8 @@ const USAGE = `nimbalyst-node --config <file> --workspace <dir> --prompt <text>
 nimbalyst-node serve --config <file>
 nimbalyst-node host --config <file> [--state-dir <dir>]
 nimbalyst-node bridge [--nonce <hex>] [--state-dir <dir>]
+nimbalyst-node link [--state-dir <dir>] [--relay <url>] [--name <name>] [--yes] [--timeout <seconds>]
+nimbalyst-node relay status|reset [--state-dir <dir>]
 
 Run one turn:
   --config    <file>  Required. JSON config: databasePath and explicit trust.mode;
@@ -76,6 +83,20 @@ Bridge (what Nimbalyst runs over ssh):
   Joins stdin and stdout to the running host's <state-dir>/host.sock. Starts
   nothing and stores nothing. Exits 0 when either side closes, and 3 with a
   "nimbalyst-bridge error=" line on stdout when no host can be reached.
+
+Link (let one of your computers reach the running host without SSH):
+  --relay     <url>   Optional. An https address; defaults to Nimbalyst's own.
+  --name      <name>  Optional. What this host is called on your other computers.
+  --timeout   <s>     Optional. How long the code works: at most, and by default, 300.
+  --yes               Let in whoever uses the code, without asking here. Anyone who
+                      sees the code first gets full access to this host.
+
+  Prints a code to paste in Nimbalyst, then asks before letting that computer in.
+  Exits 0 when it is linked, 1 when it is not, and 2 when no host is running.
+
+Relay:
+  status              Whether it is on, this host's fingerprint, and who may use it.
+  reset               Turn it off, remove every device and make new keys.
 `;
 
 /**
@@ -157,8 +178,31 @@ async function runBridgeCommand(stateDir?: string, nonce?: string): Promise<numb
   });
 }
 
+async function runRelay(command: 'link' | 'relay', argv: string[]): Promise<number> {
+  const { runRelayCommand } = await import('../cli/relay.js');
+  const controller = new AbortController();
+  // Once: a second Ctrl-C ends this at once, and the host clears up when the connection goes.
+  const stop = () => controller.abort();
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
+  try {
+    return await runRelayCommand(command, argv, { stdin: process.stdin, stdout: process.stdout, stderr: process.stderr, signal: controller.signal });
+  } finally {
+    process.off('SIGTERM', stop);
+    process.off('SIGINT', stop);
+  }
+}
+
 async function main(): Promise<number> {
   const argv = process.argv.slice(2);
+
+  if (argv[0] === 'link' || argv[0] === 'relay') {
+    if (argv.includes('--help') || argv.includes('-h')) {
+      process.stdout.write(USAGE);
+      return 0;
+    }
+    return runRelay(argv[0], argv.slice(1));
+  }
 
   if (argv[0] === 'bridge') {
     const args = parseArgs(argv.slice(1), 'bridge');

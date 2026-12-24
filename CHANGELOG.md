@@ -10,12 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- After 200 AI prompts, the tips in a new session can include a request to star Nimbalyst on GitHub, with a "No thanks" option that retires it.
+- Delegate tasks from one chosen orchestration project to selected target projects, follow up with the sessions it creates, and receive their final reports. Configure this in Settings > Project Permissions > Project Orchestration. Not available for OpenCode sessions.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+- Remote hosts (alpha): a host's session list keeps its rows, status badges and titles current by itself while its group is shown. A new session the host has not made yet is listed in its group, with Send again once connected.
+- Remote hosts (alpha): a prompt to a host session now runs with the host's default effort and model unless you choose one in the composer. It previously sent effort "high" every time. The composer shows "Default" and the planning tag for Claude Code sessions.
+- Remote hosts (alpha): an older Nimbalyst no longer opens or rewrites a host's saved state written by a newer version. That host shows as unavailable there and can be removed.
+- Remote hosts (alpha): a host can have several folders. Add or remove a folder on the host's card in Settings > Remote hosts; each folder has its own group in the session list.
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Remote hosts (alpha): an answered question or plan card on a host session could show "Closed" for a moment before its result. It now goes from "Answer sent" to the result, except for an answer given from another device against a host installed before this change.
+- `/restart` resumes the session that requested it even if you switch sessions or leave Nimbalyst before it quits.
+- A link to a local video file, alone on its line, now plays inline in markdown documents instead of showing "This video cannot be played here".
+- YouTube embeds in packaged desktop builds now send the Referer the player requires, which addresses "Error 153".
+- Remote hosts (alpha): a Codex session just created on a remote host showed your prompt but not the agent's reply. The reply now appears.
+- An open markdown document keeps your edits when an extension loads or is turned on or off. Previously the editor could go back to the text from when the document was opened, and the next autosave wrote that over the file.
 
 ### Removed
 <!-- Removed features go here -->

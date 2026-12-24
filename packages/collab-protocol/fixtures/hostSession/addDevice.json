@@ -1,0 +1,7 @@
+{
+  "type": "addDevice",
+  "reqId": "r43",
+  "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+  "name": "Laptop",
+  "kind": "desktop"
+}

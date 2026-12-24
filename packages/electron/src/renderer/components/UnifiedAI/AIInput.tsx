@@ -106,7 +106,8 @@ export interface AIInputProps {
   readOnlyModelTitle?: string;
 
   // Effort level support (Opus 4.6 adaptive reasoning)
-  effortLevel?: EffortLevel;
+  /** Null: nothing chosen, shown as "Default". Undefined: no effort control. */
+  effortLevel?: EffortLevel | null;
   onEffortLevelChange?: (level: EffortLevel) => void;
   showEffortLevel?: boolean;
   thinkingMode?: ThinkingMode;

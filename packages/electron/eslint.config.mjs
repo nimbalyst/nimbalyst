@@ -116,6 +116,19 @@ export default tseslint.config(
     },
   },
   {
+    // MAIN_PROCESS_INIT.md allows a dynamic import in the main process in one
+    // place only (bootstrap.ts). Held here for the remote hosts folder alone;
+    // other main folders still have some.
+    files: ['src/main/services/remoteHosts/**/*.ts'],
+    ignores: ['**/__tests__/**'],
+    rules: {
+      'no-restricted-syntax': ['error', {
+        selector: 'ImportExpression',
+        message: 'No dynamic import() in the main process; import it at the top of the file. See MAIN_PROCESS_INIT.md.',
+      }],
+    },
+  },
+  {
     // The registry itself must import the real atomFamily from jotai/utils
     files: ['src/renderer/store/debug/atomFamilyRegistry.ts'],
     rules: {

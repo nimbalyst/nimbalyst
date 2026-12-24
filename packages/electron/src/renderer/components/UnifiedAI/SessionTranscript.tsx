@@ -33,6 +33,7 @@ import { McpAppCard } from '../McpApps/McpAppCard';
 import type { TranscriptFileLocation } from '@nimbalyst/runtime/ui/AgentTranscript/components/MarkdownRenderer';
 import { ClaudeCliTerminalStrip } from './ClaudeCliTerminalStrip';
 import { ClaudeCliNotInstalledNotice } from './ClaudeCliNotInstalledNotice';
+import { AskedByProjectNotice } from './AskedByProjectNotice';
 import { AgyRequiredNotice } from './AgyRequiredNotice';
 import type { HunkSelection, InteractiveWidgetHost, PermissionScope } from '@nimbalyst/runtime/ui/AgentTranscript/components/CustomToolWidgets/InteractiveWidgetHost';
 import { throwUnlessAnswerAccepted } from '@nimbalyst/runtime/ui/AgentTranscript/components/CustomToolWidgets/InteractiveWidgetHost';
@@ -2747,6 +2748,8 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden', minHeight: 0 }}
       data-session-id={sessionId}
     >
+      <AskedByProjectNotice sessionId={sessionId} />
+
       {/* NIM-852: install notice at the top of the transcript when the genuine
           `claude` CLI isn't installed. Shown in every layout (outside the
           collapse gate); the raw-terminal drawer below is replaced with the

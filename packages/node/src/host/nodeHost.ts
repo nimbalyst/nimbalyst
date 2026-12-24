@@ -61,12 +61,26 @@ export function registerNodeHostEnvironment(): void {
  * and hand it over as a custom path.
  *
  * Reported to the runtime slice rather than fixed there; see the session report.
+ *
+ * On Linux the SDK has a glibc and a musl package per architecture, and a
+ * package manager installs only the one for the machine. The plain (glibc) name
+ * is tried first.
  */
-export function resolveClaudeBinary(): string | undefined {
-  const packageName = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`;
-  const binaryName = process.platform === 'win32' ? 'claude.exe' : 'claude';
+export function resolveClaudeBinary(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+  locate: (specifier: string) => string | undefined = locateInstalled,
+): string | undefined {
+  const packageName = `@anthropic-ai/claude-agent-sdk-${platform}-${arch}`;
+  const binaryName = platform === 'win32' ? 'claude.exe' : 'claude';
+  return locate(`${packageName}/${binaryName}`)
+    ?? (platform === 'linux' ? locate(`${packageName}-musl/${binaryName}`) : undefined);
+}
+
+/** The file a specifier resolves to from this package, if it is there. */
+function locateInstalled(specifier: string): string | undefined {
   try {
-    const resolved = require.resolve(`${packageName}/${binaryName}`);
+    const resolved = require.resolve(specifier);
     return existsSync(resolved) ? resolved : undefined;
   } catch {
     return undefined;

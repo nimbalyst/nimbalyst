@@ -1,0 +1,19 @@
+{
+  "note": "One handshake with this protocol's prologue, hex throughout. Made once by the module that reproduces the published vector, then pinned. Every private key is a public test value: 32 consecutive bytes. The last two are the first record-sized ciphertexts in each direction, of the ASCII words 'first' and 'second'.",
+  "inputs": {
+    "clientStaticPrivate": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+    "hostStaticPrivate": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+    "clientEphemeralPrivate": "8182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0",
+    "hostEphemeralPrivate": "c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0",
+    "message1Payload": "{\"v\":1,\"name\":\"Desk\",\"kind\":\"desktop\"}",
+    "message2Payload": "{\"v\":1,\"result\":\"ok\",\"hostName\":\"devbox\"}"
+  },
+  "expected": {
+    "prologue": "6e696d62616c7973742d72656c61792d706970652d76310001a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf00096465736b746f702d310006686f73745f31",
+    "message1": "883186b800b41d5cf0429695da9b3cc4f328ebcd184a6e482fa578c103f06c7727366e1777ff2223946cfc6e88ea70b07f7bba95188e98a4043b84bf6eb7f01a0c01ce35d90a0000a510c5204d2bfe762dba2451d1d4e6edcbaf3cc2ff13073ae6dd7c35a2c61a79707170f6247d657ae1177cd058c060f83626a60cbc4167948d8551079bf9",
+    "message2": "3a553d74792d727efa9b9a4cde3da1ad93f1a2d0c09cb639b1a3c0fda14cbe24b61a16a6b270eeac1895b7b4dce17ef4947b580013a3e61e2f841f47fa98654ac5ab907830b850c53f685bcffaffe9ebe3aee7e0adaf05d4f4",
+    "handshakeHash": "4dea0e20dd61918ff93a989e19766177d664613fa0e30a38b45c0f011baf1931",
+    "clientToHost0": "b2e6a2bd79a66b193abf6e60380019edb019a633ae",
+    "hostToClient0": "437e922c38f820795b023d0e3ae2e317285c051f50ed"
+  }
+}

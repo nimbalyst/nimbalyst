@@ -246,6 +246,14 @@ describe('McpConfigService', () => {
       expect(config['nimbalyst-host'].alwaysLoad).toBeFalsy();
     });
 
+    it('keeps the restart caller distinct from the SSE transport session', async () => {
+      service = new McpConfigService(mockDeps);
+      const config = await service.getMcpServersConfig({ sessionId: 'caller&1', workspacePath: '/project' });
+      const url = new URL(config['nimbalyst-extension-dev'].url!);
+      expect(url.searchParams.get('callerSessionId')).toBe('caller&1');
+      expect(url.searchParams.has('sessionId')).toBe(false);
+    });
+
     it('should include extension-dev server when port is set', async () => {
       service = new McpConfigService(mockDeps);
       const config = await service.getMcpServersConfig({
@@ -260,8 +268,8 @@ describe('McpConfigService', () => {
     });
 
     describe('Bearer-token plumbing (Issue #146)', () => {
-      it('emits Authorization header on every nimbalyst-* server when mcpAuthToken is set', async () => {
-        mockDeps.mcpAuthToken = 'token-abc123';
+      it('emits Authorization header on every nimbalyst-* server when a token maker is set', async () => {
+        mockDeps.mintMcpToken = ({ sessionId, workspacePath }) => `${sessionId}:${workspacePath}`;
 
         service = new McpConfigService(mockDeps);
         const config = await service.getMcpServersConfig({
@@ -272,24 +280,24 @@ describe('McpConfigService', () => {
         // Unified-server endpoints (core / host / trackers / situational) on the
         // shared port, plus the standalone extension-dev server.
         expect(config['nimbalyst'].headers).toEqual({
-          Authorization: 'Bearer token-abc123',
+          Authorization: 'Bearer session123:/test/workspace',
         });
         expect(config['nimbalyst-host'].headers).toEqual({
-          Authorization: 'Bearer token-abc123',
+          Authorization: 'Bearer session123:/test/workspace',
         });
         expect(config['nimbalyst-trackers'].headers).toEqual({
-          Authorization: 'Bearer token-abc123',
+          Authorization: 'Bearer session123:/test/workspace',
         });
         expect(config['nimbalyst-situational'].headers).toEqual({
-          Authorization: 'Bearer token-abc123',
+          Authorization: 'Bearer session123:/test/workspace',
         });
         expect(config['nimbalyst-extension-dev'].headers).toEqual({
-          Authorization: 'Bearer token-abc123',
+          Authorization: 'Bearer session123:/test/workspace',
         });
       });
 
-      it('emits no Authorization header when mcpAuthToken is unset (legacy/test compatibility)', async () => {
-        // mcpAuthToken intentionally omitted
+      it('emits no Authorization header when no token maker is set (legacy/test compatibility)', async () => {
+        // mintMcpToken intentionally omitted
 
         service = new McpConfigService(mockDeps);
         const config = await service.getMcpServersConfig({

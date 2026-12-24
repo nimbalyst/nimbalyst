@@ -21,6 +21,7 @@ import { existsSync, readdirSync } from 'fs';
 import { mkdir } from 'fs/promises';
 import path from 'path';
 import { BrowserWindow } from 'electron';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 
 import {
   addToRecentItems,
@@ -60,7 +61,9 @@ import { SessionNamingService } from './SessionNamingService';
 import { setTrackerIssueKeyPrefix } from './TrackerSyncManager';
 import { updateNativeTheme, updateWindowTitleBars } from '../theme/ThemeManager';
 import { openProjectWindow } from '../window/EmptyWindow';
-import { getWorkspaceSettingsOverview } from './workspaceSettingsOverview';
+import { agentTrustLabelFor, getWorkspaceSettingsOverview } from './workspaceSettingsOverview';
+import { sameWorkspaceIdentity } from '../utils/workspaceIdentity';
+import { requestHostConfirmation, type HostConfirmationCall } from '../mcp/tools/hostConfirmation';
 import { transcriptBackfill } from './sync/transcriptBackfill';
 import { withProjectCovered } from './sync/projectSyncConfig';
 import { rollBackIfCurrent, runProjectScopeWrite } from './sync/projectSyncScopeWrites';
@@ -636,6 +639,7 @@ export class SettingsControlService {
       mode?: 'ask' | 'allow-all' | 'bypass-all';
       allowAllUsesClassifier?: boolean;
     },
+    caller: { workspacePath: string | undefined; call: HostConfirmationCall },
   ): Promise<SettingsToolResult<WorkspaceTrustState, WorkspaceTrustState>> {
     rateLimit(sessionId);
     const { workspacePath, trusted, mode = 'ask', allowAllUsesClassifier } = args;
@@ -658,6 +662,22 @@ export class SettingsControlService {
         allowAllUsesClassifier: permissions?.allowAllUsesClassifier === true,
       };
     };
+    // Trust decides what agents may do in a project without asking, so an agent
+    // working in one project cannot settle it for another on its own.
+    if (!sameWorkspaceIdentity(workspacePath, caller.workspacePath)) {
+      const refusal = await this.confirmOtherProjectTrust(sessionId, {
+        workspacePath,
+        now: readTrustState(),
+        next: {
+          permissionMode: trusted ? mode : null,
+          allowAllUsesClassifier: allowAllUsesClassifier ?? readTrustState().allowAllUsesClassifier,
+        },
+      }, caller);
+      if (refusal) {
+        this.audit('workspace_set_trust_refused', sessionId, { workspacePath, trusted, mode, allowAllUsesClassifier, refusal });
+        return { ok: false, message: refusal };
+      }
+    }
     const before = readTrustState();
     setWorkspaceTrusted(workspacePath, trusted, mode, allowAllUsesClassifier);
     const after = readTrustState();
@@ -670,6 +690,37 @@ export class SettingsControlService {
       after,
     });
     return { ok: true, before, after };
+  }
+
+  /** Ask the user about another project's trust. Returns why not, or null to go ahead. */
+  private async confirmOtherProjectTrust(
+    sessionId: string,
+    change: { workspacePath: string; now: WorkspaceTrustState; next: WorkspaceTrustState },
+    caller: { workspacePath: string | undefined; call: HostConfirmationCall },
+  ): Promise<string | null> {
+    if (!sessionId || !(await AISessionsRepository.get(sessionId))) {
+      return "Changing another project's trust needs the user's confirmation, and there is no session to ask in. The user can change it in Settings > Project > Agent Permissions.";
+    }
+    const label = (state: WorkspaceTrustState) => agentTrustLabelFor(state.permissionMode, state.allowAllUsesClassifier);
+    // The path comes from the agent. Escaping control and format characters
+    // keeps it from drawing extra lines, or reordering text, on the card.
+    const shownPath = change.workspacePath.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
+    const outcome = await requestHostConfirmation({
+      sessionId,
+      prompt: {
+        title: "Change another project's agent permissions?",
+        intro: 'The agent in this session wants to change what agents may do in a different project. Nothing changes unless you choose Yes.',
+        question: 'Allow this change',
+        detail: `Project: ${shownPath}. Agent permissions would go from "${label(change.now)}" to "${label(change.next)}".`,
+      },
+      call: caller.call,
+    });
+    switch (outcome) {
+      case 'allowed': return null;
+      case 'declined': return 'The user declined. The trust setting was not changed.';
+      case 'expired': return 'The user did not answer in time. The trust setting was not changed.';
+      case 'abandoned': return 'The call ended before the user answered. The trust setting was not changed.';
+    }
   }
 
   async setIssueKeyPrefix(

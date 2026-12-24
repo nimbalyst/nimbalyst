@@ -81,7 +81,7 @@ export function AIInputControls({
   if (
     showEffortLevel &&
     onEffortLevelChange &&
-    effortLevel &&
+    effortLevel !== undefined &&
     !reasoningControlsDisabled
   )
     menus.push('effort');
@@ -165,7 +165,7 @@ export function AIInputControls({
           turnActive={isLoading}
         />
       )}
-      {showEffortLevel && onEffortLevelChange && effortLevel && (
+      {showEffortLevel && onEffortLevelChange && effortLevel !== undefined && (
         <EffortLevelSelector
           {...menuProps('effort')}
           level={effortLevel}

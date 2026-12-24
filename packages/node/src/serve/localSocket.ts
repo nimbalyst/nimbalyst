@@ -9,7 +9,8 @@
  *  - the socket is mode 0600;
  *  - a socket file left behind is removed only after a connect to it fails with
  *    ECONNREFUSED. A live one means another host owns this state directory,
- *    and this one refuses to start rather than steal it.
+ *    and this one refuses to start rather than steal it;
+ *  - on close the name is removed only while it is still the file bound here.
  *
  * At most 16 connections; the 17th is told `busy` and closed.
  *
@@ -78,6 +79,16 @@ async function clearStaleSocket(socketPath: string): Promise<void> {
     throw new LocalSocketError(`another host is serving ${path.dirname(socketPath)} (${socketPath} accepts connections)`);
   }
   unlinkSync(socketPath);
+}
+
+/** Which file has the socket's name: null when nothing does, or it is not a socket. */
+function socketIdentity(socketPath: string): { dev: bigint; ino: bigint } | null {
+  try {
+    const stat = lstatSync(socketPath, { bigint: true });
+    return stat.isSocket() ? { dev: stat.dev, ino: stat.ino } : null;
+  } catch {
+    return null;
+  }
 }
 
 /** How long an ending connection may take to flush before it is destroyed. */
@@ -152,9 +163,25 @@ export async function listenLocalSocket(options: {
     server.once('error', reject);
     server.listen(socketPath, () => { server.off('error', reject); resolve(); });
   });
+  // Closing a listener unlinks whatever has its name at that moment. The state
+  // directory's lock keeps a second host out, but not someone removing the
+  // directory's files while this host runs: a later host can then bind the
+  // same name, and this one's stop would remove that host's socket and leave
+  // it running where nothing can reach it. So the name is closed only while it
+  // is still the file bound here.
+  const bound = socketIdentity(socketPath);
   const close = () => new Promise<void>((resolve) => {
     for (const socket of sockets) socket.destroy();
-    server.close(() => resolve());
+    const now = socketIdentity(socketPath);
+    if (bound && now && now.dev === bound.dev && now.ino === bound.ino) {
+      server.close(() => resolve());
+      return;
+    }
+    // Not this host's file any more. Its own listener is unreachable already
+    // (its name is gone), so it is left to end with the process.
+    log('local-socket-name-not-ours', { socketPath, present: now !== null });
+    server.unref();
+    resolve();
   });
   // The caller only gets `close` on success, so a failure here closes the listener itself.
   try {

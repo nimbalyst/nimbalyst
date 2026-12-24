@@ -26,6 +26,8 @@ import type {
   EditorMenuItem,
 } from '@nimbalyst/runtime';
 
+import { nimAssetUrl } from '../../utils/assetUrl';
+
 export interface EmbeddedFileHostOptions {
   /** Absolute path of the embedded file. */
   embedPath: string;
@@ -136,6 +138,10 @@ export function createEmbeddedFileHost(
     onFileChanged(cb) {
       return opts.subscribeToFileChanges(opts.embedPath, cb);
     },
+
+    // Streaming editors (the media viewer) play from a URL, not from bytes.
+    // `nim-asset://` checks the path against its allowed roots on each request.
+    getAssetUrl: () => nimAssetUrl(opts.embedPath),
 
     // In view mode the chrome ignores the dirty signal and never fires
     // save requests; in edit mode EmbedFrame's autosave timer drives the

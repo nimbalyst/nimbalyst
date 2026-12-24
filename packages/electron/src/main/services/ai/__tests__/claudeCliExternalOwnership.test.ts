@@ -117,6 +117,7 @@ describe("CLI production external ownership", () => {
     vi.doMock("../claudeCliObservationSingleton", () => ({
       startClaudeCliProxyObservation: vi.fn(),
       fireClaudeCliTurnCompletion: vi.fn(),
+      recordClaudeCliTurnBoundary: vi.fn(async () => {}),
     }));
     vi.doMock("../claudeCliQueueFlushSingleton", () => ({
       flushNextClaudeCliQueuedPromptForSession: vi.fn(async () => false),

@@ -75,6 +75,13 @@ export function parseRemoteCommandText(text: string): string[] {
   return words;
 }
 
+/** The folder field, for a new host and for another folder of one. */
+export function checkFolder(input: unknown): { ok: true; value: string } | { ok: false; field: 'remoteFolder'; message: string } {
+  const folder = typeof input === 'string' && input.trim() ? input : '';
+  if (!folder) return { ok: false, field: 'remoteFolder', message: 'Enter the folder on that machine to work in.' };
+  if (!(folder.startsWith('/') || folder === '~' || folder.startsWith('~/'))) return { ok: false, field: 'remoteFolder', message: 'Enter the folder as a full path on that machine, starting with / or ~/.' };
+  return { ok: true, value: folder };
+}
 
 export function checkAddHostInput(input: AddHostFields, validateAlias?: (alias: string) => void): AddHostCheck {
   const fail = (field: AddHostField, message: string): AddHostCheck => ({ ok: false, field, message });
@@ -92,11 +99,8 @@ export function checkAddHostInput(input: AddHostFields, validateAlias?: (alias: 
     return fail('sshAlias', error instanceof Error ? error.message : String(error));
   }
 
-  const remoteFolder = text(input.remoteFolder);
-  if (!remoteFolder) return fail('remoteFolder', 'Enter the folder on that machine to work in.');
-  if (!(remoteFolder.startsWith('/') || remoteFolder === '~' || remoteFolder.startsWith('~/'))) {
-    return fail('remoteFolder', 'Enter the folder as a full path on that machine, starting with / or ~/.');
-  }
+  const folder = checkFolder(input.remoteFolder);
+  if (!folder.ok) return folder;
 
   let remoteCommand: string[] = [];
   if (Array.isArray(input.remoteCommand)) {
@@ -119,7 +123,7 @@ export function checkAddHostInput(input: AddHostFields, validateAlias?: (alias: 
     value: {
       ...(label ? { label } : {}),
       sshAlias,
-      remoteFolder,
+      remoteFolder: folder.value,
       ...(remoteCommand.length > 0 ? { remoteCommand } : {}),
       ...(remoteStateDir ? { remoteStateDir } : {}),
     },

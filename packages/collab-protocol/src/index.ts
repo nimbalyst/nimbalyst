@@ -39,3 +39,4 @@ export * from './syncClientInfo.js';
 export * from './htmlEmbedProtocol.js';
 export * from './htmlEmbedShell.js';
 export * from './hostSession.js';
+export * from './relay.js';

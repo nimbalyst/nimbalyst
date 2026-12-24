@@ -1,0 +1,10 @@
+{
+  "type": "reply",
+  "reqId": "r43",
+  "ok": false,
+  "error": {
+    "code": "notPermitted",
+    "message": "This can only be done on the host itself or over SSH.",
+    "retry": "never"
+  }
+}

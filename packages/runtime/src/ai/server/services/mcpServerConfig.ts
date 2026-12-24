@@ -24,7 +24,7 @@ import type { DocumentContext } from '../types';
 /**
  * MCP-enablement deps shared across every agent provider. Mutated in place by
  * `configureMcpServers` so a `McpConfigService` built from it sees live updates
- * (ports/tokens are set once at startup; the loaders are read per config build).
+ * (ports and the token maker are set once at startup; the loaders are read per config build).
  */
 export type SharedMcpServerConfig = Pick<
   McpConfigServiceDeps,
@@ -33,7 +33,7 @@ export type SharedMcpServerConfig = Pick<
   | 'settingsAgentToolsDisabledLoader'
   | 'trackersAgentToolsDisabledLoader'
   | 'extensionMcpServerNamesLoader'
-  | 'mcpAuthToken'
+  | 'mintMcpToken'
 >;
 
 /** Provider-owned deps merged on top of the shared config per `getMcpConfigService`. */
@@ -49,7 +49,7 @@ const shared: SharedMcpServerConfig = {
   settingsAgentToolsDisabledLoader: null,
   trackersAgentToolsDisabledLoader: null,
   extensionMcpServerNamesLoader: null,
-  mcpAuthToken: null,
+  mintMcpToken: null,
 };
 
 /** Set/update the shared MCP-enablement deps. Called once from electron main. */
