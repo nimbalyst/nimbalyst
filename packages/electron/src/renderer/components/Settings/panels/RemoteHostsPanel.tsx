@@ -17,6 +17,9 @@
  * card asks main, which runs one only if it is due, and for the host's agents whenever
  * the page has the person's attention again.
  *
+ * Everything about Nimbalyst sync is `RemoteHostSync.tsx`. Where main offers none of it
+ * (`AccountSyncView.available`, a host's `sync`), the page is as it is without it.
+ *
  * Effects: setup and cleanup are symmetric or the effect owns its resource
  * (Copy's timer); no mounted flags; nothing resets shared state on unmount;
  * a call that finishes after the page was left only sets state of the page
@@ -27,39 +30,20 @@
  * person the card shows ssh's message and the command to run in a terminal.
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { atom, useAtom, useAtomValue } from 'jotai';
 import { AlphaBadge } from '../../common/AlphaBadge';
-import { hostListProblemAtom, hostProvidersAtom, hostRouteActionAtom, hostRouteAtom, hostRouteIdsAtom, hostSessionListAtom, hostSetupAtom } from '../../../store/atoms/hostSessions';
-import { refreshHostListProblem, refreshHostProviders, refreshHostSetup } from '../../../store/listeners/remoteHostListeners';
-import { HOST_CONTROLS, HOST_LIST_PROBLEMS } from '../../../../shared/remoteHostSentences';
+import { accountSyncAtom, hostDeviceNoticesAtom, hostDevicesAtom, hostListProblemAtom, hostProvidersAtom, hostRouteActionAtom, hostRouteAtom, hostRouteIdsAtom, hostSessionListAtom, hostSetupAtom } from '../../../store/atoms/hostSessions';
+import { refreshAccountSync, refreshHostListProblem, refreshHostProviders, refreshHostSetup } from '../../../store/listeners/remoteHostListeners';
+import { deviceNotice, HOST_CONTROLS, HOST_LIST_PROBLEMS, THROUGH_SYNC } from '../../../../shared/remoteHostSentences';
 import type { HostNotRemovedReply, HostRemovalReply, HostSetupReply } from '../../../../shared/remoteHostSetup';
 import { setupDoneNoticeText, setupNotStartedNoticeText, type RemoteHostSetupView } from './remoteHostSetupView';
-import { actionFailedNoticeText, dismissRemoteHostNotice, folderRemovedNoticeText, notRemovedNoticeText, pushRemoteHostNotice, removalFailedNoticeText, removedNoticeText, remoteHostCardView, switchedNoticeText, switchRefusedNoticeText, type RemoteHostButtonId, type RemoteHostCardView, type RemoteHostFolderCounts, type RemoteHostInFlight, type RemoteHostIntent, type RemoteHostLine, type RemoteHostNotice, type RemoteHostNoticeTone } from './remoteHostCardView';
+import { actionFailedNoticeText, dismissRemoteHostNotice, folderRemovedNoticeText, notRemovedNoticeText, pushRemoteHostNotice, removalFailedNoticeText, removedNoticeText, remoteHostCardView, switchedNoticeText, switchRefusedNoticeText, type RemoteHostButtonId, type RemoteHostCardView, type RemoteHostFolderCounts, type RemoteHostInFlight, type RemoteHostIntent, type RemoteHostNotice } from './remoteHostCardView';
+import { hostSyncConfirm, type HostSyncIntent } from './remoteHostSyncView';
+import { AccountHostCard, HostSwitch, RemoteHostDevices, RemoteHostJoin, RemoteHostLinkForm, RemoteHostRequests, RemoteHostSyncConfirm, RemoteHostWays, useHostJoin } from './RemoteHostSync';
+import { buttonClass, CopyCommand, errorText, headingClass, hintClass, inputClass, primaryButtonClass, TONE_CLASS, type AddNotice } from './RemoteHostParts';
 import './RemoteHostsPanel.css';
 import { settingAnchor } from '../settingsControls';
-
-const headingClass = 'text-[13px] font-semibold text-[var(--nim-text)] mb-1';
-const hintClass = 'text-[12px] leading-relaxed text-[var(--nim-text-muted)]';
-const buttonClass =
-  'px-3 py-1.5 text-[13px] rounded-md border border-[var(--nim-border)] bg-[var(--nim-bg)] text-[var(--nim-text)] hover:border-[var(--nim-primary)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors';
-const primaryButtonClass =
-  'px-3 py-1.5 text-[13px] rounded-md bg-[var(--nim-primary)] text-[var(--nim-on-primary)] hover:bg-[var(--nim-primary-hover)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors';
-const inputClass =
-  'w-full px-2.5 py-1.5 text-[13px] bg-[var(--nim-bg)] border border-[var(--nim-border)] rounded-md text-[var(--nim-text)] outline-none focus:border-[var(--nim-border-focus)]';
-
-const TONE_CLASS: Record<RemoteHostLine['tone'], string> = {
-  ready: 'text-[var(--nim-success)]',
-  pending: 'text-[var(--nim-text-muted)]',
-  problem: 'text-[var(--nim-error)]',
-  muted: 'text-[var(--nim-text-muted)]',
-};
-
-function errorText(error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error);
-  // IPC prefixes a thrown error with the channel; the person needs main's own words.
-  return text.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
-}
 
 type AddField = 'label' | 'sshAlias' | 'remoteFolder' | 'remoteCommand' | 'remoteStateDir';
 type AddReply = { ok: true } | { ok: false; field?: AddField; message: string };
@@ -72,6 +56,9 @@ function RemoteHostAddForm(): React.ReactElement {
   const [remoteStateDir, setRemoteStateDir] = useState('');
   const [advanced, setAdvanced] = useState(false);
   const [adding, setAdding] = useState(false);
+  // The row is drawn once it is known to be offered, and what it says is sent only while it is drawn. Add never waits for that.
+  const { available: syncOffered } = useAtomValue(accountSyncAtom);
+  const [throughSync, setThroughSync] = useState(true);
   const [refusal, setRefusal] = useState<{ field?: AddField; message: string } | null>(null);
   // A refusal is about what was submitted: editing the field it is about (any field, for one about none) ends it.
   const edit = (field: AddField, set: (value: string) => void) => (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -85,19 +72,19 @@ function RemoteHostAddForm(): React.ReactElement {
     setRefusal(null);
     try {
       // Spaces around a pasted destination or path are not part of it; the host command line is parsed as typed.
-      const reply = await window.electronAPI.invoke('remote-hosts:add', { label: label.trim(), sshAlias: sshAlias.trim(), remoteFolder: remoteFolder.trim(), remoteCommandText, remoteStateDir: remoteStateDir.trim() }) as AddReply;
+      const reply = await window.electronAPI.invoke('remote-hosts:add', { label: label.trim(), sshAlias: sshAlias.trim(), remoteFolder: remoteFolder.trim(), remoteCommandText, remoteStateDir: remoteStateDir.trim(), ...(syncOffered ? { throughSync } : {}) }) as AddReply;
       if (!reply.ok) {
         setRefusal({ ...(reply.field ? { field: reply.field } : {}), message: reply.message });
         if (reply.field === 'remoteCommand' || reply.field === 'remoteStateDir') setAdvanced(true);
         return;
       }
-      setLabel(''); setSshAlias(''); setRemoteFolder(''); setRemoteCommandText(''); setRemoteStateDir('');
+      setLabel(''); setSshAlias(''); setRemoteFolder(''); setRemoteCommandText(''); setRemoteStateDir(''); setThroughSync(true);
     } catch (error) {
       setRefusal({ message: errorText(error) });
     } finally {
       setAdding(false);
     }
-  }, [adding, label, sshAlias, remoteFolder, remoteCommandText, remoteStateDir]);
+  }, [adding, label, sshAlias, remoteFolder, remoteCommandText, remoteStateDir, syncOffered, throughSync]);
 
   const refusalFor = (field: AddField) => (refusal?.field === field ? (
     <p className="remote-host-field-error text-[12px] text-[var(--nim-error)] mt-1 select-text" role="alert">{refusal.message}</p>
@@ -125,6 +112,15 @@ function RemoteHostAddForm(): React.ReactElement {
           <input className={inputClass} value={remoteFolder} onChange={edit('remoteFolder', setRemoteFolder)} placeholder="/home/me/src/app or ~/src/app" disabled={adding} spellCheck={false} />
           {refusalFor('remoteFolder')}
         </label>
+        {syncOffered && (
+          <div className="remote-host-through-sync remote-host-field-wide flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[13px] font-medium text-[var(--nim-text)]">{THROUGH_SYNC.name}</div>
+              <div className={hintClass}>{THROUGH_SYNC.about}</div>
+            </div>
+            <HostSwitch on={throughSync} label={THROUGH_SYNC.name} disabled={adding} onChange={setThroughSync} />
+          </div>
+        )}
       </div>
       <button type="button" className="remote-host-advanced-toggle text-[12px] text-[var(--nim-link)] hover:text-[var(--nim-link-hover)] mt-2" aria-expanded={advanced} onClick={() => setAdvanced((open) => !open)}>
         {advanced ? 'Hide advanced' : 'Advanced'}
@@ -150,26 +146,6 @@ function RemoteHostAddForm(): React.ReactElement {
         <button type="submit" className={primaryButtonClass} disabled={adding}>{adding ? 'Adding…' : HOST_CONTROLS.addHost}</button>
       </div>
     </form>
-  );
-}
-
-function CopyCommand({ command }: { command: string }): React.ReactElement {
-  // Each successful copy counts up; the effect owns the timer that resets it, so a later copy restarts it, leaving
-  // cancels it, and nothing is scheduled by a copy that finishes after the card is gone.
-  const [copies, setCopies] = useState(0);
-  useEffect(() => {
-    if (copies === 0) return undefined;
-    const timer = setTimeout(() => setCopies(0), 1_500);
-    return () => clearTimeout(timer);
-  }, [copies]);
-  const copy = useCallback(() => {
-    void navigator.clipboard.writeText(command).then(() => setCopies((n) => n + 1), () => setCopies(0));
-  }, [command]);
-  return (
-    <div className="remote-host-command flex items-center gap-2 mt-1">
-      <code className="remote-host-command-text select-text">{command}</code>
-      <button type="button" className={buttonClass} onClick={copy} aria-label={`Copy ${command}`}>{copies > 0 ? 'Copied' : HOST_CONTROLS.copy}</button>
-    </div>
   );
 }
 
@@ -283,13 +259,16 @@ type ReplacementReply =
 /** Ids for this window's calls, so a call clears only the running-call state it set. */
 let callIds = 0;
 
-type AddNotice = (text: string, tone: RemoteHostNoticeTone) => void;
-
 function RemoteHostCard({ routeId, onNotice }: { routeId: string; onNotice: AddNotice }): React.ReactElement | null {
   const route = useAtomValue(hostRouteAtom(routeId));
   const [action, setAction] = useAtom(hostRouteActionAtom(routeId));
   // Only an intent: what shows is decided by `remoteHostCardView`, which renders one that no longer stands as none.
   const [intent, setIntent] = useState<RemoteHostIntent | null>(null);
+  /** The same, of a question about sync. One question at a time. */
+  const [syncIntent, setSyncIntent] = useState<HostSyncIntent | null>(null);
+  const devices = useAtomValue(hostDevicesAtom(routeId));
+  const askSync = useCallback((next: HostSyncIntent | null) => { setSyncIntent(next); if (next) setIntent(null); }, []);
+  const join = useHostJoin(route?.sync?.canAskToJoin && route.sync.keyId ? route.sync.keyId : null, route?.label ?? '', onNotice);
 
   const setupState = useAtomValue(hostSetupAtom(routeId));
   const providers = useAtomValue(hostProvidersAtom(routeId));
@@ -387,6 +366,8 @@ function RemoteHostCard({ routeId, onNotice }: { routeId: string; onNotice: AddN
   // An intent the card no longer shows is dropped, so it cannot come back if the action is offered again later.
   const shownIntent = view?.confirm?.intent ?? null;
   useEffect(() => { if (intent && !shownIntent) setIntent(null); }, [intent, shownIntent]);
+  const syncConfirm = route ? hostSyncConfirm(route, devices, syncIntent) : null;
+  useEffect(() => { if (syncIntent && !syncConfirm) setSyncIntent(null); }, [syncIntent, syncConfirm]);
   if (!route || !view) return null;
   const status = route.status as { state: string; hostId?: unknown; hostName?: unknown };
 
@@ -419,8 +400,11 @@ function RemoteHostCard({ routeId, onNotice }: { routeId: string; onNotice: AddN
       }
     }
   };
-  const buttons = view.buttons.length > 0 && (
+  // Asking to join has a box of its own once it has begun; before that, and after it ended, its button is one of the card's.
+  const ask = join.view && !view.confirm && !view.busy ? join.view.buttons.find((b) => b.id === 'ask') : undefined;
+  const buttons = (view.buttons.length > 0 || ask) && (
     <div className="remote-host-actions flex flex-wrap items-center gap-2 mt-2">
+      {ask && <button type="button" className={primaryButtonClass} disabled={join.busy} onClick={() => join.press('ask')}>{ask.label}</button>}
       {view.buttons.map((b) => (
         <button key={b.id} type="button" className={`${b.id === 'retry' ? 'remote-host-retry ' : ''}${b.primary ? primaryButtonClass : buttonClass}`} disabled={!b.enabled} onClick={() => press(b.id)}>
           {b.label}
@@ -429,6 +413,8 @@ function RemoteHostCard({ routeId, onNotice }: { routeId: string; onNotice: AddN
     </div>
   );
 
+  // The host is on its way out, or a question about it is open.
+  const syncHeld = !!view.confirm || action?.kind === 'remove' || action?.kind === 'useNewHost';
   const advice = (
     <>
       {view.action && <p className={`${hintClass} mt-1 select-text`}>{view.action}</p>}
@@ -450,10 +436,17 @@ function RemoteHostCard({ routeId, onNotice }: { routeId: string; onNotice: AddN
         </div>
       </div>
       <p className={`remote-host-line text-[12px] leading-relaxed mt-2 select-text ${TONE_CLASS[view.line.tone]}`} role="status">{view.line.text}</p>
-      {!view.adviceLast && advice}
+      <RemoteHostRequests route={route} devices={devices} onNotice={onNotice} />
+      {/* What to do is being done, or how it ended says so. */}
+      {!view.adviceLast && !join.view?.line && advice}
+      <RemoteHostJoin join={join} buttons={!ask} />
       {view.detail && <pre className="remote-host-detail select-text">{view.detail}</pre>}
       {view.outboxLine && <p className={`text-[12px] mt-1 ${TONE_CLASS[view.outboxLine.tone]}`}>{view.outboxLine.text}</p>}
+      <RemoteHostWays route={route} disabled={syncHeld} onIntent={askSync} onNotice={onNotice} />
+      {syncConfirm?.intent.kind === 'turnOff' && <RemoteHostSyncConfirm route={route} confirm={syncConfirm} onIntent={askSync} onNotice={onNotice} />}
       <RemoteHostFolders routeId={routeId} label={route.label} view={view} onNotice={onNotice} />
+      <RemoteHostDevices route={route} devices={devices} disabled={syncHeld} onIntent={askSync} onNotice={onNotice} />
+      {syncConfirm?.intent.kind === 'removeDevice' && <RemoteHostSyncConfirm route={route} confirm={syncConfirm} onIntent={askSync} onNotice={onNotice} />}
       {view.setup && <RemoteHostSetup view={view.setup} node={node} nodeRefusal={nodeRefusal} onNode={(value) => { setNode(value); setNodeRefusal(null); }} />}
       {view.adviceLast && advice}
       {view.busy && <p className={`${hintClass} mt-1`} role="status">{view.busy}</p>}
@@ -471,7 +464,7 @@ function RemoteHostCard({ routeId, onNotice }: { routeId: string; onNotice: AddN
           )}
           {buttons}
         </div>
-      ) : buttons}
+      ) : !syncConfirm && buttons}
     </li>
   );
 }
@@ -479,11 +472,19 @@ function RemoteHostCard({ routeId, onNotice }: { routeId: string; onNotice: AddN
 export function RemoteHostsPanel(): React.ReactElement {
   const routeIds = useAtomValue(hostRouteIdsAtom);
   const listProblem = useAtomValue(hostListProblemAtom);
-  useEffect(() => { void refreshHostListProblem(); }, []);
+  const account = useAtomValue(accountSyncAtom);
+  useEffect(() => { void refreshHostListProblem(); void refreshAccountSync(); }, []);
   // The page's own: they stand until dismissed or the page is left. A call that finishes after the page was left
   // adds to the state of a page that is gone, so nothing shows on a later visit.
   const [notices, setNotices] = useState<RemoteHostNotice[]>([]);
   const addNotice = useCallback<AddNotice>((text, tone) => setNotices((list) => pushRemoteHostNotice(list, text, tone)), []);
+  // What other computers did to a host's devices, from the moment the page opened.
+  const deviceNotices = useAtomValue(hostDeviceNoticesAtom);
+  const told = useRef(deviceNotices.at(-1)?.id ?? 0);
+  useEffect(() => {
+    for (const { id, ...notice } of deviceNotices) if (id > told.current) { told.current = id; addNotice(deviceNotice(notice), 'muted'); }
+  }, [deviceNotices, addNotice]);
+  const accountHosts = account.available ? account.hosts : [];
   return (
     <div className="remote-hosts-panel provider-panel flex flex-col" data-testid="remote-hosts-panel">
       <div className="provider-panel-header mb-2 pb-4 border-b border-[var(--nim-border)]">
@@ -491,13 +492,19 @@ export function RemoteHostsPanel(): React.ReactElement {
           Remote hosts <AlphaBadge size="sm" />
         </h3>
         <p className="provider-panel-description text-[13px] leading-relaxed text-[var(--nim-text-muted)]">
-          Run agents on a machine you control and reach it over SSH. Its sessions appear in the session list of every window, under the name you give it. On a remote host every tool is allowed, and the agent's questions and plan approvals come to you in its session. The host uses whatever sign-in you set up on that machine.
+          Run agents on a machine you control and reach it over SSH{account.available ? ', or through Nimbalyst sync when SSH is not available' : ''}. Its sessions appear in the session list of every window, under the name you give it. On a remote host every tool is allowed, and the agent's questions and plan approvals come to you in its session. The host uses whatever sign-in you set up on that machine.
         </p>
       </div>
 
       <section className="remote-hosts-section py-4 border-b border-[var(--nim-border)]">
         <RemoteHostAddForm />
       </section>
+
+      {account.available && (
+        <section className="remote-hosts-section py-4 border-b border-[var(--nim-border)]">
+          <RemoteHostLinkForm onNotice={addNotice} />
+        </section>
+      )}
 
       <section {...settingAnchor('remote-hosts.hosts')} className="remote-hosts-section py-4">
         <h4 className={headingClass}>Hosts</h4>
@@ -512,9 +519,9 @@ export function RemoteHostsPanel(): React.ReactElement {
             ))}
           </ul>
         )}
-        {routeIds.length === 0
+        {routeIds.length + accountHosts.length === 0
           ? <p className={hintClass}>No remote hosts yet.</p>
-          : <ul className="remote-host-list">{routeIds.map((routeId) => <RemoteHostCard key={routeId} routeId={routeId} onNotice={addNotice} />)}</ul>}
+          : <ul className="remote-host-list">{routeIds.map((routeId) => <RemoteHostCard key={routeId} routeId={routeId} onNotice={addNotice} />)}{accountHosts.map((host) => <AccountHostCard key={host.keyId} host={host} onNotice={addNotice} />)}</ul>}
       </section>
     </div>
   );

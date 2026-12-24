@@ -142,6 +142,34 @@ function nextEvent(client: HostClient, match: (event: HostClientEvent) => boolea
   });
 }
 
+describe('a host\'s list of devices', () => {
+  const change = { type: 'devicesChanged', reason: 'removed', device: { key: 'k', name: 'Laptop' }, by: { name: 'Tablet' } } as unknown as HostFrame;
+
+  it('is asked for only by a client that says it takes it, and reaches the owner as it came', async () => {
+    const host = scriptedHost(() => {});
+    const { client, events } = makeClient(async () => host.pair.client, { accepts: ['devices.v1'] });
+    const ready = nextEvent(client, (event) => event.type === 'status' && event.status.state === 'ready');
+    client.start();
+    await ready;
+    expect(host.received[0]).toMatchObject({ type: 'hello', accepts: ['devices.v1'] });
+    const told = nextEvent(client, (event) => event.type === 'devicesChanged');
+    host.pair.host.send(change);
+    expect(await told).toEqual({ type: 'devicesChanged', change });
+    client.close();
+    expect(events.filter((event) => event.type === 'devicesChanged')).toHaveLength(1);
+  });
+
+  it('is not mentioned in the hello of any other', async () => {
+    const host = scriptedHost(() => {});
+    const { client } = makeClient(async () => host.pair.client);
+    const ready = nextEvent(client, (event) => event.type === 'status' && event.status.state === 'ready');
+    client.start();
+    await ready;
+    expect(host.received[0]).not.toHaveProperty('accepts');
+    client.close();
+  });
+});
+
 /** A byte host over the production line framing. Replies are pushed on a microtask, as a socket would. */
 function byteHost(respond: (frame: HostFrame, push: (...frames: HostFrame[]) => void) => void, preamble = hostFramingMarker(1)) {
   const encoder = new TextEncoder();

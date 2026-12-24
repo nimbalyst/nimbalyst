@@ -14,6 +14,7 @@ import { failureAction, failureSentence, type HostConnectionView } from '../Unif
 import { hostFailureSentence, hostRefusalSentence, type HostRequestFailure } from '../UnifiedAI/hostRequestWords';
 import { HOST_CONTROLS, hostSaid, reasonGiven, whyFailed } from '../../../shared/remoteHostSentences';
 import type { HostInstall } from '../../../shared/remoteHostSetup';
+import type { HostSyncView, HostWays } from '../../../shared/remoteHostSync';
 
 /** One folder of a host (main's `HostFolderView`). */
 export interface HostRouteFolder {
@@ -37,6 +38,9 @@ export interface HostRouteView {
   /** What the settings page shows of the host; optional so a list row needs none of it. */
   /** Null for a host this version has no ssh transport for. */
   sshAlias?: string | null;
+  /** The ways to the host, and its line about Nimbalyst sync, as main publishes them. */
+  ways?: HostWays | null;
+  sync?: HostSyncView | null;
   folders: HostRouteFolder[];
   /** The name the host gave in its hello, once reached. */
   hostName?: string | null;

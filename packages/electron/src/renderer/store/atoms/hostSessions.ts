@@ -16,6 +16,7 @@ import { activeWorkspacePathAtom } from './openProjects';
 import { EMPTY_HOST_INTENTS, type HostIntentsState } from '../../components/UnifiedAI/hostSessionOutbox';
 import type { HostListProblem } from '../../../shared/remoteHostSentences';
 import type { HostSetupState } from '../../../shared/remoteHostSetup';
+import type { AccountSyncView, HostDeviceNotice, HostDevicesView } from '../../../shared/remoteHostSync';
 import type { KeptHostOutcome } from '../../components/UnifiedAI/hostRequestWords';
 import type { HostProviderStatusLike, HostRouteView, HostSessionListState, HostSessionRowData } from '../../components/AgenticCoding/hostGroupView';
 import type { RemoteHostInFlight } from '../../components/Settings/panels/remoteHostCardView';
@@ -34,6 +35,16 @@ export const hostRouteAtom = atomFamily((_routeId: string) => atom<HostRouteView
 
 /** What main publishes about setting up one host's machine (`remote-hosts:setup-changed`); null until this window has heard. */
 export const hostSetupAtom = atomFamily((_routeId: string) => atom<HostSetupState | null>(null));
+
+/** What main says of Nimbalyst sync that is not about one listed host. Until it has, nothing of it is offered. */
+export const NO_ACCOUNT_SYNC: AccountSyncView = { available: false, unknown: true, thisComputer: null, hosts: [], join: null, link: null };
+export const accountSyncAtom = atom<AccountSyncView>(NO_ACCOUNT_SYNC);
+
+/** One host's devices, requests to join and one-time code (`remote-hosts:devices-changed`); null until main has published any. */
+export const hostDevicesAtom = atomFamily((_routeId: string) => atom<HostDevicesView | null>(null));
+
+/** The latest devices other computers added or removed, numbered: an open settings page shows those that came after it opened. */
+export const hostDeviceNoticesAtom = atom<ReadonlyArray<HostDeviceNotice & { id: number }>>([]);
 
 /** The agents one host reported, as last asked for by the settings page; null until then. */
 export const hostProvidersAtom = atomFamily((_routeId: string) => atom<HostProviderStatusLike[] | null>(null));

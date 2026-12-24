@@ -11,6 +11,8 @@
  *   attempt there is nothing to start.
  * - `ready` with a folder not registered and no registration of it running:
  *   Retry registers every such folder.
+ * - `ready` through sync while ssh waits for a person (a refused login): Retry
+ *   tries ssh again.
  *
  * Pure, with no imports beyond types, so the page's tests use the same rule.
  */
@@ -18,6 +20,8 @@
 export interface RetryFacts {
   status: { state: string; waiting?: unknown };
   folders: ReadonlyArray<{ projectId: string | null; registering: boolean }>;
+  /** ssh failed for a reason a person has to mend, and is not tried again by itself. */
+  sshWaits?: boolean;
 }
 
 export function retryActs(facts: RetryFacts): boolean {
@@ -30,7 +34,7 @@ export function retryActs(facts: RetryFacts): boolean {
     case 'connecting':
       return status.waiting === true;
     case 'ready':
-      return facts.folders.some((folder) => !folder.projectId && !folder.registering);
+      return facts.sshWaits === true || facts.folders.some((folder) => !folder.projectId && !folder.registering);
     default:
       return false;
   }

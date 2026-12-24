@@ -35,11 +35,12 @@
 
 import deepEqual from 'fast-deep-equal';
 import { store } from '@nimbalyst/runtime/store';
-import { hostCreateOutcomesAtom, hostCreatesSendingAtom, hostGroupExpandedAtom, hostIntentsAtom, hostListProblemAtom, hostProvidersAtom, hostRouteActionAtom, hostRouteAtom, hostRouteIdsAtom, hostSessionItemAtom, hostSessionListAtom, hostSetupAtom, selectedHostSessionAtom, type HostCreateOutcome } from '../atoms/hostSessions';
+import { accountSyncAtom, hostDeviceNoticesAtom, hostDevicesAtom, NO_ACCOUNT_SYNC, hostCreateOutcomesAtom, hostCreatesSendingAtom, hostGroupExpandedAtom, hostIntentsAtom, hostListProblemAtom, hostProvidersAtom, hostRouteActionAtom, hostRouteAtom, hostRouteIdsAtom, hostSessionItemAtom, hostSessionListAtom, hostSetupAtom, selectedHostSessionAtom, type HostCreateOutcome } from '../atoms/hostSessions';
 import { requestMark, stillStands, type HostRequestFailure, type KeptHostOutcome } from '../../components/UnifiedAI/hostRequestWords';
 import { isHostSessionKey, parseHostSessionKey } from '../../../shared/hostSessionKey';
 import type { HostListProblem } from '../../../shared/remoteHostSentences';
 import { REMOTE_HOSTS_SETUP_CHANNEL, type HostInstall, type HostSetupState } from '../../../shared/remoteHostSetup';
+import { REMOTE_HOSTS_DEVICE_NOTICE_CHANNEL, REMOTE_HOSTS_DEVICES_CHANNEL, REMOTE_HOSTS_SYNC_CHANNEL, type AccountSyncView, type HostDeviceNotice, type HostDevicesView } from '../../../shared/remoteHostSync';
 import type { HostPendingCreateView, HostProviderStatusLike, HostRouteFolder, HostRouteView, HostSessionListState, HostSessionRowData } from '../../components/AgenticCoding/hostGroupView';
 
 interface HostViewPayload {
@@ -48,6 +49,8 @@ interface HostViewPayload {
   status: HostRouteView['status'];
   error?: string;
   sshAlias?: string | null;
+  ways?: HostRouteView['ways'];
+  sync?: HostRouteView['sync'];
   folders: HostRouteFolder[];
   hostName?: string | null;
   outbox?: number | null;
@@ -137,6 +140,8 @@ function routeOf(view: HostViewPayload): HostRouteView {
     ...(view.error ? { error: view.error } : {}),
     folders: view.folders,
     ...(view.sshAlias !== undefined ? { sshAlias: view.sshAlias } : {}),
+    ...(view.ways !== undefined ? { ways: view.ways } : {}),
+    ...(view.sync !== undefined ? { sync: view.sync } : {}),
     ...(view.hostName !== undefined ? { hostName: view.hostName } : {}),
     ...(view.outbox !== undefined ? { outbox: view.outbox } : {}),
     ...(view.outboxPending !== undefined ? { outboxPending: view.outboxPending } : {}),
@@ -168,7 +173,7 @@ function putRoute(view: HostViewPayload): void {
 }
 
 /** Every per-host atom that is this window's alone, keyed by route. */
-const ROUTE_ATOMS = [hostRouteActionAtom, hostSetupAtom, hostProvidersAtom, hostCreatesSendingAtom] as const;
+const ROUTE_ATOMS = [hostRouteActionAtom, hostSetupAtom, hostProvidersAtom, hostCreatesSendingAtom, hostDevicesAtom] as const;
 /** Every atom keyed by a folder of a host. */
 const FOLDER_ATOMS = [hostSessionListAtom, hostGroupExpandedAtom, hostCreateOutcomesAtom] as const;
 /** Every atom keyed by a session of a host. */
@@ -382,6 +387,34 @@ export async function refreshHostListProblem(): Promise<void> {
   }
 }
 
+/** Counts what main said of the account by itself: a reply asked for before that is older. */
+let accountHeard = 0;
+let deviceNotices = 0;
+/** More than an open page shows; it takes them as they come. */
+const DEVICE_NOTICES_KEPT = 20;
+
+/**
+ * The settings page opened: what main knows of Nimbalyst sync, and then what
+ * the service and the connected hosts say now, which main publishes as it
+ * learns it. An outcome of asking or linking from an earlier visit is put away.
+ */
+export async function refreshAccountSync(): Promise<void> {
+  const ask = async (look: boolean) => {
+    const heard = accountHeard;
+    const view = await window.electronAPI.invoke('remote-hosts:sync', look ? { look: true } : {}) as AccountSyncView | undefined;
+    if (view && heard === accountHeard) store.set(accountSyncAtom, view);
+    return view;
+  };
+  try {
+    const before = await ask(false);
+    if (before?.join?.state === 'ended') await window.electronAPI.invoke('remote-hosts:cancel-join');
+    if (before?.link?.state === 'ended' || before?.link?.state === 'linked') await window.electronAPI.invoke('remote-hosts:cancel-link');
+    await ask(true);
+  } catch (error) {
+    console.warn('[RemoteHosts] Could not ask about Nimbalyst sync; the page offers what was known.', error);
+  }
+}
+
 /** Asks a connected host which agents it has and whether they are signed in. What was known stays when it does not answer. */
 export async function refreshHostProviders(routeId: string): Promise<void> {
   const token = hostRouteToken(routeId);
@@ -430,6 +463,19 @@ export function initRemoteHostListeners(): () => void {
     listProblemsHeard++;
     store.set(hostListProblemAtom, payload?.problem ?? null);
   });
+  const unsubscribeSync = [
+    window.electronAPI?.on?.(REMOTE_HOSTS_SYNC_CHANNEL, (view: AccountSyncView) => {
+      if (!view) return;
+      accountHeard++;
+      store.set(accountSyncAtom, view);
+    }),
+    window.electronAPI?.on?.(REMOTE_HOSTS_DEVICES_CHANNEL, (view: HostDevicesView) => {
+      if (view && known.has(view.routeId)) store.set(hostDevicesAtom(view.routeId), view);
+    }),
+    window.electronAPI?.on?.(REMOTE_HOSTS_DEVICE_NOTICE_CHANNEL, (notice: HostDeviceNotice) => {
+      if (notice) store.set(hostDeviceNoticesAtom, [...store.get(hostDeviceNoticesAtom), { ...notice, id: ++deviceNotices }].slice(-DEVICE_NOTICES_KEPT));
+    }),
+  ];
   void window.electronAPI?.invoke?.('remote-hosts:list').then((views: HostViewPayload[]) => {
     const seen = described;
     described = null;
@@ -448,6 +494,7 @@ export function initRemoteHostListeners(): () => void {
     if (typeof unsubscribeSessions === 'function') unsubscribeSessions();
     if (typeof unsubscribeSetup === 'function') unsubscribeSetup();
     if (typeof unsubscribeProblem === 'function') unsubscribeProblem();
+    for (const off of unsubscribeSync) if (typeof off === 'function') off();
   };
   return () => {
     stop?.();
@@ -462,5 +509,7 @@ export function initRemoteHostListeners(): () => void {
     for (const family of [...ROUTE_ATOMS, ...FOLDER_ATOMS]) for (const id of [...family.getParams()]) family.remove(id);
     for (const family of SESSION_ATOMS) for (const key of [...family.getParams()]) if (isHostSessionKey(key)) family.remove(key);
     store.set(hostRouteIdsAtom, []);
+    store.set(accountSyncAtom, NO_ACCOUNT_SYNC);
+    store.set(hostDeviceNoticesAtom, []);
   };
 }

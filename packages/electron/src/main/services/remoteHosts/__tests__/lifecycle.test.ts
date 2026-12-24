@@ -15,7 +15,7 @@ vi.mock('../../../utils/logger', () => ({ logger: { main: { info: vi.fn(), warn:
 vi.mock('../HostConnections', () => ({
   createHostConnections: () => {
     created.count += 1;
-    return { startAtLaunch, shutdown };
+    return { startAtLaunch, shutdown, configured: () => [] };
   },
 }));
 

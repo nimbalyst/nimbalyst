@@ -111,12 +111,15 @@ import {
   type HostAnswerDecisionRequest,
   type HostAnswerDecisionResult,
   type HostAnswerOperationStatus,
+  type HostCapability,
   type HostClientRenders,
   type HostClosedDecisionState,
   type HostCreateSessionRequest,
   type HostCreateSessionResult,
+  type HostDevicesChangedFrame,
   type HostError,
   type HostFrame,
+  type HostHelloRequest,
   type HostHelloResult,
   type HostLiveFrame,
   type HostOperationRef,
@@ -359,7 +362,9 @@ export type HostClientEvent =
    * again resumes from the cached range.
    */
   | { type: 'paused'; sessionId: string; reason: 'evicted' | 'catchUp' }
-  | { type: 'unavailable'; sessionId: string; reason: HostUnavailableFrame['reason'] };
+  | { type: 'unavailable'; sessionId: string; reason: HostUnavailableFrame['reason'] }
+  /** The host's list of devices changed, or a device asks to be let in. Only for a client that `accepts` it, on a ready connection. */
+  | { type: 'devicesChanged'; change: HostDevicesChangedFrame };
 
 /**
  * What became of one answer, as the caller must show it. Every refusal the
@@ -537,6 +542,8 @@ export interface HostClientOptions {
   protocol?: { min: number; max: number };
   /** Decision kinds this client can show and answer. Undeclared kinds arrive as decline-only. */
   renders?: HostClientRenders;
+  /** Capabilities whose unasked-for frames this client takes: `devices.v1` for `devicesChanged`. */
+  accepts?: HostCapability[];
   /**
    * `true` when the caller comes to have a session open, `false` when it has
    * none. Not called for a connection that drops and returns: the open
@@ -546,6 +553,21 @@ export interface HostClientOptions {
   onSessionsOpen?(open: boolean): void;
   /** A store write threw. Default: logged. The client carries on as the file header describes. */
   onStoreError?: (error: Error, write: { op: 'setBinding' | 'putOutbox' | 'removeOutbox'; id?: string }) => void;
+}
+
+/**
+ * The `hello` a client with these options sends, without its `reqId`. A route
+ * that greets a host before the client does (`relay/clientTransport.ts`) sends
+ * the same one: a host takes one `hello` on a connection.
+ */
+export function hostClientHello(options: Pick<HostClientOptions, 'protocol' | 'client' | 'renders' | 'accepts'>): Omit<HostHelloRequest, 'reqId'> {
+  return {
+    type: 'hello',
+    protocol: options.protocol ?? { min: HOST_PROTOCOL_MIN, max: HOST_PROTOCOL_MAX },
+    client: options.client,
+    ...(options.renders ? { renders: options.renders } : {}),
+    ...(options.accepts ? { accepts: options.accepts } : {}),
+  };
 }
 
 interface PendingRequest {
@@ -796,7 +818,6 @@ export function createHostClient(options: HostClientOptions): HostClient {
   const removalRetryMs = options.removalRetryMs ?? HOST_CLIENT_REMOVAL_RETRY_MS;
   const sendRetryMs = options.sendRetryMs ?? HOST_CLIENT_SEND_RETRY_MS;
   const hostLabel = options.hostLabel ?? 'The host';
-  const protocol = options.protocol ?? { min: HOST_PROTOCOL_MIN, max: HOST_PROTOCOL_MAX };
   const onStoreError = options.onStoreError ?? ((error, write) => console.error(`[hostClient] store ${write.op} failed`, write.id ?? '', error));
 
   function reportStoreError(op: 'setBinding' | 'putOutbox' | 'removeOutbox', id: string | undefined, error: unknown): void {
@@ -1298,12 +1319,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
   async function handshake(s: ConnectionScope): Promise<void> {
     type HelloOutcome = ReturnType<typeof decideHello>;
     const box: { outcome: HelloOutcome } = { outcome: null };
-    await sendOnScope(s, {
-      type: 'hello',
-      protocol,
-      client: options.client,
-      ...(options.renders ? { renders: options.renders } : {}),
-    }, HOST_CLIENT_CONTROL_TIMEOUT_MS, (frame) => { box.outcome = decideHello(s, frame); });
+    await sendOnScope(s, hostClientHello(options) as unknown as Record<string, unknown> & { type: string }, HOST_CLIENT_CONTROL_TIMEOUT_MS, (frame) => { box.outcome = decideHello(s, frame); });
     const decided = box.outcome;
     if (!decided) return;
     if ('error' in decided) throw decided.error;
@@ -1621,6 +1637,8 @@ export function createHostClient(options: HostClientOptions): HostClient {
     switch (frame.type) {
       case 'live': applyLive(frame); return;
       case 'sessionState': applyState(frame.state); return;
+      // Before the host is bound it may be another host's news.
+      case 'devicesChanged': if (readyScope()) emit({ type: 'devicesChanged', change: frame }); return;
       case 'paused': endOpen(frame.sessionId); emit({ type: 'paused', sessionId: frame.sessionId, reason: 'evicted' }); return;
       default: return;
     }

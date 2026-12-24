@@ -326,6 +326,18 @@ describe('NotificationService agent notifications', () => {
     }
   });
 
+  it('a click on one that belongs to no project opens its page of the settings in the window used last', async () => {
+    const window = { isDestroyed: () => false, isMinimized: () => true, restore: vi.fn(), show: vi.fn(), focus: vi.fn(), webContents: { send: vi.fn() } };
+    mocks.getMostRecentlyFocusedWorkspaceWindow.mockReturnValue(window);
+    await notificationService.showNotificationWithResult({ title: 'Laptop asks to join devbox', body: 'b', workspacePath: '', openSettings: { category: 'remote-hosts' } });
+    mocks.notificationListeners.get('click')?.();
+    await vi.waitFor(() => expect(window.webContents.send).toHaveBeenCalled());
+    expect(window.webContents.send).toHaveBeenCalledWith('open-settings-command', { category: 'remote-hosts', scope: 'application', timestamp: expect.any(Number) });
+    expect(window.restore).toHaveBeenCalled();
+    expect(window.focus).toHaveBeenCalled();
+    expect(mocks.createWindow).not.toHaveBeenCalled();
+  });
+
   it('routes a click with immutable workspace and session identity', async () => {
     const send = vi.fn();
     mocks.findWindowByWorkspace.mockReturnValue({

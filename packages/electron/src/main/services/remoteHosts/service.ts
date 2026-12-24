@@ -5,10 +5,14 @@
  * channel is used (see `lifecycle.ts`).
  */
 
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, net, safeStorage } from 'electron';
 import { randomUUID } from 'node:crypto';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { createSshConnect, DEFAULT_SSH_POLICY, validateSshAlias, type SshPolicy } from '@nimbalyst/runtime/sync/hostSession/sshTransport';
+import { createWsRelaySocketFactory, type WsConstructor } from '@nimbalyst/runtime/sync/hostSession/relay/nodeSocket';
+import WebSocket from 'ws';
+import { asPersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 import { logger } from '../../utils/logger';
 import { createHostConnections, type HostConnections } from './HostConnections';
 import { hostNotReachableHere, type HostListProblem } from '../../../shared/remoteHostSentences';
@@ -19,6 +23,13 @@ import { runSetupAction } from './hostSetupStep';
 import { devSetupPackage, devSshProgram } from './devSshProgram';
 import { REMOTE_HOSTS_SETUP_CHANNEL } from '../../../shared/remoteHostSetup';
 import { onNetworkAvailable } from '../NetworkAvailability';
+import { notificationService } from '../NotificationService';
+import { directoryDeviceId } from '../sync/directoryDeviceIdentity';
+import { createDeviceKeyFile } from './deviceKeyFile';
+import { createHostSync, type HostSync } from './hostSync';
+import { onSyncAccountChange, syncAccount, syncOrigin, syncToken } from './syncSignIn';
+import { REMOTE_HOSTS_DEVICE_NOTICE_CHANNEL, REMOTE_HOSTS_DEVICES_CHANNEL, REMOTE_HOSTS_SYNC_CHANNEL } from '../../../shared/remoteHostSync';
+import { joinRequestNotification } from '../../../shared/remoteHostSentences';
 
 /**
  * The SSH choices the desktop makes, as one object. Today's behavior until
@@ -36,6 +47,7 @@ export const REMOTE_HOSTS_SESSIONS_CHANNEL = 'remote-hosts:sessions-changed';
 let instance: HostConnections | null = null;
 let hostList: HostListStore | null = null;
 let setup: HostSetup | null = null;
+let sync: HostSync | null = null;
 
 export function remoteHostsRoot(): string {
   return path.join(app.getPath('userData'), 'remote-hosts');
@@ -63,8 +75,52 @@ function sshHost(record: HostRecord): SshHost {
   return host;
 }
 
+/** Linux without a secret service has a keychain that keeps nothing secret (`basic_text`): treated as none. */
+function hasKeychain(): boolean {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return false;
+    return process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text';
+  } catch {
+    return false;
+  }
+}
+
+/** Reaching hosts through Nimbalyst sync. Made with the connections; contacts nothing and writes no file until something needs it. */
+export function getHostSync(): HostSync {
+  getHostConnections();
+  return sync!;
+}
+
+function makeHostSync(): HostSync {
+  return createHostSync({
+    account: syncAccount,
+    onAccountChange: onSyncAccountChange,
+    token: syncToken,
+    origin: syncOrigin,
+    key: createDeviceKeyFile(app.getPath('userData'), { secure: hasKeychain, encrypt: (text) => safeStorage.encryptString(text), decrypt: (data) => safeStorage.decryptString(data) }),
+    deviceId: ({ userId }) => directoryDeviceId(app.getPath('userData'), asPersonalMemberId(userId)),
+    deviceName: () => os.hostname(),
+    fetch: ((url: string, init?: RequestInit) => net.fetch(url, init)) as typeof fetch,
+    socket: createWsRelaySocketFactory(WebSocket as unknown as WsConstructor),
+    publishAccount: (view) => broadcastToAllWindows(REMOTE_HOSTS_SYNC_CHANNEL, view),
+    publishDevices: (view) => broadcastToAllWindows(REMOTE_HOSTS_DEVICES_CHANNEL, view),
+    publishNotice: (notice) => broadcastToAllWindows(REMOTE_HOSTS_DEVICE_NOTICE_CHANNEL, notice),
+    notifyJoin: ({ label, device, fingerprint }) => {
+      void notificationService.showNotification({
+        ...joinRequestNotification(device, label, fingerprint), kind: 'needs-input', workspacePath: '', openSettings: { category: 'remote-hosts' },
+        // The other person waits five minutes at most, and nothing else in the app says so.
+        bypassFocusCheck: true,
+      });
+    },
+    log: (event, data) => logger.main.info(`[RemoteHosts] ${event}`, data ?? {}),
+  });
+}
+
 export function getHostConnections(): HostConnections {
-  instance ??= createHostConnections({
+  if (instance) return instance;
+  sync = makeHostSync();
+  instance = createHostConnections({
+    sync: sync.port,
     root: remoteHostsRoot(),
     hostList: theHostList(),
     connectFor: (host) => {
@@ -105,6 +161,7 @@ export function getHostConnections(): HostConnections {
     onNetworkAvailable,
     validateAlias: validateSshAlias,
   });
+  sync.attach(instance);
   return instance;
 }
 
@@ -140,5 +197,6 @@ export async function shutdownHostConnections(): Promise<void> {
   setup?.close();
   const current = instance;
   if (!current) return;
+  sync?.close();
   await current.shutdown();
 }

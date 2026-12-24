@@ -3,8 +3,9 @@ import { createStore, Provider } from 'jotai';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemoteHostsPanel } from '../RemoteHostsPanel';
-import { hostProvidersAtom, hostRouteActionAtom, hostRouteAtom, hostRouteIdsAtom, hostSetupAtom } from '../../../../store/atoms/hostSessions';
+import { accountSyncAtom, hostDeviceNoticesAtom, hostDevicesAtom, hostProvidersAtom, hostRouteActionAtom, hostRouteAtom, hostRouteIdsAtom, hostSetupAtom } from '../../../../store/atoms/hostSessions';
 import type { HostRouteView } from '../../../AgenticCoding/hostGroupView';
+import type { AccountSyncView, HostDevicesView, HostSyncView } from '../../../../../shared/remoteHostSync';
 import { STORE_IN_USE } from '../../../../../shared/remoteHostSentences';
 import { HOST_SETUP_INTERRUPTS_TURNS, type HostSetupRun, type HostSetupState } from '../../../../../shared/remoteHostSetup';
 
@@ -346,5 +347,150 @@ describe('the folders of a host', () => {
     expect(invoke).toHaveBeenCalledWith('remote-hosts:remove-folder', 'rh_1', 'rh_1');
     expect(document.body.textContent).toContain('Removed the folder /srv/app of devbox from this list.');
     expect(store.get(hostRouteActionAtom('rh_1'))).toBeNull();
+  });
+});
+
+describe('Remote hosts panel, through Nimbalyst sync', () => {
+  const sync = (more: Partial<HostSyncView>): HostSyncView => ({ state: 'ready', on: true, asksBeforeOff: false, devices: true, canAskToJoin: false, keyId: 'k1', ...more });
+  const ready = { status: { state: 'ready', binding: {} } as HostRouteView['status'] };
+  const account = (more: Partial<AccountSyncView> = {}) => act(() => { store.set(accountSyncAtom, { available: true, thisComputer: null, hosts: [], join: null, link: null, ...more }); });
+  const mac = { key: 'key-mac', fingerprint: 'fp-mac', name: 'Mac', kind: 'desktop' as const, addedAt: 7, how: 'ssh' as const, connected: false, thisComputer: true };
+  const devices = (more: Partial<HostDevicesView> = {}) => act(() => { store.set(hostDevicesAtom('rh_1'), { routeId: 'rh_1', devices: [mac], requests: [], code: null, asksBeforeRemoving: false, ...more }); });
+  /** What was asked of main on one channel. */
+  const asked = (channel: string) => invoke.mock.calls.filter(([name]) => name === channel).map(([, ...args]) => args);
+  const reply = (replies: Record<string, unknown>) => invoke.mockImplementation(async (channel: string) => replies[channel]);
+  /** Until main was asked that many times on the channel, and the page has what it answered. */
+  const answered = (channel: string, times: number) => waitFor(() => { expect(asked(channel)).toHaveLength(times); expect(screen.queryAllByRole('button').filter((b) => b.closest('.remote-host-card') && (b as HTMLButtonElement).disabled)).toEqual([]); });
+
+  it('Add sends the answer to the question only when it was drawn, and does not wait for the sign-in to be known', async () => {
+    reply({ 'remote-hosts:add': { ok: true } });
+    render(panel());
+    // Not known yet: the form is the one there always was.
+    fireEvent.click(screen.getByRole('button', { name: 'Add host' }));
+    await waitFor(() => expect(asked('remote-hosts:add')).toHaveLength(1));
+    expect(asked('remote-hosts:add')[0][0]).not.toHaveProperty('throughSync');
+    account();
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Add host' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Add host' }));
+    await waitFor(() => expect(asked('remote-hosts:add')).toHaveLength(2));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Add host' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('switch', { name: 'Also reach this host through Nimbalyst sync' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add host' }));
+    await waitFor(() => expect(asked('remote-hosts:add')).toHaveLength(3));
+    expect(asked('remote-hosts:add').slice(1).map(([input]) => input.throughSync)).toEqual([true, false]);
+  });
+
+  it('the switch goes off at once, except where main asks for a yes; then it is sent again with it, and who was not told is said', async () => {
+    publish({ ...ready, sync: sync({}) });
+    render(panel());
+    const flip = () => fireEvent.click(within(card()).getByRole('switch'));
+    reply({ 'remote-hosts:set-sync': { ok: true, hostTold: true, serviceTold: true } });
+    flip();
+    await answered('remote-hosts:set-sync', 1);
+    expect(asked('remote-hosts:set-sync')).toEqual([['rh_1', { on: false }]]);
+    expect([within(card()).queryByRole('group'), noticeList()]).toEqual([null, []]);
+
+    publish({ ...ready, sync: sync({ state: 'inUse', asksBeforeOff: true }) });
+    reply({ 'remote-hosts:set-sync': { ok: false, why: 'confirm' } });
+    flip();
+    await waitFor(() => expect(within(card()).queryByRole('group')).not.toBeNull());
+    expect(noticeList()).toEqual([]);
+    expect(buttonNames()).toEqual(expect.arrayContaining(['Turn off', 'Cancel']));
+    reply({ 'remote-hosts:set-sync': { ok: true, hostTold: false, serviceTold: false } });
+    clickIn(card(), 'Turn off');
+    await waitFor(() => expect(noticeList()).toHaveLength(1));
+    expect(asked('remote-hosts:set-sync').at(-1)).toEqual(['rh_1', { on: false, confirmed: true }]);
+    expect(within(card()).queryByRole('group')).toBeNull();
+    expect(noticeList()[0].text).toContain('on this computer only');
+  });
+
+  it('a device goes with one click, and the last one after a yes; a code that was used is said once and let go', async () => {
+    publish({ ...ready, sync: sync({}) });
+    devices();
+    render(panel());
+    clickIn(card(), 'Devices (1)');
+    const remove = () => clickIn(card(), 'Remove Mac, fp-mac');
+    reply({ 'remote-hosts:remove-device': { ok: true, removed: true, device: 'Mac' } });
+    remove();
+    await waitFor(() => expect(noticeList()).toHaveLength(1));
+    expect(asked('remote-hosts:remove-device')).toEqual([['rh_1', { key: 'key-mac', addedAt: 7 }]]);
+    expect(noticeList()[0].text).toBe('Removed this computer from devbox. Sessions over SSH are not affected.');
+    devices({ asksBeforeRemoving: true });
+    reply({ 'remote-hosts:remove-device': { ok: false, why: 'confirm' } });
+    remove();
+    await waitFor(() => expect(within(card()).queryByRole('group')).not.toBeNull());
+    reply({ 'remote-hosts:remove-device': { ok: true, removed: true, device: 'Mac' } });
+    clickIn(within(card()).getByRole('group'), 'Remove');
+    await waitFor(() => expect(noticeList()).toHaveLength(2));
+    expect(asked('remote-hosts:remove-device').at(-1)).toEqual(['rh_1', { key: 'key-mac', addedAt: 7, confirmed: true }]);
+
+    const before = noticeList().length;
+    // One with nothing to show for a name was let in all the same.
+    devices({ code: { state: 'used', device: '', fingerprint: 'fp-new' } });
+    devices({ code: { state: 'used', device: '', fingerprint: 'fp-new' } });
+    await waitFor(() => expect(asked('remote-hosts:cancel-code')).toHaveLength(1));
+    expect(noticeList().slice(0, noticeList().length - before).map((n) => n.text)).toEqual(['Added a computer (fp-new) to devbox with the code.']);
+    expect(asked('remote-hosts:cancel-code')).toEqual([['rh_1']]);
+  });
+
+  it('a request is answered from the card, and an answer that came too late is said', async () => {
+    publish({ ...ready, sync: sync({}) });
+    devices({ requests: [{ requestId: 'r1', name: 'Laptop', fingerprint: 'fp', kind: 'desktop', code: 'K7M-2QX', endsAt: Date.now() + 60_000 }] });
+    render(panel());
+    reply({ 'remote-hosts:answer-join': { ok: true, outcome: 'approved' } });
+    clickIn(card(), 'Allow');
+    await answered('remote-hosts:answer-join', 1);
+    expect([asked('remote-hosts:answer-join'), noticeList()]).toEqual([[['rh_1', { requestId: 'r1', allow: true }]], []]);
+    clickIn(card(), 'Deny');
+    await waitFor(() => expect(noticeList()).toHaveLength(1));
+    expect(noticeList()[0].text).toBe('Laptop (fp) had already been let in to devbox from another device.');
+  });
+
+  it('a code is sent only once it was read as one, and what is said of a code is about the one in the field', async () => {
+    account();
+    render(panel());
+    const field = screen.getByRole('textbox', { name: 'Code' });
+    const first = deferred<unknown>();
+    invoke.mockImplementation((channel: string, text: string) => (channel !== 'remote-hosts:read-code' ? Promise.resolve({ ok: true }) : text === 'half' ? first.promise : Promise.resolve({ ok: true, kind: 'terminal', name: 'lab-mini', fingerprint: 'fp-lab' })));
+    fireEvent.change(field, { target: { value: 'half' } });
+    clickIn(screen.getByRole('form', { name: 'Link a host with a code' }), 'Link this host');
+    fireEvent.change(field, { target: { value: ' whole ' } });
+    await screen.findByText('fp-lab');
+    // The answer about the earlier text lands last.
+    await act(async () => { first.resolve({ ok: false, why: 'incomplete' }); });
+    expect(asked('remote-hosts:link')).toEqual([]);
+    expect(screen.queryByText(/not a complete code/)).toBeNull();
+    fireEvent.change(field, { target: { value: 'whole' } });
+    await screen.findByText('fp-lab');
+    clickIn(screen.getByRole('form', { name: 'Link a host with a code' }), 'Link this host');
+    await waitFor(() => expect(asked('remote-hosts:link')).toEqual([['whole']]));
+    account({ link: { kind: 'terminal', name: 'lab-mini', fingerprint: 'fp-lab', state: 'linked', routeId: 'rh_2' } });
+    await waitFor(() => expect(noticeList()).toHaveLength(1));
+    expect(noticeList()[0].text).toBe('Linked lab-mini.');
+    expect((screen.getByRole('textbox', { name: 'Code' }) as HTMLInputElement).value).toBe('');
+  });
+
+  it('a removed host is asked from its own card, and one on the account from its short card', async () => {
+    publish({ status: { state: 'unreachable', since: 1 } as HostRouteView['status'], sshAlias: null, retryActs: true, sync: sync({ state: 'removed', on: null, devices: false, canAskToJoin: true }) });
+    account({ hosts: [{ keyId: 'k2', name: 'gpu-box', fingerprint: 'fp' }] });
+    render(panel());
+    reply({ 'remote-hosts:ask-to-join': { ok: true }, 'remote-hosts:confirm-join': { ok: true } });
+    expect(buttonNames()).toEqual(['Ask to join', 'Remove']);
+    clickIn(card(), 'Ask to join');
+    await answered('remote-hosts:ask-to-join', 1);
+    clickIn(screen.getByTestId('remote-host-account-card'), 'Ask to join');
+    await answered('remote-hosts:ask-to-join', 2);
+    expect(asked('remote-hosts:ask-to-join')).toEqual([['k1'], ['k2']]);
+    account({ hosts: [{ keyId: 'k2', name: 'gpu-box', fingerprint: 'fp' }], join: { keyId: 'k2', name: 'gpu-box', state: 'allowed', code: 'K7M-2QX' } });
+    clickIn(screen.getByTestId('remote-host-account-card'), 'No');
+    await waitFor(() => expect(asked('remote-hosts:confirm-join')).toEqual([[false]]));
+  });
+
+  it('tells of devices others changed only while the page is open', () => {
+    const notice = (id: number, device: string) => ({ id, routeId: 'rh_1', label: 'devbox', what: 'added' as const, device, fingerprint: `fp-${device}` });
+    store.set(hostDeviceNoticesAtom, [notice(1, 'Before')]);
+    render(panel());
+    act(() => { store.set(hostDeviceNoticesAtom, [notice(1, 'Before'), notice(2, 'One'), notice(3, 'Two')]); });
+    expect(noticeList().map((n) => n.text)).toEqual(['Two (fp-Two) was added to devbox.', 'One (fp-One) was added to devbox.']);
   });
 });

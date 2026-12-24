@@ -42,6 +42,26 @@ beforeEach(() => {
 afterEach(() => { h.readError = null; fs.rmSync(h.userData, { recursive: true, force: true }); });
 
 describe('existing sync credentials', () => {
+  it.skipIf(process.platform === 'win32')('are made readable by this user only when they are loaded, with their bytes unchanged', async () => {
+    const bytes = Buffer.from(JSON.stringify(original));
+    fs.writeFileSync(credentialPath(), bytes, { mode: 0o644 });
+    fs.chmodSync(credentialPath(), 0o644);
+    const service = await import('../CredentialService');
+    expect(service.getCredentials()).toEqual(original);
+    expect(fs.statSync(credentialPath()).mode & 0o777).toBe(0o600);
+    expect(fs.readFileSync(credentialPath())).toEqual(bytes);
+  });
+
+  it.skipIf(process.platform === 'win32')('reached through a link are loaded, and what the link names is left as it is', async () => {
+    const elsewhere = join(h.userData, 'elsewhere');
+    fs.writeFileSync(elsewhere, JSON.stringify(original));
+    fs.chmodSync(elsewhere, 0o644);
+    fs.symlinkSync(elsewhere, credentialPath());
+    const service = await import('../CredentialService');
+    expect(service.getCredentials()).toEqual(original);
+    expect(fs.statSync(elsewhere).mode & 0o777).toBe(0o644);
+  });
+
   it.each(['json', 'decrypt', 'metadata'])('does not disclose credential contents through %s errors or logs', async source => {
     const secret = 'KEYSECRET';
     fs.writeFileSync(credentialPath(), source === 'json' ? secret : JSON.stringify({ ...original, createdAt: secret }));

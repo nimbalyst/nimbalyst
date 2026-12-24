@@ -268,7 +268,7 @@ it('gets another token when one ends, and stays out when another copy of it took
   host.hostSocket().close(RELAY_CLOSE_SUPERSEDED);
   await host.clock.run(24 * HOUR);
   // The setting is the person's, so it stays on for the next start.
-  expect([await host.status(), tokens(), host.room.sockets()]).toEqual([{ on: true, origin: ORIGIN, state: 'stopped', detail: expect.any(String) }, 2, []]);
+  expect([await host.status(), tokens(), host.room.sockets()]).toEqual([{ on: true, origin: ORIGIN, state: 'stopped', code: 'replacedByCopy', detail: expect.any(String) }, 2, []]);
   expect(host.read('relay.json')).toMatchObject({ on: true });
 });
 

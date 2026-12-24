@@ -14,7 +14,7 @@
 
 import { app, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { safeHandle } from '../../utils/ipcRegistry';
-import { getHostConnections, getHostSetup, hostListProblem } from './service';
+import { getHostConnections, getHostSetup, getHostSync, hostListProblem } from './service';
 import { setDevSetupPackage, setDevSshProgram } from './devSshProgram';
 import { hostListExists } from './lifecycle';
 import type { HostPromptOptions } from '@nimbalyst/collab-protocol';
@@ -188,6 +188,8 @@ export function registerRemoteHostHandlers(isPackaged: boolean = app.isPackaged)
         ...(Array.isArray(input.remoteCommand) ? { remoteCommand: input.remoteCommand } : {}),
         ...(field(input.remoteCommandText) !== undefined ? { remoteCommandText: field(input.remoteCommandText) } : {}),
         ...(field(input.remoteStateDir) !== undefined ? { remoteStateDir: field(input.remoteStateDir) } : {}),
+        // Only what the person saw: the row is drawn while it is offered. Not known yet counts as not offered, and nothing waits for it.
+        ...(input.throughSync === true && getHostSync().offered() ? { throughSync: true } : {}),
       });
       return { ok: true, view };
     } catch (error) {
@@ -237,6 +239,31 @@ export function registerRemoteHostHandlers(isPackaged: boolean = app.isPackaged)
   }
   // The page's own look, which nobody pressed for: main says whether one is due.
   safeHandle('remote-hosts:setup-look-by-itself', async (_event, routeId: string): Promise<boolean> => getHostSetup().lookByItself(requireString(routeId, 'routeId')));
+  // Reaching hosts through Nimbalyst sync (hostSync.ts, hostJoin.ts). What is not answered here comes on
+  // `remote-hosts:status-changed` (the host's line), `sync-changed` (the account), `devices-changed` and `device-notice`.
+  // `look`: the settings page is open. Without it nothing is asked of anybody.
+  safeHandle('remote-hosts:sync', async (_event, input?: { look?: unknown }) => (input?.look === true ? getHostSync().look() : getHostSync().account()));
+  safeHandle('remote-hosts:set-sync', async (_event, routeId: string, input?: { on?: unknown; confirmed?: unknown }) => {
+    if (typeof input?.on !== 'boolean') throw new Error('on is required.');
+    return getHostSync().setSwitch(requireString(routeId, 'routeId'), input.on, input.confirmed === true);
+  });
+  safeHandle('remote-hosts:devices', async (_event, routeId: string) => getHostSync().devices(requireString(routeId, 'routeId')));
+  safeHandle('remote-hosts:remove-device', async (_event, routeId: string, input?: { key?: unknown; addedAt?: unknown; confirmed?: unknown }) => {
+    if (typeof input?.addedAt !== 'number') throw new Error('addedAt is required.');
+    return getHostSync().removeDevice(requireString(routeId, 'routeId'), { key: requireString(input.key, 'key'), addedAt: input.addedAt }, input.confirmed === true);
+  });
+  safeHandle('remote-hosts:create-code', async (_event, routeId: string) => getHostSync().createCode(requireString(routeId, 'routeId')));
+  safeHandle('remote-hosts:cancel-code', async (_event, routeId: string) => getHostSync().cancelCode(requireString(routeId, 'routeId')));
+  safeHandle('remote-hosts:answer-join', async (_event, routeId: string, input?: { requestId?: unknown; allow?: unknown }) => {
+    if (typeof input?.allow !== 'boolean') throw new Error('allow is required.');
+    return getHostSync().answerJoin(requireString(routeId, 'routeId'), requireString(input.requestId, 'requestId'), input.allow);
+  });
+  safeHandle('remote-hosts:read-code', async (_event, code: string) => getHostSync().join.readCode(requireString(code, 'code')));
+  safeHandle('remote-hosts:link', async (_event, code: string) => getHostSync().join.link(requireString(code, 'code')));
+  safeHandle('remote-hosts:cancel-link', async () => getHostSync().join.cancelLink());
+  safeHandle('remote-hosts:ask-to-join', async (_event, keyId: string) => getHostSync().join.askToJoin(requireString(keyId, 'keyId')));
+  safeHandle('remote-hosts:confirm-join', async (_event, same: unknown) => getHostSync().join.confirmJoin(same === true));
+  safeHandle('remote-hosts:cancel-join', async () => getHostSync().join.cancelJoin());
   // The confirmation names the host the card showed; main refuses (a typed reply) if the route reaches another now.
   safeHandle('remote-hosts:confirm-replaced-host', async (_event, routeId: string, hostId: string) => connections().confirmReplacedHost(requireString(routeId, 'routeId'), requireString(hostId, 'hostId')));
   safeHandle('remote-hosts:list-sessions', async (_event, routeId: string, folderId: string) => connections().listSessions(requireString(routeId, 'routeId'), requireString(folderId, 'folderId')));

@@ -330,7 +330,8 @@ export async function launchElectronApp(options?: {
   if (options?.workspace && !options.preserveTestDatabase && (options.initialMode ?? 'files') === 'files') {
     await seedWorkspaceFilesMode(options.env?.NIMBALYST_USER_DATA_DIR ?? TEST_USER_DATA_DIR, options.workspace);
   }
-  const devServerUrl = await findDevServerUrl();
+  // A spec that serves a built renderer of its own needs no dev server.
+  const devServerUrl = options?.env?.ELECTRON_RENDERER_URL ?? await findDevServerUrl();
   const args = [...(options?.chromiumArgs ?? []), ...buildElectronArgs(electronMain, options?.workspace)];
   const testEnv = buildTestEnv(devServerUrl, {
     env: options?.env,

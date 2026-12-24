@@ -463,11 +463,16 @@ export interface HostSessionState {
  */
 export type HostRelayState = 'off' | 'connecting' | 'connected' | 'linking' | 'stopped';
 
+/** Why a host is `stopped`, where a client says or does something of its own about it. `replacedByCopy`: another machine connected with a copy of this host's files. */
+export type HostRelayStopCode = 'replacedByCopy';
+
 export interface HostRelayStatus {
   on: boolean;
   origin?: string;
   state: HostRelayState;
-  /** For a person. */
+  /** With `stopped`. Absent for every other reason, and from a host that does not know it; `detail` is there either way. */
+  code?: HostRelayStopCode;
+  /** For a person. A client never decides anything from its wording. */
   detail?: string;
 }
 

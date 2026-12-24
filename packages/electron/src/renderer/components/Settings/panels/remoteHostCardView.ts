@@ -10,6 +10,7 @@
  * - Retry: exactly when main publishes `retryActs` (its own rule, the one its
  *   `retry` follows); the card never derives it again.
  * - Use the new host: only when the route reaches a different host.
+ *   Not for a host with no ssh that sync cannot reach (`syncStopsTheHost`).
  * - Remove: always, except while a removal or a switch is in flight.
  * - Set up this host, Update the host: as `remoteHostSetupView` offers them.
  * - Add a folder, and Remove folder on each: while ssh can reach the host in
@@ -39,9 +40,10 @@
  * confirmed when last asked, as the group does.
  */
 
+import { syncStopsTheHost } from './remoteHostSyncView';
 import { hostRouteNotice, type HostRouteFolder, type HostRouteView } from '../../AgenticCoding/hostGroupView';
 import { failureAction } from '../../UnifiedAI/hostSessionStatus';
-import { HOST_CONTROLS, HOST_LIST_UNCONFIRMED, hostSaid, STORE_IN_USE, whyFailed } from '../../../../shared/remoteHostSentences';
+import { HOST_CONTROLS, HOST_LIST_UNCONFIRMED, LINK_COMMAND, NO_SSH_ADDRESS, hostSaid, STORE_IN_USE, whyFailed } from '../../../../shared/remoteHostSentences';
 import type { HostRemovalReply } from '../../../../shared/remoteHostSetup';
 import { remoteHostSetupView, type RemoteHostSetupFacts, type RemoteHostSetupView } from './remoteHostSetupView';
 
@@ -246,23 +248,23 @@ export function uninstallText(alias: string, sharedWith: readonly string[] = [])
   return `Stops the host on ${alias}, which interrupts turns running on it, and deletes the program. The config, sessions and transcripts stay on that machine.${others}`;
 }
 
-/** What a connected host's line says of its folders, and whether Retry has a place beside it. */
-function foldersLine(route: HostRouteView, host: string): { line: RemoteHostLine; retry: boolean } {
+/** What a connected host's line says of its folders. */
+function foldersLine(route: HostRouteView, host: string): RemoteHostLine {
   const connected = `Connected to ${route.label}${host}`;
   const { folders } = route;
-  if (folders.length === 0) return { line: { text: `${connected}. No folder on it is shown here.`, tone: 'muted' }, retry: false };
-  const open = { line: { text: `${connected}. Its sessions are in the session list.`, tone: 'ready' as const }, retry: false };
+  if (folders.length === 0) return { text: `${connected}. No folder on it is shown here.`, tone: 'muted' };
+  const open = { text: `${connected}. Its sessions are in the session list.`, tone: 'ready' as const };
   if (folders.length === 1) {
     const [{ path, projectId, registering, error }] = folders;
     // A registration running says so, even if a refusal from an earlier one is still published.
-    if (registering) return { line: { text: `${connected}. Opening the folder ${path}…`, tone: 'pending' }, retry: false };
-    if (error) return { line: { text: `${connected}, but the folder ${path} could not be opened there.${hostSaid(error, route.label)}`, tone: 'problem' }, retry: true };
-    return projectId ? open : { line: { text: `${connected}. The folder ${path} is not open there yet.`, tone: 'problem' }, retry: true };
+    if (registering) return { text: `${connected}. Opening the folder ${path}…`, tone: 'pending' };
+    if (error) return { text: `${connected}, but the folder ${path} could not be opened there.${hostSaid(error, route.label)}`, tone: 'problem' };
+    return projectId ? open : { text: `${connected}. The folder ${path} is not open there yet.`, tone: 'problem' };
   }
   const opening = folders.filter((f) => f.registering);
   const shut = folders.filter((f) => !f.projectId && !f.registering).length;
-  if (opening.length > 0) return { line: { text: `${connected}. Opening ${opening.length === 1 ? `the folder ${opening[0].path}` : `${opening.length} folders`}…`, tone: 'pending' }, retry: shut > 0 };
-  if (shut > 0) return { line: { text: `${connected}, but ${shut} of its ${folders.length} folders ${isAre(shut)} not open there.`, tone: 'problem' }, retry: true };
+  if (opening.length > 0) return { text: `${connected}. Opening ${opening.length === 1 ? `the folder ${opening[0].path}` : `${opening.length} folders`}…`, tone: 'pending' };
+  if (shut > 0) return { text: `${connected}, but ${shut} of its ${folders.length} folders ${isAre(shut)} not open there.`, tone: 'problem' };
   return open;
 }
 
@@ -301,9 +303,8 @@ export function remoteHostCardView(route: HostRouteView, inFlight: RemoteHostInF
   switch (status.state) {
     case 'ready': {
       const host = route.hostName && route.hostName !== label ? ` (the host calls itself ${route.hostName})` : '';
-      const said = foldersLine(route, host);
-      line = said.line;
-      actions = said.retry ? ['retry', 'remove'] : ['remove'];
+      line = foldersLine(route, host);
+      actions = ['retry', 'remove'];
       break;
     }
     case 'connecting': {
@@ -356,6 +357,14 @@ export function remoteHostCardView(route: HostRouteView, inFlight: RemoteHostInF
   else if (inFlight === 'removeFolder') busy = `Removing a folder from ${label}…`;
   // A retry in flight is said in the Retry slot itself ("Retrying…").
   else if (inFlight === 'retry') { actions = actions.filter((a) => a !== 'retry'); }
+
+  // Off this host's list, or sync is off there, and there is no ssh: a retry would only be refused again.
+  const stoppedBySync = syncStopsTheHost(route);
+  if (stoppedBySync) {
+    line = { text: stoppedBySync.words.text, tone: 'problem' };
+    actions = actions.filter((a) => a !== 'retry');
+    steadySlot = false;
+  }
 
   const retrySlot = inFlight === 'remove' || inFlight === 'useNewHost'
     ? null
@@ -412,6 +421,10 @@ export function remoteHostCardView(route: HostRouteView, inFlight: RemoteHostInF
     line = { ...line, text: `${STORE_IN_USE} ${retryOnCard ? 'Quit it, then retry.' : 'Quit it.'}` };
   }
   const shown: Pick<RemoteHostCardView, 'action' | 'hint' | 'detail' | 'outboxLine' | 'commands'> = { ...shownBase };
+  if (stoppedBySync) {
+    shown.action = stoppedBySync.words.more;
+    shown.commands = stoppedBySync.why === 'offOnHost' ? [LINK_COMMAND] : [];
+  }
   if (shown.action && retryOnCard && typeof code === 'string' && RETRY_AFTER_FIX.has(code)) shown.action = `${shown.action} Then retry.`;
   if (shown.hint && !removeOnCard) delete shown.hint;
   // Nimbalyst starts a host it installed: what the setup run says of that replaces the route's "start it on that machine".
@@ -426,7 +439,7 @@ export function remoteHostCardView(route: HostRouteView, inFlight: RemoteHostInF
     shown.commands = [];
   }
   // A host this version cannot reach could not be asked for the folder; one being removed or switched, or a question on the card, comes first.
-  const foldersOffered = route.sshAlias !== null && !confirm && inFlight !== 'remove' && inFlight !== 'useNewHost';
+  const foldersOffered = (route.sshAlias !== null || !!route.sync?.keyId) && !confirm && inFlight !== 'remove' && inFlight !== 'useNewHost';
   const folderCall = inFlight === 'addFolder' || inFlight === 'removeFolder';
   const folders = route.folders.map((folder): RemoteHostFolderRow => {
     const [count, state] = [countText(counts[folder.folderId]), folderState(route, folder)];
@@ -435,8 +448,8 @@ export function remoteHostCardView(route: HostRouteView, inFlight: RemoteHostInF
       remove: foldersOffered ? { label: HOST_CONTROLS.removeFolder, enabled: !folderCall } : null,
     };
   });
-  const address = [route.sshAlias, route.folders.length === 1 ? route.folders[0].path : null].filter(Boolean).join(':');
-  const addFolder = foldersOffered ? { label: HOST_CONTROLS.addFolder, enabled: !folderCall } : null;
+  const address = route.sshAlias === null && route.sync ? NO_SSH_ADDRESS : [route.sshAlias, route.folders.length === 1 ? route.folders[0].path : null].filter(Boolean).join(':');
+  const addFolder = foldersOffered && !stoppedBySync ? { label: HOST_CONTROLS.addFolder, enabled: !folderCall } : null;
   return { ...shown, address, folders, addFolder, line, actions, retryLabel, retrySlot, busy, ...(confirm ? { confirm } : {}), ...(setup ? { setup } : {}), ...(setup && code === 'commandNotFound' ? { adviceLast: true as const } : {}), buttons };
 }
 

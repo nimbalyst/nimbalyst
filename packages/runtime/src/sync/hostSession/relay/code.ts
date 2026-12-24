@@ -74,7 +74,8 @@ const SENTENCES: Record<RelayCodeProblem, string> = {
 };
 
 export class RelayCodeError extends Error {
-  constructor(readonly problem: RelayCodeProblem) {
+  /** `origin`: with `otherRelay`, the one it names. */
+  constructor(readonly problem: RelayCodeProblem, readonly origin?: string) {
     super(SENTENCES[problem]);
     this.name = 'RelayCodeError';
   }
@@ -178,7 +179,7 @@ export function decodeRelayCode(pasted: string, options: { allowedOrigin: string
   // The key id of a terminal code is worked out from the key in it, never read, so the two cannot disagree.
   if (terminal ? roomPath !== '' || !keyId.equals(NO_KEY_ID) : !roomPath.startsWith('/sync/')) throw refuse('damaged');
   // Also when the caller's own is not one a relay may have.
-  if (origin !== canonicalOrigin(options.allowedOrigin) || !isRelayOriginAllowed(origin, origin)) throw refuse('otherRelay');
+  if (origin !== canonicalOrigin(options.allowedOrigin) || !isRelayOriginAllowed(origin, origin)) throw new RelayCodeError('otherRelay', origin);
 
   const host = { origin, hostId, hostName: cleanDeviceName(name), noiseKey, token };
   if (signing) return { kind: 'terminal', ...host, ...signing, keyId: relayKeyId(signing.signingKey) };

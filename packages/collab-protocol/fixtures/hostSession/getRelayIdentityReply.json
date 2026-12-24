@@ -15,7 +15,8 @@
       "on": true,
       "origin": "https://relay.example.test",
       "state": "stopped",
-      "detail": "relay-key.json is missing."
+      "code": "replacedByCopy",
+      "detail": "Another computer that has a copy of this host's files took its place. Stop that one, then restart this host."
     }
   }
 }

@@ -57,6 +57,7 @@ import * as path from 'node:path';
 import type {
   HostAnswerDecisionRequest,
   HostCreateSessionResult,
+  HostDevicesChangedFrame,
   HostError,
   HostListProjectsResult,
   HostListProvidersResult,
@@ -69,23 +70,26 @@ import type {
   HostSubmitPromptResult,
   HostTranscriptEntry,
 } from '@nimbalyst/collab-protocol';
-import { HOST_CLIENT_MAX_OUTBOX } from '@nimbalyst/collab-protocol';
+import { HOST_CLIENT_MAX_OUTBOX, RELAY_DEVICES_CAPABILITY } from '@nimbalyst/collab-protocol';
 import {
   createHostClient,
   HostConnectionLostError,
   HostOutboxFullError,
   HostOutboxUnconfirmedError,
   HostRequestError,
+  hostClientHello,
   HostStoreWriteError,
   type CachedRange,
   type HostAnswerOutcome,
   type HostClient,
+  type HostClientOptions,
   type HostClientEvent,
   type HostClientStatus,
   type HostOlderPage,
   type OutboxEntry,
   type RouteBinding,
 } from '@nimbalyst/runtime/sync/hostSession/hostClient';
+import { createHostRoutes, type HostRoutes, type SyncRoute } from './hostRoutes';
 import { retryActs } from './retryActs';
 import { hostNotReachableHere, STORE_IN_USE, storeOpenFailed } from '../../../shared/remoteHostSentences';
 import {
@@ -103,11 +107,13 @@ import {
   type FileHostClientStoreOptions,
   type FileStoreReport,
 } from '@nimbalyst/runtime/sync/hostSession/fileHostClientStore';
-import type { HostPipe } from '@nimbalyst/runtime/sync/hostSession/pipe';
+import { HostRouteError, type HostPipe } from '@nimbalyst/runtime/sync/hostSession/pipe';
+import type { RelayClientTransportOptions } from '@nimbalyst/runtime/sync/hostSession/relay/clientTransport';
 import type { SessionData } from '@nimbalyst/runtime/ai/server/types';
 import type { RemoteSessionSnapshot } from '../../../shared/remoteSessions';
 import type { HostInstall, HostRemovalReply } from '../../../shared/remoteHostSetup';
-import { foldersOf, HostListUnverifiedWriteError, sshOf, withFolder, type HostFolder, type HostListStore, type HostRecord } from './hostList';
+import type { HostSyncView, HostWays } from '../../../shared/remoteHostSync';
+import { foldersOf, HostListUnverifiedWriteError, relayOf, sshOf, withFolder, withRelay, type HostRelayTransport, type HostFolder, type HostListStore, type HostRecord } from './hostList';
 import { hostSessionKey, parseHostSessionKey } from './sessionKey';
 import { HOST_VIEW_BOUNDS, HostProjection, rowBytes, type HostProjectionBounds } from './hostProjection';
 import { decorateHostTranscript, type HostCardPair, type HostDecisionCard, type HostOpenDecisionWithoutCard } from './hostTranscriptView';
@@ -150,12 +156,36 @@ const INITIAL_DIR = 'unbound';
 /** In a host's directory, `route.json` and what an interrupted write of it leaves; everything else there is a store. */
 const isRouteFile = (name: string) => name === 'route.json' || name.startsWith('route.json.');
 
+/** What the way through sync takes from the client it carries. */
+export type SyncRouteClient = Pick<RelayClientTransportOptions, 'hello' | 'storedBootId' | 'onWake'>;
+
+/** How a host is connected now, for whoever answers for its way through sync. */
+export interface HostConnectionFacts { ways: HostWays | null; state: HostConnectionState; capabilities: string[] | null }
+
+/** Reaching hosts through Nimbalyst sync (production: `hostSync.ts`). */
+export interface HostSyncPort {
+  /** The way through sync to a host, when it may be used now: the same one for the same `client` until something about it changes, which `HostConnections.syncChanged` then says. */
+  routeFor(record: HostRecord, client: SyncRouteClient): SyncRoute | null;
+  /** The client `routeFor` was asked for is over. */
+  closeRoute?(routeId: string): void;
+  /** For a host with no ssh, why `routeFor` gives nothing. */
+  noWay?(record: HostRecord): HostRouteError;
+  viewOf?(record: HostRecord, facts: HostConnectionFacts): HostSyncView | null;
+  /** The connection became ready, or stopped being it. */
+  onConnection?(routeId: string, ready: boolean): void;
+  onDevicesChanged?(routeId: string, change: HostDevicesChangedFrame): void;
+  /** The host is no longer in the list. */
+  onGone?(routeId: string): void;
+}
+
 export interface HostConnectionsDeps {
   /** `userData/remote-hosts`. Nothing is created under it until a host is added or used. */
   root: string;
   hostList: HostListStore;
   /** The route's connect function (production: `createSshConnect` with the SSH policy). */
   connectFor(record: HostRecord): (signal?: AbortSignal) => Promise<HostPipe>;
+  /** Absent: ssh is the only way to a host. */
+  sync?: HostSyncPort;
   client: { name: string; version: string; instanceId: string };
   log(event: string, data?: Record<string, unknown>): void;
   /** Small host status, to every window. */
@@ -184,6 +214,8 @@ export interface HostConnectionsDeps {
   now?: () => number;
   setTimer?: (cb: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
+  /** Tests: the client's own timers too, for its reconnect schedule. */
+  clientTimers?: Required<Pick<HostClientOptions, 'setTimer' | 'clearTimer'>>;
   /** Tests: open the store another way (to fail a write). */
   openStore?: (dir: string, onReport: (report: FileStoreReport) => void) => FileHostClientStore;
   /** Tests: the store's file system seam, for opens and removals alike. */
@@ -223,6 +255,10 @@ export interface HostView {
   label: string;
   /** Null for a host with no ssh transport this version can use. */
   sshAlias: string | null;
+  /** The ways to the host and the one in use. Null while no connection was asked for. */
+  ways: HostWays | null;
+  /** The line about Nimbalyst sync on the card. Null: none, and the card is as it is without sync. */
+  sync: HostSyncView | null;
   folders: HostFolderView[];
   hostId: string | null;
   hostName: string | null;
@@ -472,6 +508,8 @@ export interface AddHostInput extends AddHostFields {
   /** The host command as the form has it, one line (see `addHostInput.ts`); used when `remoteCommand` is not given. */
   remoteCommandText?: string;
   remoteStateDir?: string;
+  /** Also reach it through Nimbalyst sync: set up the first time it is connected over ssh. */
+  throughSync?: boolean;
 }
 
 /**
@@ -483,6 +521,9 @@ export type HostReplacementReply =
   | { ok: true; hostId: string; keptUnconfirmed: number | null }
   | { ok: false; reason: 'notReplaced'; message: string }
   | { ok: false; reason: 'differentHost'; hostId: string; message: string };
+
+/** A host this computer was let in to through Nimbalyst sync. */
+export interface LinkedHost { label: string; relay: HostRelayTransport }
 
 export interface HostConnections {
   /**
@@ -582,6 +623,20 @@ export interface HostConnections {
   outbox(routeId: string): HostOutboxView[];
   /** Publishes a watched session's view again (reads the outbox again); nothing when it is not watched. */
   refreshView(sessionKey: string): void;
+  /** One request to a connected host, sent once and never again by itself: for what is asked of a host's list of devices. Rejects when it is not connected. */
+  request<T>(routeId: string, frame: Record<string, unknown> & { type: string }): Promise<T>;
+  /** How the host is connected now, and its record. Null for a host that is not in the list. */
+  facts(routeId: string): (HostConnectionFacts & { record: HostRecord; hostId: string | null }) | null;
+  /** Every configured host's record, whether or not anything asked for it yet. */
+  configured(): HostRecord[];
+  /** Saves the host's way through sync. Throws when it cannot be saved. What changed is used from `syncChanged` on. */
+  setSync(routeId: string, relay: HostRelayTransport | null): void;
+  /** Adds a host that is reached through sync, with no folder yet, and starts connecting. Throws when it cannot be saved. */
+  addLinked(host: LinkedHost): HostView;
+  /** `routeFor` may answer differently for this host now. */
+  syncChanged(routeId: string): void;
+  /** Tells every window how the host is now. */
+  publish(routeId: string): void;
   /** Start every route whose outbox is not empty. Reads files only; starts nothing otherwise. */
   startAtLaunch(): void;
   /**
@@ -693,6 +748,8 @@ interface RouteEntry {
   store: FileHostClientStore | null;
   storeError: string | null;
   client: HostClient | null;
+  /** The ways that client goes by. */
+  routes: HostRoutes | null;
   offEvents: (() => void) | null;
   sessions: Map<string, SessionView>;
   /** By folder id; made when first needed. */
@@ -784,7 +841,7 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
     const started = [...entries.values()].filter((entry) => entry.client);
     deps.log('remote-hosts:network-available', { routes: started.length });
     for (const entry of started) {
-      try { entry.client?.nudge(); } catch (error) { deps.log('remote-hosts:nudge-failed', { routeId: entry.record.hostKey, error: errorMessage(error) }); }
+      try { entry.routes?.nudge(); entry.client?.nudge(); } catch (error) { deps.log('remote-hosts:nudge-failed', { routeId: entry.record.hostKey, error: errorMessage(error) }); }
     }
   }) ?? null;
 
@@ -833,6 +890,8 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
     endViews(entry);
     try {
       entry.offEvents?.();
+      // First: the client's own end is no news of a way.
+      closeRoutes(entry);
       entry.client?.close();
       entry.store?.close();
     } finally {
@@ -846,6 +905,7 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
     for (const key of fetches.keys()) if (key.startsWith(`${routeId}/`)) fetches.delete(key);
     removalFailed.delete(routeId);
     earlierUnsent.delete(routeId);
+    try { deps.sync?.onGone?.(routeId); } catch (error) { deps.log('remote-hosts:sync-failed', { routeId, error: errorMessage(error) }); }
     try { deps.broadcastRemoved?.(routeId); } catch (error) { deps.log('remote-hosts:broadcast-failed', { error: errorMessage(error) }); }
   }
 
@@ -860,7 +920,7 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
     const record = recordOf(routeId);
     let entry = entries.get(routeId);
     if (!entry) {
-      entry = { record, store: null, storeError: null, client: null, offEvents: null, sessions: new Map(), folders: new Map(), lastState: null, resolved: [], storeUnread: false, dirName: INITIAL_DIR, idle: null };
+      entry = { record, store: null, storeError: null, client: null, routes: null, offEvents: null, sessions: new Map(), folders: new Map(), lastState: null, resolved: [], storeUnread: false, dirName: INITIAL_DIR, idle: null };
       entries.set(routeId, entry);
     } else {
       entry.record = record;
@@ -1089,20 +1149,51 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
     }
   }
 
+  /** This version has a way to the host, whether or not it works now. */
+  const hasWay = (record: HostRecord) => sshOf(record) !== null || (deps.sync !== undefined && relayOf(record)?.link !== undefined);
+
+  function closeRoutes(entry: RouteEntry): void {
+    if (!entry.routes) return;
+    entry.routes.close();
+    entry.routes = null;
+    deps.sync?.closeRoute?.(entry.record.hostKey);
+  }
+
   function ensureClient(entry: RouteEntry): HostClient {
     if (entry.client) return entry.client;
     const ssh = sshOf(entry.record);
     // Before the store: what another version keeps for a host only it can reach is not opened here.
-    if (!ssh) throw new HostConnectionsError('notReady', hostNotReachableHere(entry.record.label));
+    if (!hasWay(entry.record)) throw new HostConnectionsError('notReady', hostNotReachableHere(entry.record.label));
     const store = ensureStore(entry);
     const { record } = entry;
+    const greeting = { client: deps.client, renders: { decisionKinds: DESKTOP_DECISION_KINDS }, accepts: [RELAY_DEVICES_CAPABILITY] };
+    const syncClient: SyncRouteClient = {
+      hello: hostClientHello(greeting) as unknown as SyncRouteClient['hello'],
+      storedBootId: () => { const read = readStoreSafe(entry.store); return read.ok ? read.state?.binding?.bootId ?? null : null; },
+      onWake: () => routes.syncWoke(),
+    };
+    const routes: HostRoutes = createHostRoutes({
+      label: record.label,
+      ssh: ssh ? deps.connectFor(record) : null,
+      sync: () => (entry.routes === routes ? deps.sync?.routeFor(entry.record, syncClient) ?? null : null),
+      noWay: () => deps.sync?.noWay?.(entry.record) ?? new HostRouteError({ code: 'invalidRoute', message: hostNotReachableHere(record.label), action: '', transient: false }),
+      wake: () => {
+        const state = entry.routes === routes ? entry.client?.status().state : undefined;
+        if (state === 'unreachable') entry.client!.retry(); else if (state === 'connecting') entry.client!.nudge();
+      },
+      onChange: () => { if (entry.routes === routes) broadcast(entry); },
+      now, setTimer, clearTimer,
+      log: (event, data) => deps.log(event, { routeId: record.hostKey, ...data }),
+    });
+    entry.routes = routes;
     const client = createHostClient({
-      connect: deps.connectFor(record),
+      connect: routes.connect,
+      onSessionsOpen: routes.setActive,
       store,
-      client: deps.client,
+      ...greeting,
       hostLabel: record.label,
-      renders: { decisionKinds: DESKTOP_DECISION_KINDS },
       now,
+      ...deps.clientTimers,
       ...(deps.removalRetryMs !== undefined ? { removalRetryMs: deps.removalRetryMs } : {}),
       onStoreError: (error, write) => {
         deps.log('remote-hosts:store-error', { routeId: record.hostKey, op: write.op, id: write.id, error: error.message });
@@ -1115,7 +1206,7 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
     entry.client = client;
     removalFailed.delete(record.hostKey);
     entry.offEvents = client.onEvent((event) => onClientEvent(entry, event));
-    deps.log('remote-hosts:client-start', { routeId: record.hostKey, alias: ssh.alias });
+    deps.log('remote-hosts:client-start', { routeId: record.hostKey, alias: ssh?.alias ?? null });
     client.start();
     return client;
   }
@@ -1132,6 +1223,7 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
     entry.offEvents = null;
     entry.client = null;
     entry.lastState = null;
+    closeRoutes(entry);
     old?.close();
     for (const view of entry.sessions.values()) {
       // (10) Nothing seen on the old connection is current; the new one opens what is watched.
@@ -1237,15 +1329,19 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
         ...(state?.error ? { error: state.error } : {}),
       };
     });
-    const status: HostView['status'] = !ssh
+    const status: HostView['status'] = !hasWay(record)
       ? { state: 'incompatible', action: 'updateClient', message: hostNotReachableHere(record.label) }
       : entry?.storeError
       ? { state: 'storeUnavailable', message: entry.storeError }
       : entry?.client ? entry.client.status() : { state: 'stopped', ...(removalFailed.has(record.hostKey) ? { after: 'removalFailed' as const } : {}) };
+    const ways = entry?.routes?.ways() ?? null;
+    const sync = deps.sync?.viewOf?.(record, { ways, state: status.state, capabilities: live?.state === 'ready' ? entry!.client!.hostFeatures()?.capabilities ?? null : null }) ?? null;
     return {
       routeId: record.hostKey,
       label: record.label,
       sshAlias: ssh?.alias ?? null,
+      ways,
+      sync,
       folders,
       hostId: binding?.hostId ?? null,
       hostName: binding?.hostName ?? null,
@@ -1259,7 +1355,7 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
       earlierHostsUnsent: earlierHostsUnsent(record.hostKey),
       ...(read.ok ? {} : { outboxError: errorMessage(read.error) }),
       storeReports: store ? [...store.reports] : [],
-      retryActs: retryActs({ status, folders }),
+      retryActs: retryActs({ status, folders, sshWaits: ways?.ssh?.waitsForPerson === true }),
       ...(ssh?.installed ? { installed: ssh.installed } : {}),
     };
   }
@@ -1274,6 +1370,7 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
     }
     if (entry.storeError) { entry.storeError = null; entry.store = null; }
     const client = ensureClient(entry);
+    entry.routes?.retry();
     if (client.status().state === 'ready') {
       // Connected, but a folder is not registered (the host refused it, or an attempt ended with the
       // connection): ask again now (the person may have created it).
@@ -1594,9 +1691,11 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
         broadcast(entry);
         for (const view of entry.sessions.values()) schedule(entry, view);
         // Leaving ready ends the list's timers; entering it starts the 30 second one (the windows list by themselves then).
+        if ((st === 'ready') !== (was === 'ready')) deps.sync?.onConnection?.(routeId, st === 'ready');
         if (st !== 'ready') listsOf(routeId).forEach(clearListTimers); else if (was !== 'ready') for (const list of listsOf(routeId)) armPoll(entry, list.folderId);
         return;
       }
+      case 'devicesChanged': deps.sync?.onDevicesChanged?.(routeId, event.change); return;
       case 'hostRestarted': {
         deps.log('remote-hosts:host-restarted', { routeId, bootId: event.bootId });
         // (3) Whatever main heard was the earlier boot's.
@@ -2325,6 +2424,7 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
             ...(value.remoteCommand ? { command: value.remoteCommand } : {}),
             ...(value.remoteStateDir ? { stateDir: value.remoteStateDir } : {}),
           },
+          ...(input.throughSync === true && deps.sync ? { relay: { wanted: true } } : {}),
         },
         folders: [{ folderId: hostKey, path: value.remoteFolder, addedAt: createdAt }],
         createdAt,
@@ -2487,7 +2587,7 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
     async listSessions(routeId, folderId = routeId) {
       const entry = entryOf(routeId);
       requireFolder(entry.record, folderId);
-      if (!sshOf(entry.record)) return { sessions: [], cached: true, error: hostNotReachableHere(entry.record.label) };
+      if (!hasWay(entry.record)) return { sessions: [], cached: true, error: hostNotReachableHere(entry.record.label) };
       const store = ensureStore(entry);
       const fromCache = (error?: unknown) => {
         const read = readStoreSafe(entry.store ?? store);
@@ -2678,6 +2778,59 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
       }
     },
 
+    async request<T>(routeId: string, frame: Record<string, unknown> & { type: string }) {
+      const client = entries.get(routeId)?.client;
+      if (!client) throw new HostConnectionLostError({ code: 'notConnected' });
+      return client.request<T>(frame);
+    },
+
+    facts(routeId) {
+      const record = shutDown ? undefined : hosts().find((r) => r.hostKey === routeId);
+      if (!record) return null;
+      const entry = entries.get(routeId);
+      const status = entry?.client?.status();
+      const read = status?.state === 'ready' ? null : readRoute(entry);
+      return {
+        record,
+        ways: entry?.routes?.ways() ?? null,
+        state: status?.state ?? 'stopped',
+        capabilities: status?.state === 'ready' ? entry!.client!.hostFeatures()?.capabilities ?? null : null,
+        hostId: status?.state === 'ready' ? status.binding.hostId : read?.ok ? read.state?.binding?.hostId ?? null : null,
+      };
+    },
+
+    configured: () => hosts().map((record) => structuredClone(record)),
+
+    setSync(routeId, relay) {
+      const entry = entryOf(routeId);
+      saveHost(withRelay(entry.record, relay));
+      deps.log('remote-hosts:sync-recorded', { routeId, wanted: relay?.wanted ?? null, linked: !!relay?.link, removed: !!relay?.removed });
+    },
+
+    addLinked({ label, relay }) {
+      if (shutDown) throw new HostConnectionsError('shutDown', 'Nimbalyst is quitting.');
+      const hostKey = `rh_${newId()}`;
+      saveHost(withRelay({ hostKey, label, transports: {}, folders: [], createdAt: now() }, relay));
+      deps.log('remote-hosts:added', { routeId: hostKey, alias: null });
+      const entry = entryOf(hostKey);
+      try {
+        ensureClient(entry);
+      } catch (error) {
+        broadcast(entry);
+        return { ...viewOf(entry, entry.record), error: errorMessage(error) };
+      }
+      broadcast(entry);
+      return viewOf(entry, entry.record);
+    },
+
+    syncChanged(routeId) {
+      const entry = entries.get(routeId);
+      if (!entry || shutDown) return;
+      if (entry.routes) entry.routes.syncChanged(); else broadcast(entry);
+    },
+
+    publish: publishRoute,
+
     refreshView(sessionKey) {
       // Only a view someone watches now, on the route its key names: any other
       // key, or a host that is not configured, opens, allocates and throws nothing.
@@ -2703,7 +2856,7 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
       for (const record of hosts()) {
         try {
           // Nothing here can send for it; its saved requests wait for a version that can.
-          if (!sshOf(record)) continue;
+          if (!hasWay(record)) continue;
           // A route.json that cannot be read cannot rule out saved requests: opening it below says why it is not sent.
           let named: string | null | undefined;
           try { named = namedDir(record.hostKey) ?? INITIAL_DIR; } catch { named = null; }
@@ -2727,7 +2880,7 @@ export function createHostConnections(deps: HostConnectionsDeps): HostConnection
         for (const view of entry.sessions.values()) { view.closed = true; endSettling(view); if (view.timer !== null) clearTimer(view.timer); }
         entry.sessions.clear();
         // Closing ends a connect attempt (its signal stops ssh) and the pipe.
-        try { entry.client?.close(); } catch (error) { deps.log('remote-hosts:close-failed', { error: errorMessage(error) }); }
+        try { closeRoutes(entry); entry.client?.close(); } catch (error) { deps.log('remote-hosts:close-failed', { error: errorMessage(error) }); }
         entry.offEvents?.();
         try { entry.store?.close(); } catch (error) { deps.log('remote-hosts:store-close-failed', { error: errorMessage(error) }); }
       }

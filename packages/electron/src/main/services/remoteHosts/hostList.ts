@@ -41,17 +41,34 @@ export interface HostSshTransport {
   installed?: HostInstall;
 }
 
-/** Declared for the versions that will use it. Nothing in this one reads or writes it, and its shape may still change. */
-export interface HostRelayTransport {
+/** What this computer knows of a host it was let in to through Nimbalyst sync. */
+export interface HostSyncLink {
+  /** The service's origin. */
   url: string;
+  /** The account's room there: a link of another account than the one signed in is not used. */
   roomPath: string;
-  deviceId: string;
+  /** The id and name the host gave itself. */
+  hostId: string;
+  hostName: string;
+  /** The host's X25519 public key, base64url. Only what holds it is taken for the host. */
   noisePublicKey: string;
-  keyId?: string;
-  wanted: boolean;
-  enabled: boolean;
-  linkedBy: 'ssh' | 'code' | 'approval';
+  /** Finds it in the room and at the service. */
+  keyId: string;
+  linkedBy: 'ssh' | 'code' | 'approval' | 'terminal';
   linkedAt: number;
+}
+
+/** Nimbalyst sync as a way to this host. Absent for a host it was never turned on for. */
+export interface HostRelayTransport {
+  /** The switch. On without a link: set up the first time the host is connected over ssh. */
+  wanted: boolean;
+  link?: HostSyncLink;
+  /**
+   * This computer was taken off the host's list of devices. It stays so until a
+   * person turns the switch on or joins again. `by`: the name of the device
+   * that did it, with its fingerprint; absent when the host did not say. `self`: from here.
+   */
+  removed?: { at: number; by?: string; byFingerprint?: string; self?: true };
 }
 
 export interface HostRecord {
@@ -92,6 +109,29 @@ export function sshOf(host: HostRecord): HostSshTransport | null {
     ...(ssh.stateDir !== undefined ? { stateDir: ssh.stateDir as string } : {}),
     ...(installed ? { installed } : {}),
   };
+}
+
+/** Nimbalyst sync as a way to this host, or null. A link this version cannot use is read as none. */
+export function relayOf(host: HostRecord): HostRelayTransport | null {
+  const relay = host.transports.relay as unknown;
+  if (!isObject(relay) || typeof relay.wanted !== 'boolean') return null;
+  const link = relay.link;
+  const usable = isObject(link) && (['url', 'roomPath', 'hostId', 'hostName', 'noisePublicKey', 'keyId'] as const).every((name) => typeof link[name] === 'string')
+    && typeof link.linkedAt === 'number' && typeof link.linkedBy === 'string';
+  const removed = relay.removed;
+  return {
+    wanted: relay.wanted,
+    ...(usable ? { link: { ...link } as unknown as HostSyncLink } : {}),
+    ...(isObject(removed) && typeof removed.at === 'number' ? { removed: { at: removed.at, ...(typeof removed.by === 'string' ? { by: removed.by } : {}), ...(typeof removed.byFingerprint === 'string' ? { byFingerprint: removed.byFingerprint } : {}), ...(removed.self === true ? { self: true as const } : {}) } } : {}),
+  };
+}
+
+/** The host with this as its way through sync, or with none. Members this version does not know stay. */
+export function withRelay(host: HostRecord, relay: HostRelayTransport | null): HostRecord {
+  const { relay: before, ...transports } = host.transports;
+  if (!relay) return { ...host, transports };
+  const { wanted: _wanted, link: _link, removed: _removed, ...unknown } = (isObject(before) ? before : {}) as Record<string, unknown>;
+  return { ...host, transports: { ...transports, relay: { ...unknown, ...relay } } };
 }
 
 const isFolder = (value: unknown): value is HostFolder => isObject(value) && typeof value.folderId === 'string' && value.folderId !== ''

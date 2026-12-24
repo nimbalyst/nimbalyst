@@ -14,8 +14,6 @@
  */
 
 import {
-  HOST_PROTOCOL_MAX,
-  HOST_PROTOCOL_MIN,
   RELAY_CLIENT_HANDSHAKES_PER_ENDPOINT,
   RELAY_CLIENT_HANDSHAKE_WINDOW_MS,
   RELAY_CLOSE_REASON_NORMAL,
@@ -28,7 +26,8 @@ import {
   type RelayPeer,
 } from '@nimbalyst/collab-protocol';
 
-import { createHostClient, type HostClient, type HostClientOptions, type HostClientStore } from '../hostClient';
+import { createHostClient, hostClientHello, type HostClient, type HostClientOptions, type HostClientStore } from '../hostClient';
+import { createIdleCloser } from '../idleClose';
 import { HostRouteError, openClientLinePipe, type HostPipe, type HostRouteFailure, type HostRouteFailureCode, type PipeCloseReason } from '../pipe';
 import { createDeadline } from './clock';
 import { describeEnd, withCloseReason } from './closeReasons';
@@ -179,7 +178,7 @@ export function createRelayClientTransport(options: RelayClientTransportOptions)
 
   /** Handshake and, if it opens, wait for the stream's first line. */
   async function open(link: RelayLink, hostKey: Buffer, peer: RelayPeer, signal: AbortSignal | undefined): Promise<OpenPipe | Unopened> {
-    const rekey = createRekeyWatch();
+    const rekey = createIdleCloser();
     const result = await attempt(link, hostKey, peer, signal, rekey.due);
     if (result.result === 'pending') {
       // Nothing was asked that a person has to answer.
@@ -192,7 +191,7 @@ export function createRelayClientTransport(options: RelayClientTransportOptions)
     if (signal?.aborted) aborted(); else signal?.addEventListener('abort', aborted);
     try {
       const line = await openClientLinePipe(record.duplex, { routeName: host.label, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
-      return { peer, record, pipe: rekey.watch(withCloseReason(line, record.setEndReason), record) };
+      return { peer, record, pipe: rekey.watch(withCloseReason(line, record.setEndReason), () => record.close(RELAY_CLOSE_REASON_REKEY)) };
     } finally {
       signal?.removeEventListener('abort', aborted);
     }
@@ -332,7 +331,7 @@ export function createRelayClientTransport(options: RelayClientTransportOptions)
       failingSince = null;
       const known = REFUSALS[refused.reason] ?? { message: 'refused the connection.', action: 'Nimbalyst tries again by itself.', transient: true };
       retryLater();
-      return routeError('hostRefused', `${host.label} ${known.message}`, known.action, known.transient);
+      return new HostRouteError({ code: 'hostRefused', message: `${host.label} ${known.message}`, action: known.action, transient: known.transient, refusal: refused.reason });
     }
     const unproven = outcomes.filter((one) => one.result === 'failed' && one.why !== 'gone');
     const left = present.filter((peer) => link.peer(peer.endpoint));
@@ -383,45 +382,6 @@ function endFailure(label: string, end: RelayPipeEnd): HostRouteFailure {
     message: `${label}: ${describeEnd(end)}`,
     action: 'Nimbalyst reconnects and catches up by itself.',
     transient: true,
-  };
-}
-
-/**
- * Closes a pipe for its rekey at the first moment no request is out on it, so
- * that nothing a person asked for is cut off. The client then connects again
- * at once, since the connection it lost had recovered.
- */
-function createRekeyWatch() {
-  let due = false;
-  let check: (() => void) | null = null;
-  return {
-    due() { due = true; check?.(); },
-    watch(inner: HostPipe, record: RelayRecordPipe): HostPipe {
-      const out = new Set<string>();
-      check = () => {
-        if (due && out.size === 0 && !inner.closed) {
-          // The codec's side ends with the record pipe.
-          record.close(RELAY_CLOSE_REASON_REKEY);
-        }
-      };
-      return {
-        get closed() { return inner.closed; },
-        send(frame) {
-          const outcome = inner.send(frame);
-          const { reqId } = frame as { reqId?: unknown };
-          if (outcome === 'ok' && typeof reqId === 'string') out.add(reqId);
-          return outcome;
-        },
-        onFrame: (cb) => inner.onFrame((frame) => {
-          const { reqId } = frame as { reqId?: unknown };
-          if (typeof reqId === 'string') out.delete(reqId);
-          cb(frame);
-          check?.();
-        }),
-        onClose: inner.onClose,
-        close: inner.close,
-      };
-    },
   };
 }
 
@@ -477,12 +437,7 @@ export function createRelayHostClient(options: RelayHostClientOptions): HostClie
   let store: HostClientStore = options.store;
   const transport = createRelayClientTransport({
     relay, identity, host, allowedOrigin, name, kind, ...(onHostDuplicated ? { onHostDuplicated } : {}), ...(limits ? { limits } : {}), ...(log ? { log } : {}),
-    hello: {
-      type: 'hello',
-      protocol: options.protocol ?? { min: HOST_PROTOCOL_MIN, max: HOST_PROTOCOL_MAX },
-      client: options.client,
-      ...(options.renders ? { renders: options.renders } : {}),
-    },
+    hello: hostClientHello(options) as unknown as RelayClientTransportOptions['hello'],
     storedBootId() {
       try { return store.read().binding?.bootId ?? null; } catch { return null; }
     },

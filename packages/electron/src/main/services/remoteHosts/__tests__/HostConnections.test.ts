@@ -13,7 +13,12 @@ import { createFileHostClientStore, HostStoreLockedError, hostStoreHasOutbox, ty
 import { FAST_FS, faultFs, filesUnder, lostTexts, recoveredFiles, textsOnDisk, type FaultSpec } from '../../../../../../runtime/src/sync/hostSession/__tests__/storeFaults';
 import { createMemoryPipePair, HostRouteError, type HostPipe } from '@nimbalyst/runtime/sync/hostSession/pipe';
 import type { OutboxEntry } from '@nimbalyst/runtime/sync/hostSession/hostClient';
+import { createRelayClientTransport, type RelayClientTransport } from '@nimbalyst/runtime/sync/hostSession/relay/clientTransport';
+import { createRelayDevice } from '@nimbalyst/runtime/sync/hostSession/relay/device';
+import { RelayKeyPair, encodeRelayPublicKey } from '@nimbalyst/runtime/sync/hostSession/relay/keys';
+import type { HostRelayIdentity } from '@nimbalyst/collab-protocol';
 import { startLocalHostLab, type LocalHostLab } from './localHostLab';
+import { askRelay, createSyncLab, ROOM_PATH, SYNC_ORIGIN, type SyncLab } from './syncLab';
 
 /**
  * The production client, passed through unchanged unless a test sets
@@ -76,12 +81,12 @@ function scratch(): string {
   return dir;
 }
 
-async function lab(): Promise<LocalHostLab> {
+async function lab(sync?: SyncLab): Promise<LocalHostLab> {
   // The directory's cleanup is registered before anything is allocated in it.
   const directory = scratch();
   const holder: { lab: LocalHostLab | null } = { lab: null };
   cleanups.push(() => holder.lab?.stop());
-  holder.lab = await startLocalHostLab({ directory });
+  holder.lab = await startLocalHostLab({ directory, ...(sync ? { relay: sync.relayOf } : {}) });
   return holder.lab;
 }
 
@@ -2828,5 +2833,54 @@ describe('setting up a host', () => {
     await s.listSessions(added.routeId);
     await waitFor('the outbox known again', () => snapshots.length > before && snapshots.at(-1)?.host.outbox !== null, 1_000);
     expect(snapshots.at(-1)?.host.outbox).toEqual([]);
+  });
+});
+
+describe('a host with a second way to it', () => {
+  it('is reached through sync when ssh fails, with the same store and outbox, and a prompt saved before is one prompt after', async () => {
+    const root = scratch();
+    const world = createSyncLab();
+    const l = await lab(world);
+    const relay = l.host.relay!;
+    // Linked: enrolled, this computer on its list, and on.
+    const identity = RelayKeyPair.generate();
+    const host = await askRelay<HostRelayIdentity>(relay, { type: 'getRelayIdentity' });
+    world.service.enrolled.set(host.keyId, { keyId: host.keyId, hostId: host.hostId, name: 'lab', noisePublicKey: host.noisePublicKey, enrolledAt: 1, enrolledByDevice: '' });
+    await askRelay(relay, { type: 'addDevice', key: encodeRelayPublicKey(identity.publicKey), name: 'Desk', kind: 'desktop' });
+    await askRelay(relay, { type: 'setRelay', on: true, origin: SYNC_ORIGIN });
+    await waitFor('the host to be in the room', () => world.room.sockets().length === 1);
+    const device = createRelayDevice({ access: async () => ({ origin: SYNC_ORIGIN, roomPath: ROOM_PATH, token: 't' }), device: 'desk-1', kind: 'desktop', name: () => 'Desk', socket: world.socket });
+    device.start();
+    cleanups.push(() => device.stop());
+
+    let sshWorks = true;
+    let route: RelayClientTransport | null = null;
+    const hostList = createMemoryHostList();
+    const s = service(root, l, hostList, {
+      connectFor: () => (signal) => (sshWorks ? l.connect(signal) : Promise.reject(new HostRouteError({ code: 'cannotConnect', message: 'lab-mac refused.', action: 'Check it.', transient: true }))),
+      sync: {
+        routeFor: (_record, client) => (route ??= createRelayClientTransport({
+          relay: device, identity, name: 'Desk', kind: 'desktop', allowedOrigin: SYNC_ORIGIN,
+          host: { origin: SYNC_ORIGIN, noiseKey: host.noisePublicKey, find: { keyId: host.keyId }, label: 'lab' }, ...client,
+        })),
+      },
+    });
+    const { routeId } = await s.add({ label: 'lab', sshAlias: 'lab-mac', remoteFolder: l.projectDir });
+    await waitFor('the folder to be registered', () => s.status(routeId).folders[0].projectId);
+    const { sessionKey } = await s.createSession(routeId, { provider: 'claude-code' });
+    const stores = readdirSync(join(root, routeId));
+
+    // The prompt reaches the host, its reply does not, and ssh is gone from then on.
+    sshWorks = false;
+    l.loseNextReply((frame) => (frame.result as { promptId?: string } | undefined)?.promptId === 'p-1');
+    const sent = s.submitPrompt(sessionKey, { text: 'one prompt', promptId: 'p-1' });
+    await expect(sent).resolves.toMatchObject({ ok: true, id: 'p-1' });
+    expect(s.status(routeId)).toMatchObject({ status: { state: 'ready' }, ways: { inUse: 'sync', ssh: { state: 'failed', failure: { code: 'cannotConnect' } } } });
+    expect(l.pairs).toHaveLength(1);
+    await waitFor('the turn to end', () => l.turns[0]?.outcome === 'completed');
+    expect(l.turns.map((turn) => turn.prompt)).toEqual(['one prompt']);
+    expect(s.outbox(routeId)).toEqual([]);
+    expect(readdirSync(join(root, routeId))).toEqual(stores);
+    expect(s.list()).toHaveLength(1);
   });
 });

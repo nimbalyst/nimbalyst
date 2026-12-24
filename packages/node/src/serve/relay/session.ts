@@ -15,6 +15,7 @@ import {
   RELAY_LINK_POLL_MS,
   RELAY_TOKEN_RENEW_AFTER_MS,
   RELAY_TOKEN_REUSE_MIN_LEFT_MS,
+  type HostRelayStopCode,
 } from '@nimbalyst/collab-protocol';
 import type { HostPipe } from '@nimbalyst/runtime/sync/hostSession/pipe';
 import { createRelayAcceptor, type AdmissionPolicy, type RelayAcceptor, type RelayClientPeer } from '@nimbalyst/runtime/sync/hostSession/relay/acceptor';
@@ -53,7 +54,7 @@ export interface RelaySessionOptions {
 export interface RelaySession {
   readonly origin: string;
   readonly acceptor: Pick<RelayAcceptor, 'resolve' | 'closeKey'>;
-  status(): { state: 'connecting' | 'connected' | 'stopped'; detail?: string };
+  status(): { state: 'connecting' | 'connected' | 'stopped'; code?: HostRelayStopCode; detail?: string };
   stop(): void;
 }
 
@@ -71,7 +72,7 @@ export function startRelaySession(options: RelaySessionOptions): RelaySession {
   /** Why the last attempt did not work, until one does. */
   let trouble: string | undefined;
   /** Set when it gave up for good. */
-  let stoppedFor: string | null = null;
+  let stoppedFor: { detail: string; code?: HostRelayStopCode } | null = null;
 
   async function newToken(extendEndpoint?: string): Promise<RelayAccess> {
     const askedAt = clock.now();
@@ -112,8 +113,8 @@ export function startRelaySession(options: RelaySessionOptions): RelaySession {
     }
   }
 
-  function giveUp(why: string): 'stop' {
-    stoppedFor = why;
+  function giveUp(why: string, code?: HostRelayStopCode): 'stop' {
+    stoppedFor = { detail: why, ...(code ? { code } : {}) };
     log('relay-stopped', { reason: why });
     end();
     return 'stop';
@@ -140,7 +141,7 @@ export function startRelaySession(options: RelaySessionOptions): RelaySession {
         return options.awaitingEnrollment() ? 'retry' : removed();
       }
       // This process names only its own dead sockets, and hears nothing more of those. So this was somebody else with the same key.
-      if (info.code === RELAY_CLOSE_SUPERSEDED) return giveUp('Another computer that has a copy of this host\'s files took its place. Stop that one, then restart this host.');
+      if (info.code === RELAY_CLOSE_SUPERSEDED) return giveUp('Another computer that has a copy of this host\'s files took its place. Stop that one, then restart this host.', 'replacedByCopy');
       if (info.code === RELAY_CLOSE_TOKEN_EXPIRED || info.status === 401) held = null;
       trouble = info.status ? `The relay answered ${info.status}${info.refusal ? ` (${info.refusal})` : ''}.` : 'The connection to the relay ended.';
       return 'retry';
@@ -163,7 +164,7 @@ export function startRelaySession(options: RelaySessionOptions): RelaySession {
     origin,
     acceptor,
     status() {
-      if (stoppedFor !== null) return { state: 'stopped', detail: stoppedFor };
+      if (stoppedFor !== null) return { state: 'stopped', ...stoppedFor };
       if (device.link()) return { state: 'connected' };
       return { state: 'connecting', ...(trouble ? { detail: trouble } : {}) };
     },

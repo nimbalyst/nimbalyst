@@ -108,6 +108,8 @@ export interface HostRouteFailure {
   transient: boolean;
   /** Set when one side must be updated; the client becomes `incompatible`. */
   incompatible?: 'updateHost' | 'updateClient';
+  /** With `hostRefused`: the reason the host gave, as a code (`RelayRefusalReason`). */
+  refusal?: string;
   /** The route's own words (ssh's error output, the remote shell's), bounded and printable. */
   detail?: string;
 }

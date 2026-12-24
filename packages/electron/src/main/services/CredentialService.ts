@@ -90,6 +90,23 @@ function saveCredentials(credentials: SyncCredentials): void {
 }
 
 /**
+ * Earlier versions wrote the file with the default mode, which other users of
+ * the computer can read. Only our own regular file is changed, and only its
+ * mode. Windows has no mode bits here.
+ */
+function tightenMode(credentialsPath: string): void {
+  try {
+    const stat = fs.lstatSync(credentialsPath);
+    const uid = process.geteuid?.();
+    if (uid === undefined || !stat.isFile() || stat.uid !== uid || (stat.mode & 0o077) === 0) return;
+    fs.chmodSync(credentialsPath, 0o600);
+    logger.main.info('[CredentialService] Credentials file is now readable by this user only');
+  } catch (error) {
+    logger.main.warn('[CredentialService] Could not tighten the credentials file mode', { code: (error as NodeJS.ErrnoException).code });
+  }
+}
+
+/**
  * Load credentials from disk using safeStorage decryption.
  */
 function loadCredentials(): SyncCredentials | null {
@@ -104,6 +121,7 @@ function loadCredentials(): SyncCredentials | null {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw new Error(CREDENTIAL_LOAD_ERROR);
   }
+  tightenMode(credentialsPath);
 
   try {
     const jsonData = isSafeStorageAvailable()

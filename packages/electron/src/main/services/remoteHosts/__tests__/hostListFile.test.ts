@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { HOST_LIST_NEWER, HOST_LIST_PROBLEMS, HOST_LIST_UNCONFIRMED, HOST_LIST_UNREAD } from '../../../../shared/remoteHostSentences';
 import { laterPromises } from '../../../../renderer/components/UnifiedAI/__tests__/cardWords';
-import { asHostRecord, foldersOf, hostOfRecord, HostListUnverifiedWriteError, sshOf, type RemoteHostRecord } from '../hostList';
+import { asHostRecord, foldersOf, hostOfRecord, HostListUnverifiedWriteError, sshOf, relayOf, withRelay, type RemoteHostRecord } from '../hostList';
 import { createHostListFile, hostListFileExists } from '../hostListFile';
 import { checkTakenIn, planHostList, type HostListFile } from '../hostListMigration';
 
@@ -206,6 +206,47 @@ describe('the list on disk', () => {
     list.removeFile!();
     expect(written(dir).hosts).toEqual([strange]);
     expect(asHostRecord({ ...linked, hostKey: '../elsewhere' })).toBeNull();
+  });
+
+  it('a way through sync is one member beside ssh: without it the host is as an earlier build wrote it, and what it does not know in it stays', () => {
+    const host = hostOfRecord(old());
+    const link = { url: 'https://sync.example.test', roomPath: '/sync/org:o:user:u:relay', hostId: 'h', hostName: 'devbox', noisePublicKey: 'n', keyId: 'k', linkedBy: 'ssh' as const, linkedAt: 1 };
+    const linked = withRelay(host, { wanted: true, link });
+    expect(relayOf(linked)).toEqual({ wanted: true, link });
+    expect(withRelay(linked, null)).toEqual(host);
+    const { relay, ...others } = linked.transports as Record<string, unknown>;
+    expect({ ...linked, transports: others }).toEqual(host);
+    const later = { ...linked, transports: { ...others, relay: { ...(relay as object), phone: 7 } } } as unknown as typeof linked;
+    expect(withRelay(later, { wanted: false, removed: { at: 2, by: 'Laptop' } }).transports.relay).toEqual({ phone: 7, wanted: false, removed: { at: 2, by: 'Laptop' } });
+    expect(relayOf({ ...later, transports: { relay: { wanted: false, removed: { at: 2, by: '', byFingerprint: 'AAAA-BBBB' } } } } as unknown as typeof linked)).toEqual({ wanted: false, removed: { at: 2, by: '', byFingerprint: 'AAAA-BBBB' } });
+    // One this version cannot use is no link, and not an error.
+    expect(relayOf({ ...later, transports: { relay: { wanted: true, link: { url: 1 } } } } as unknown as typeof linked)).toEqual({ wanted: true });
+    expect(relayOf({ ...later, transports: { relay: 'x' } } as unknown as typeof linked)).toBeNull();
+  });
+
+  it('a list with a way through sync, as written to disk, keeps every member of it through a read, a folder added and a folder removed', () => {
+    // As text, and not made with this version's functions: what is on people's disks does not change with them.
+    const relay = {
+      wanted: false, phone: 7, later: { deep: [1, null] },
+      link: { url: 'https://sync.example.test', roomPath: '/sync/org:o:user:u:relay', hostId: 'h', hostName: 'devbox', noisePublicKey: 'n', keyId: 'k', linkedBy: 'code', linkedAt: 3, pinned: true },
+      removed: { at: 9, by: 'Laptop', byFingerprint: 'AAAA-BBBB', reason: 'lost' },
+    };
+    const pinned = { format: 2, saves: 4, takenIn: [], hosts: [{ hostKey: ID, label: 'devbox', createdAt: 1, transports: { ssh: { alias: 'devbox' }, relay }, folders: [{ folderId: ID, path: '/srv/app', projectId: 'prj_1', addedAt: 1 }] }] };
+    const dir = folder();
+    fs.writeFileSync(join(dir, NEW), JSON.stringify(pinned));
+    const onDisk = () => { const [host] = written(dir).hosts as unknown as Array<{ transports: { relay: unknown }; folders: unknown[] }>; return { relay: host.transports.relay, folders: host.folders.length }; };
+
+    const read = launch(dir).list.list()[0];
+    expect(read.transports.relay).toEqual(relay);
+    expect(relayOf(read)).toMatchObject({ wanted: false, link: { keyId: 'k', linkedBy: 'code' }, removed: { at: 9, by: 'Laptop', byFingerprint: 'AAAA-BBBB' } });
+    const added = { ...read, folders: [...read.folders, { folderId: 'fd_2', path: '/srv/docs', addedAt: 2 }] };
+    launch(dir).list.put(added);
+    expect(onDisk()).toEqual({ relay, folders: 2 });
+    const again = launch(dir).list.list()[0];
+    launch(dir).list.put({ ...again, folders: again.folders.filter((one) => one.folderId !== 'fd_2') });
+    expect(onDisk()).toEqual({ relay, folders: 1 });
+    // Turned on again: what this version knows is replaced, and what it does not know stays.
+    expect(withRelay(read, { wanted: true, link: relayOf(read)!.link }).transports.relay).toMatchObject({ wanted: true, phone: 7, later: { deep: [1, null] }, link: { pinned: true } });
   });
 
   it('back to the earlier version and up again, twice: what that version added is taken in, and a host removed here stays removed', () => {

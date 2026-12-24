@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { type RemoteHostButtonId, commandsIn, dismissRemoteHostNotice, pushRemoteHostNotice, REMOTE_HOST_NOTICES_KEPT, removalFailedNoticeText, removeConfirmText, remoteHostCardView, removedNoticeText, switchedNoticeText, switchRefusedNoticeText, actionFailedNoticeText, folderRemovedNoticeText, useNewHostConfirmText, type RemoteHostAction, type RemoteHostInFlight, type RemoteHostIntent, type RemoteHostNotice } from '../remoteHostCardView';
+import { hostDevicesSection, hostJoinSection, hostLinkSection, hostRequestBoxes, hostSyncConfirm, hostWayRows, left } from '../remoteHostSyncView';
+import type { HostDevicesView, HostJoinView, HostLinkView, HostSyncView, HostWays } from '../../../../../shared/remoteHostSync';
 import type { HostRouteFolder, HostRouteView } from '../../../AgenticCoding/hostGroupView';
 import { retryActs } from '../../../../../main/services/remoteHosts/retryActs';
 import { laterPromises } from '../../../UnifiedAI/__tests__/cardWords';
@@ -537,5 +539,113 @@ describe('the Remote hosts card, by state, failure and action in flight', () => 
     expect(notices[0].text).toBe(`Removed h${REMOTE_HOST_NOTICES_KEPT + 2}.`);
     expect(removedNoticeText('x', { keptUnconfirmed: 2, keptRecovered: 1 })).toMatch(/2 requests it had not confirmed were kept.* 1 recovered copy of damaged saved state was kept/);
     for (const n of [0, 1, 2]) expect(removedNoticeText('x', { keptUnconfirmed: n, keptRecovered: 0 })).not.toMatch(NEVER_SENT);
+  });
+});
+
+describe('a host and Nimbalyst sync', () => {
+  const NOW = Date.UTC(2026, 11, 24, 12);
+  const sync = (state: HostSyncView['state'], more: Partial<HostSyncView> = {}): HostSyncView => ({ state, on: true, asksBeforeOff: false, devices: false, canAskToJoin: false, keyId: 'k1', ...more });
+  const overSsh: HostWays = { inUse: 'ssh', ssh: { state: 'inUse' }, sync: { state: 'idle' } };
+  const folder: HostRouteFolder = { folderId: 'f1', path: '/srv/app', projectId: 'p1', registering: false };
+  const host = (more: Partial<HostRouteView>): HostRouteView => ({ routeId: 'rh_1', label: 'devbox', sshAlias: 'devbox', status: { state: 'ready' }, folders: [folder], ways: overSsh, sync: null, retryActs: false, ...more });
+  const device = (name: string, more = {}) => ({ key: `key-${name}`, fingerprint: `fp-${name}`, name, kind: 'desktop' as const, addedAt: 1, how: 'ssh' as const, connected: false, thisComputer: false, ...more });
+  const devices = (more: Partial<HostDevicesView> = {}): HostDevicesView => ({ routeId: 'rh_1', devices: [device('Mac', { thisComputer: true }), device('Laptop')], requests: [], code: null, asksBeforeRemoving: false, ...more });
+  const buttons = (route: HostRouteView) => remoteHostCardView(route, null).buttons.map((b) => b.id);
+
+  it('without a line about sync a card is what it was: nothing of ways, devices, codes or requests', () => {
+    const route = host({});
+    const { ways: _ways, sync: _sync, ...before } = route;
+    expect(remoteHostCardView(route, null)).toEqual(remoteHostCardView(before, null));
+    const full = devices({ code: { state: 'expired' }, requests: [{ requestId: 'r', name: 'Tablet', fingerprint: 'f', kind: 'mobile', code: 'K7M-2QX', endsAt: NOW + 1 }] });
+    expect([hostWayRows(route), hostDevicesSection(route, full, NOW), hostRequestBoxes(route, full, NOW), hostSyncConfirm(route, full, { kind: 'turnOff' })]).toEqual([[], null, [], null]);
+  });
+
+  it('marks the way in use, and draws a switch only where main says one stands', () => {
+    const rows = (route: HostRouteView) => hostWayRows(route, NOW).map(({ id, inUse, on }) => [id, inUse, on]);
+    expect(rows(host({ sync: sync('ready') }))).toEqual([['ssh', true, undefined], ['sync', false, true]]);
+    expect(rows(host({ sync: sync('off', { on: false }) }))).toEqual([['ssh', true, undefined], ['sync', false, false]]);
+    expect(rows(host({ sync: sync('signedOut', { on: null }) }))).toEqual([['ssh', true, undefined], ['sync', false, undefined]]);
+    const only: HostWays = { inUse: 'sync', ssh: null, sync: { state: 'inUse' } };
+    expect(rows(host({ sshAlias: null, ways: only, sync: sync('inUse') }))).toEqual([['sync', true, true]]);
+    // Nothing was asked of it yet in this run.
+    expect(rows(host({ ways: null, sync: sync('whenReached') }))).toEqual([['ssh', false, undefined], ['sync', false, true]]);
+  });
+
+  it('a sync problem leaves the card\'s own line and buttons alone while ssh works', () => {
+    const fine = remoteHostCardView(host({ sync: sync('ready') }), null);
+    for (const state of ['cannotBeUsed', 'replacedByCopy', 'offOnHost', 'removed'] as const) {
+      const { line, buttons: shown, action } = remoteHostCardView(host({ sync: sync(state) }), null);
+      expect({ line, shown, action }, state).toEqual({ line: fine.line, shown: fine.buttons, action: undefined });
+    }
+  });
+
+  it('offers Retry on a host that works through sync while ssh waits for a person, as main does something for it', () => {
+    const login: HostWays = { inUse: 'sync', ssh: { state: 'failed', since: NOW, waitsForPerson: true, failure: { code: 'authRefused', message: 'devbox refused the login.', action: 'Check the key.', transient: false } }, sync: { state: 'inUse' } };
+    const waiting = host({ ways: login, sync: sync('inUse') });
+    const facts = { status: waiting.status, folders: waiting.folders };
+    expect(buttons({ ...waiting, retryActs: retryActs({ ...facts, sshWaits: true }) })).toEqual(['retry', 'remove']);
+    expect(buttons({ ...waiting, retryActs: retryActs(facts) })).toEqual(['remove']);
+  });
+
+  it('a host with no ssh that no longer lets this computer in, or has sync off, offers no Retry that would do nothing', () => {
+    const gone = (state: HostSyncView['state']) => host({ sshAlias: null, ways: { inUse: null, ssh: null, sync: { state: 'failed' } }, status: { state: 'unreachable', since: NOW }, sync: sync(state, { on: null, canAskToJoin: state === 'removed' }), retryActs: true });
+    const removed = remoteHostCardView(gone('removed'), null);
+    expect(removed).toMatchObject({ address: 'Through Nimbalyst sync', line: { text: 'devbox no longer allows this computer.', tone: 'problem' }, commands: [], addFolder: null });
+    expect(buttons(gone('removed'))).toEqual(['remove']);
+    const off = remoteHostCardView(gone('offOnHost'), null);
+    expect(off.line.text).toMatch(/^Could not reach devbox since .*\. Nimbalyst sync is off on devbox\.$/);
+    expect(off.commands).toEqual(['nimbalyst-node link']);
+    // One that is only away is still retried.
+    expect(buttons(gone('notAnswering'))).toEqual(['retry', 'remove']);
+    // And folders can be added to a linked host that answers.
+    expect(remoteHostCardView(host({ sshAlias: null, folders: [], sync: sync('inUse') }), null).addFolder).toMatchObject({ enabled: true });
+  });
+
+  it('asks before the switch goes off and before a removal only while main says so, and about the device as it is listed', () => {
+    const route = host({ sync: sync('inUse', { asksBeforeOff: true, devices: true }) });
+    const last = devices({ devices: [device('Mac', { thisComputer: true })], asksBeforeRemoving: true });
+    const remove = { kind: 'removeDevice' as const, key: 'key-Mac', addedAt: 1 };
+    expect(hostSyncConfirm(route, null, { kind: 'turnOff' })?.label).toBe('Turn off');
+    expect(hostSyncConfirm(route, last, remove)).toMatchObject({ label: 'Remove', device: { thisComputer: true } });
+    // ssh came back; another device was let in; the entry was made again.
+    expect(hostSyncConfirm(host({ sync: sync('ready') }), null, { kind: 'turnOff' })).toBeNull();
+    expect(hostSyncConfirm(route, devices(), remove)).toBeNull();
+    expect(hostSyncConfirm(route, last, { ...remove, addedAt: 2 })).toBeNull();
+  });
+
+  it('offers a code or the one that is shown, says nothing of a record the host does not keep, and drops a request that ran out', () => {
+    const route = host({ sync: sync('ready', { devices: true }) });
+    const section = (more: Partial<HostDevicesView>) => hostDevicesSection(route, devices(more), NOW)!;
+    expect(section({})).toMatchObject({ title: 'Devices (2)', changes: null, code: null, addDevice: true });
+    expect(section({ code: { state: 'shown', code: 'nimbalyst-host:1:x', endsAt: NOW + 278_000 } })).toMatchObject({ addDevice: false, code: { state: 'shown', note: expect.stringContaining('Expires in 4:38.') } });
+    expect(section({ code: { state: 'expired' } })).toMatchObject({ addDevice: false, code: { state: 'expired' } });
+    expect(section({ code: { state: 'used', device: 'Laptop', fingerprint: 'fp' } })).toMatchObject({ addDevice: true, code: null });
+    expect(section({ changes: [{ at: 1, what: 'removed', device: 'Tablet', fingerprint: 'fp', how: 'code', by: 'Mac' }] }).changes).toMatchObject([{ text: expect.stringContaining('Mac removed Tablet'), fingerprint: 'fp' }]);
+    const request = { requestId: 'r', name: 'Tablet', fingerprint: 'f', kind: 'desktop' as const, code: 'K7M-2QX' };
+    expect(hostRequestBoxes(route, devices({ requests: [{ ...request, endsAt: NOW + 5_000 }, { ...request, requestId: 'old', endsAt: NOW }] }), NOW).map((box) => box.requestId)).toEqual(['r']);
+    expect([left(NOW + 59_001, NOW), left(NOW - 5, NOW)]).toEqual(['1:00', '0:00']);
+  });
+
+  it('asking to join: what each state offers, and only about its own host', () => {
+    const offered = (state: object, keyId = 'k1') => { const { line, box, buttons: shown } = hostJoinSection('k1', { keyId, name: 'gpu-box', ...state } as HostJoinView, NOW); return [line !== null, box?.code, shown.map((b) => b.label)]; };
+    expect(offered({ state: 'waiting', code: 'K7M-2QX', endsAt: NOW }, 'another')).toEqual([false, undefined, ['Ask to join']]);
+    expect(offered({ state: 'asking' })).toEqual([true, undefined, ['Cancel']]);
+    expect(offered({ state: 'waiting', code: 'K7M-2QX', endsAt: NOW })).toEqual([true, 'K7M-2QX', ['Cancel']]);
+    expect(offered({ state: 'allowed', code: 'K7M-2QX' })).toEqual([true, 'K7M-2QX', ['Yes, connect', 'No']]);
+    expect(offered({ state: 'ended', why: 'expired' })).toEqual([true, undefined, ['Ask again']]);
+    // The host takes no request for an hour.
+    expect(offered({ state: 'ended', why: 'denied' })).toEqual([true, undefined, []]);
+  });
+
+  it('linking: a code is read before anything is sent, and the terminal is named only for a code from one', () => {
+    const about = { kind: 'terminal' as const, name: 'lab-mini', fingerprint: 'fp' };
+    const step = (state: object) => { const { field, cancel, problem } = hostLinkSection({ ...about, ...state } as HostLinkView, null); return [field, cancel, problem !== null]; };
+    expect(hostLinkSection(null, { ok: true, ...about }).box).toMatchObject({ title: 'lab-mini', fingerprint: 'fp', note: expect.stringContaining('terminal') });
+    expect(hostLinkSection(null, { ok: true, ...about, kind: 'invite' }).box).toEqual({ title: 'lab-mini', fingerprint: 'fp' });
+    expect(hostLinkSection(null, { ok: false, why: 'otherServer', server: 'sync.example.com' }).problem).toContain('nothing was sent');
+    expect(step({ state: 'waitingForHost', endsAt: NOW })).toEqual([false, true, false]);
+    expect(step({ state: 'answerInTerminal', thisComputer: { name: 'Mac', fingerprint: 'fp2' } })).toEqual([false, true, false]);
+    expect(step({ state: 'saving' })).toEqual([false, false, false]);
+    expect(step({ state: 'ended', why: 'codeRefused' })).toEqual([true, false, true]);
   });
 });

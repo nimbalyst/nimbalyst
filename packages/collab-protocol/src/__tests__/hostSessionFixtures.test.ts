@@ -270,7 +270,7 @@ const fixtures: Record<string, unknown> = {
     result: {
       hostId: 'host_1', hostName: 'devbox', noisePublicKey: 'BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY', fingerprint: 'AAAA-AAAA-AAAA-AAA6',
       signingPublicKey: 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc', signingFingerprint: 'AAAA-AAAA-AAAA-AAA7', keyId: '08'.repeat(16), bindingSignature: `${'CQkJ'.repeat(21)}CQ`,
-      relay: { on: true, origin: 'https://relay.example.test', state: 'stopped', detail: 'relay-key.json is missing.' } satisfies Exhaustive<HostRelayIdentity['relay']>,
+      relay: { on: true, origin: 'https://relay.example.test', state: 'stopped', code: 'replacedByCopy', detail: 'Another computer that has a copy of this host\'s files took its place. Stop that one, then restart this host.' } satisfies Exhaustive<HostRelayIdentity['relay']>,
     },
   } satisfies Reply<HostRelayIdentity>,
   'setRelay.json': { type: 'setRelay', reqId: 'r41', on: true, origin: 'https://relay.example.test' } satisfies Client<'setRelay'>,

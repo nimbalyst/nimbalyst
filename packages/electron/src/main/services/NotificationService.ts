@@ -45,6 +45,8 @@ export interface NotificationOptions {
   workspacePath: string;  // REQUIRED: stable identifier for routing
   sourceLabel?: string;
   provider?: string;
+  /** For something that belongs to no project: a click opens this page of the app's settings. `workspacePath` is then only where it was raised from, and may be empty. */
+  openSettings?: { category: 'remote-hosts' };
   /**
    * Agent/user-attention notifications can opt out of focus suppression while
    * still respecting the user's OS notification setting.
@@ -227,6 +229,9 @@ class NotificationService {
       // Track notification
       if (options.sessionId) {
         this.activeNotifications.set(options.sessionId, notification);
+      } else if (options.openSettings) {
+        // Kept so that its click still has a listener.
+        this.activeNotifications.set(`settings:${options.openSettings.category}`, notification);
       }
 
       return await new Promise<NotificationResult>((resolve) => {
@@ -405,6 +410,11 @@ class NotificationService {
     //   workspacePath: options.workspacePath,
     // });
 
+    if (options.openSettings) {
+      this.openSettingsPage(options.openSettings.category);
+      return;
+    }
+
     // REQUIRED: workspacePath must be provided - sessions are tied to workspaces
     if (!options.workspacePath) {
       logger.main.error('[NotificationService] Ignoring notification click without a workspacePath', {
@@ -465,6 +475,19 @@ class NotificationService {
     } catch (error) {
       logger.main.error('[NotificationService] Failed to deliver notification click to the renderer:', error);
     }
+  }
+
+  /** The settings live in a project window, whichever one: the one used last. */
+  private openSettingsPage(category: string): void {
+    const window = getMostRecentlyFocusedWorkspaceWindow();
+    if (!window || window.isDestroyed()) {
+      logger.main.warn('[NotificationService] No project window to open settings in', { category });
+      return;
+    }
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+    window.webContents.send('open-settings-command', { category, scope: 'application', timestamp: Date.now() });
   }
 
   /**

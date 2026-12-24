@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('@nimbalyst/runtime/ui/icons/MaterialSymbol', () => ({ MaterialSymbol: ({ icon }: { icon: string }) => <span data-icon={icon} /> }));
 import { store } from '@nimbalyst/runtime/store';
 import { HostSessionGroups } from '../HostSessionGroups';
-import { refreshHostListProblem, initRemoteHostListeners } from '../../../store/listeners/remoteHostListeners';
-import { hostListProblemAtom, hostGroupExpandedAtom, hostIntentsAtom, hostRouteActionAtom, hostRouteIdsAtom, hostSessionItemAtom, hostSessionListAtom, selectedHostSessionAtom } from '../../../store/atoms/hostSessions';
+import { refreshAccountSync, refreshHostListProblem, initRemoteHostListeners } from '../../../store/listeners/remoteHostListeners';
+import { accountSyncAtom, hostDeviceNoticesAtom, hostDevicesAtom, NO_ACCOUNT_SYNC, hostListProblemAtom, hostGroupExpandedAtom, hostIntentsAtom, hostRouteActionAtom, hostRouteIdsAtom, hostSessionItemAtom, hostSessionListAtom, selectedHostSessionAtom } from '../../../store/atoms/hostSessions';
 import { acquireRemoteSession } from '../../../store/listeners/remoteSessionViews';
 import { dispatchHostCards, hostCardsAtom } from '../../../store/atoms/hostCardsStore';
 import { EMPTY_HOST_CARDS } from '../../UnifiedAI/hostCards';
@@ -58,6 +58,7 @@ beforeEach(() => {
       if (channel === 'remote-hosts:status-changed') statusListener = listener;
       if (channel === 'remote-hosts:removed') removedListener = listener;
       return () => {
+        if (channelListeners.get(channel) === listener) channelListeners.delete(channel);
         if (channel === 'remote-hosts:status-changed') statusListener = null;
         if (channel === 'remote-hosts:removed') removedListener = null;
       };
@@ -459,6 +460,40 @@ describe('host groups in the session list', () => {
     reply.resolve('notSaved');
     await asked;
     expect(store.get(hostListProblemAtom)).toBeNull();
+  });
+
+  it('about Nimbalyst sync: an older answer never replaces what main said since, an outcome from an earlier visit is put away, and nothing outlives its host or the listeners', async () => {
+    const view = { ...NO_ACCOUNT_SYNC, unknown: undefined, available: true };
+    const asking = deferred<unknown>();
+    const ended = { ...view, join: { keyId: 'k', name: 'box', state: 'ended', why: 'denied' } };
+    handlers['remote-hosts:list'] = () => [route];
+    handlers['remote-hosts:sync'] = ((input: { look?: boolean }) => (input.look ? asking.promise : ended)) as never;
+    stopListeners = initRemoteHostListeners();
+    await waitFor(() => expect(store.get(hostRouteIdsAtom)).toEqual(['rh_1']));
+    const asked = refreshAccountSync();
+    // Put away first; then the service and the hosts are asked, and that answer is still out.
+    await waitFor(() => expect(calls.at(-1)).toEqual(['remote-hosts:sync', { look: true }]));
+    expect(channels()).toContain('remote-hosts:cancel-join');
+    const newer = { ...view, hosts: [{ keyId: 'k2', name: 'gpu-box', fingerprint: 'fp' }] };
+    channelListeners.get('remote-hosts:sync-changed')!(newer);
+    asking.resolve({ ...view, available: false });
+    await asked;
+    expect(store.get(accountSyncAtom)).toEqual(newer);
+
+    const devices = (routeId: string) => ({ routeId, devices: [], requests: [], code: null, asksBeforeRemoving: false });
+    channelListeners.get('remote-hosts:devices-changed')!(devices('rh_1'));
+    channelListeners.get('remote-hosts:devices-changed')!(devices('rh_gone'));
+    expect(known(hostDevicesAtom as never)).toEqual(['rh_1']);
+    removedListener!({ routeId: 'rh_1' });
+    expect(known(hostDevicesAtom as never)).toEqual([]);
+    channelListeners.get('remote-hosts:device-notice')!({ routeId: 'rh_1', label: 'lab', what: 'added', device: 'Laptop', fingerprint: 'fp' });
+    expect(store.get(hostDeviceNoticesAtom)).toHaveLength(1);
+    stopListeners();
+    stopListeners = () => {};
+    expect(store.get(accountSyncAtom)).toEqual(NO_ACCOUNT_SYNC);
+    expect(store.get(hostDeviceNoticesAtom)).toEqual([]);
+    // Nobody is left on any channel to put something back.
+    expect([...channelListeners.keys()].filter((channel) => channel.startsWith('remote-hosts:'))).toEqual([]);
   });
 
   it('with no host configured, asks main once, subscribes to status, and renders nothing', async () => {

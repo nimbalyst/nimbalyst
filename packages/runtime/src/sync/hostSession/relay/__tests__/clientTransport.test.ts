@@ -103,6 +103,25 @@ describe('choosing among candidates', () => {
     expect(hosts.flatMap((host) => host.pipes).filter((pipe) => !pipe.closed)).toHaveLength(kept ? 1 : 0);
   });
 
+  it('says as a code why a host would not have it, and opens with the hello of a client that takes device changes', async () => {
+    const l = lab();
+    const host = l.host();
+    await l.clock.run(1_000);
+    const c = l.client({ extra: { accepts: ['devices.v1'] } });
+    await l.clock.run(50);
+    c.client.start();
+    await l.clock.run(2_000);
+    // One hello: the client's own was answered with what the transport's brought, which needs the two to be the same.
+    expect(host.received.filter((frame) => frame.type === 'hello')).toEqual([expect.objectContaining({ accepts: ['devices.v1'] })]);
+    expect(c.client.status().state).toBe('ready');
+
+    const stranger = l.client({ identity: RelayKeyPair.generate(), device: 'desktop-2' });
+    await l.clock.run(50);
+    stranger.client.start();
+    await l.clock.run(2_000);
+    expect(stranger.client.status()).toMatchObject({ lastFailure: { code: 'hostRefused', refusal: 'notAllowed' } });
+  });
+
   it('a second machine that opens and then says nothing does not hold up the one that answered', async () => {
     const l = lab();
     const host = l.host();

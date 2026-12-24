@@ -23,6 +23,7 @@ import { createCommitNotifier, createPromptIdStamps, stampingPromptIds, withComm
 import { createLocalHost } from '../../../../../../node/src/serve/startLocalHost';
 
 type HostRunTurn = Parameters<typeof createLocalHost>[0]['runTurn'];
+type HostParts = Parameters<typeof createLocalHost>[0];
 
 /** One question, answered while its turn runs. */
 class LabQuestion implements LiveDecisionHandle {
@@ -62,17 +63,17 @@ export interface LabTurn { sessionId: string; prompt: string; outcome?: 'complet
  * Pass `directory` (already registered for cleanup) so nothing is allocated
  * before its cleanup exists. Whatever this allocated is released if it fails.
  */
-export async function startLocalHostLab(options: { directory?: string } = {}) {
+export async function startLocalHostLab(options: { directory?: string; relay?(stateDir: string, host: { hostId: string; hostName: string }): ReturnType<NonNullable<HostParts['relay']>> } = {}) {
   const directory = options.directory ?? mkdtempSync(join(tmpdir(), 'nimbalyst-host-lab-'));
   try {
-    return await startLabIn(directory);
+    return await startLabIn(directory, options.relay);
   } catch (error) {
     if (!options.directory) rmSync(directory, { recursive: true, force: true });
     throw error;
   }
 }
 
-async function startLabIn(directory: string) {
+async function startLabIn(directory: string, relay?: NonNullable<Parameters<typeof startLocalHostLab>[0]>['relay']) {
   const stateDir = join(directory, 'state');
   mkdirSync(stateDir, { mode: 0o700, recursive: true });
   const projectDir = join(directory, 'project');
@@ -119,8 +120,10 @@ async function startLabIn(directory: string) {
         return { id };
       },
       runTurn,
+      ...(relay ? { relay: (self) => relay(stateDir, self) } : {}),
     });
     await host.recover();
+    host.relay?.start((pipe, origin) => host.attach(pipe, origin));
   } catch (error) {
     db.close();
     throw error;
@@ -137,7 +140,7 @@ async function startLabIn(directory: string) {
     const open = () => {
       const pair = createMemoryPipePair();
       pairs.push(pair);
-      host.attach(pair.host);
+      host.attach(pair.host, { route: 'local' });
       const frames: Array<{ type: string; sessionId?: string }> = [];
       received.push(frames);
       pair.host.onFrame((frame) => frames.push({ type: frame.type, ...(typeof (frame as { sessionId?: unknown }).sessionId === 'string' ? { sessionId: (frame as { sessionId: string }).sessionId } : {}) }));
@@ -192,6 +195,7 @@ async function startLabIn(directory: string) {
       if (stopped) return;
       stopped = true;
       await host.shutdown();
+      await host.relay?.close();
       db.close();
       if (remove) rmSync(directory, { recursive: true, force: true });
     },
