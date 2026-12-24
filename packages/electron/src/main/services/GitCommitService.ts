@@ -1,6 +1,6 @@
 import { execFile } from 'child_process';
 import log from 'electron-log/main';
-import { existsSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs';
+import { copyFileSync, existsSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'fs';
 import { isAbsolute, join, relative, resolve, sep } from 'path';
 import type { SimpleGit } from 'simple-git';
 import { createGit } from './gitClient';
@@ -226,9 +226,45 @@ function literalPathspecArgs(tempIndexPath: string | undefined, paths: string[])
 }
 
 /**
+ * Seed the private index with exactly HEAD's tree, starting from a copy of the
+ * real index. The copy carries git's stat cache, so `git commit` can tell that a
+ * file is untouched without opening it. `read-tree HEAD` alone starts without
+ * one: every commit then re-read all tracked files, and on Windows those reads
+ * come back from the recursive watcher as file changes (libuv/libuv#5449).
+ *
+ * `--reset` replaces whatever another process has staged, so only HEAD's tree is
+ * left. The copy keeps the real index's time, rounded down, because git compares
+ * file times against it to catch an edit made within the same clock tick. When
+ * the copy cannot be used, the plain form gives the same tree, only slower.
+ *
+ * The copy also carries assume-unchanged and skip-worktree marks, and `git add`
+ * passes over marked files. A proposal that selects one takes the plain form.
+ */
+async function seedTempIndexFromHead(
+  stagingGit: SimpleGit,
+  gitDir: string,
+  tempIndexPath: string,
+  selectedFiles: string[]
+): Promise<void> {
+  const realIndexPath = join(gitDir, 'index');
+  try {
+    const { atimeMs, mtimeMs } = statSync(realIndexPath);
+    copyFileSync(realIndexPath, tempIndexPath);
+    utimesSync(tempIndexPath, atimeMs / 1000, Math.floor(mtimeMs) / 1000);
+    await stagingGit.raw(['read-tree', '--reset', 'HEAD']);
+    const tagged = await stagingGit.raw(['--literal-pathspecs', 'ls-files', '-v', '-z', '--', ...selectedFiles]);
+    if (/(?:^|\0)[Sa-z] /.test(tagged)) throw new Error('a selected file is marked to be skipped');
+  } catch (error) {
+    log.warn('[git:commit] Could not start from the existing index; this commit reads every tracked file:', error);
+    rmSync(tempIndexPath, { force: true });
+    await stagingGit.raw(['read-tree', 'HEAD']);
+  }
+}
+
+/**
  * Paths staged in the given index relative to HEAD. Compares index against HEAD
- * only — never the worktree — because the temp index is built by `read-tree`
- * and so carries no stat cache; a full `git status` would re-hash the entire
+ * only — never the worktree — because the temp index can lack a stat cache (see
+ * `seedTempIndexFromHead`); a full `git status` would then re-hash the entire
  * checkout on every commit.
  */
 async function readStagedPaths(git: SimpleGit, repoHasCommits: boolean): Promise<string[]> {
@@ -568,7 +604,8 @@ export async function executeGitCommit(
 
         // Seed the private index from HEAD so the commit carries the whole tree,
         // not just the proposal's files.
-        await stagingGit.raw(repoHasCommits ? ['read-tree', 'HEAD'] : ['read-tree', '--empty']);
+        if (repoHasCommits) await seedTempIndexFromHead(stagingGit, gitDir, tempIndexPath, filesToStageRelative);
+        else await stagingGit.raw(['read-tree', '--empty']);
 
         // log.info(`${logContext} Staging files (raw): ${filesToStage.join(', ')}`);
         // log.info(`${logContext} Staging files (git-relative): ${filesToStageRelative.join(', ')}`);
