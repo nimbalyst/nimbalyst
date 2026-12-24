@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- A binary file without its own viewer shows a warning instead of opening as text, where a save could overwrite it. This also applies to text with NUL characters near its start and to text files over 256 MB.
 - A Claude background agent that is resumed after it stopped counts as running again, so the session waits for it and a follow-up message reaches the same Claude process.
 - The transcript keeps its position when a message above grows or shrinks, or when a Mermaid diagram is drawn again after scrolling back to it.
 - A page button set to a Claude model starts its session with Claude.

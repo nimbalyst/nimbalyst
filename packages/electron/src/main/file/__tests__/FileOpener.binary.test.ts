@@ -1,15 +1,20 @@
 // @vitest-environment node
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 // `fs` is mocked below; the files the binary checks sniff are real.
-import { mkdir, mkdtemp, rm, truncate, writeFile } from 'fs/promises';
+import { mkdir, mkdtemp, open as openHandle, rm, truncate, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
 const { read, window, states } = vi.hoisted(() => ({
-  read: vi.fn(() => 'text content'),
+  read: vi.fn((_path: string, encoding?: string): string | Buffer =>
+    encoding ? 'text content' : Buffer.from('text content')),
   window: { isDestroyed: () => false, setRepresentedFilename: vi.fn() },
   states: new Map(),
 }));
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  return { ...actual, open: vi.fn(actual.open) };
+});
 vi.mock('electron', () => ({ BrowserWindow: {}, dialog: {} }));
 vi.mock('fs', () => ({ existsSync: () => true, readFileSync: read }));
 vi.mock('../../window/WindowManager', () => ({
@@ -88,7 +93,7 @@ describe('opening streamed video files', () => {
 
   it('still loads text content', async () => {
     expect(await open('note.md')).toMatchObject({ content: 'text content' });
-    expect(read).toHaveBeenCalledExactlyOnceWith('note.md', 'utf-8');
+    expect(read).toHaveBeenCalledExactlyOnceWith('note.md');
   });
 
   it('rejects an MP4 without a registered editor', async () => {
@@ -138,6 +143,20 @@ describe('detectNonTextFile', () => {
     expect(await detectNonTextFile(join(dir, 'missing.bin'))).toBeNull();
     await mkdir(join(dir, 'folder'));
     expect(await detectNonTextFile(join(dir, 'folder'))).toBeNull();
+  });
+
+  it('does not call a file text when the check itself fails, then judges it once it can be read', async () => {
+    const bin = await file('busy.bin', patternedBinary());
+    const busy = Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    const close = vi.fn(async () => {});
+
+    vi.mocked(openHandle).mockRejectedValueOnce(busy);
+    expect(await detectNonTextFile(bin)).toBe('unreadable');
+    vi.mocked(openHandle).mockResolvedValueOnce({ stat: vi.fn().mockRejectedValue(busy), close } as any);
+    expect(await detectNonTextFile(bin)).toBe('unreadable');
+    expect(close).toHaveBeenCalledOnce();
+
+    expect(await detectNonTextFile(bin)).toBe('binary');
   });
 });
 
@@ -196,10 +215,17 @@ describe('opening binary and oversized files', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it('decodes UTF-16 by its byte-order mark instead of opening it as garbage', async () => {
+    const bytes = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('héllo\n', 'utf16le')]);
+    const utf16 = await file('open-utf16.txt', bytes);
+    read.mockReturnValueOnce(bytes);
+    expect(await open(utf16)).toMatchObject({ content: 'héllo\n' });
+  });
+
   it('still opens UTF-8 text with non-ASCII, images and binary files with a custom editor', async () => {
     const notes = await file('open-notes.md', '# Café — 日本語\n');
     expect(await open(notes)).toMatchObject({ filePath: notes, content: 'text content' });
-    expect(read).toHaveBeenCalledExactlyOnceWith(notes, 'utf-8');
+    expect(read).toHaveBeenCalledExactlyOnceWith(notes);
     const png = await file('open-shot.png', PNG_HEAD);
     await expect(open(png)).resolves.toMatchObject({ filePath: png });
     registerFileExtension('.sqlite');

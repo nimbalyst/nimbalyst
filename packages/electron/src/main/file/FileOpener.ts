@@ -25,7 +25,8 @@ import {
   documentServices
 } from '../window/WindowManager';
 import { startFileWatcher } from './FileWatcher';
-import { getTextOpenRefusal } from './textFileGuard';
+import { getTextOpenRefusal, hasNonTextViewer } from './textFileGuard';
+import { decodeTextFileBuffer } from '../utils/textEncoding';
 import { addWorkspaceRecentFile } from '../utils/store';
 import { AnalyticsService } from '../services/analytics/AnalyticsService';
 import { logger } from '../utils/logger';
@@ -193,7 +194,10 @@ export async function openFile(options: OpenFileOptions): Promise<OpenFileResult
   // Read file content
   let content: string;
   try {
-    content = isStreamedVideo(filePath) ? '' : readFileSync(filePath, 'utf-8');
+    if (isStreamedVideo(filePath)) content = '';
+    // A viewer reads its own bytes; guessing an encoding for them is wasted work.
+    else if (hasNonTextViewer(filePath)) content = readFileSync(filePath, 'utf-8');
+    else content = decodeTextFileBuffer(readFileSync(filePath)).content;
   } catch (error) {
     console.error('[FileOpener] Failed to read file:', error);
     throw new Error(`Failed to read file: ${filePath}`);

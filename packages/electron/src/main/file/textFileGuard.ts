@@ -16,7 +16,7 @@ export const MAX_TEXT_FILE_BYTES = 256 * 1024 * 1024;
 /** How much of the file's start is checked for NUL bytes (git checks 8000). */
 const SNIFF_BYTES = 8 * 1024;
 
-export type NonTextReason = 'binary' | 'too-large';
+export type NonTextReason = 'binary' | 'too-large' | 'unreadable';
 
 // Both separators on every platform, so a Windows path reads the same in tests.
 function fileName(filePath: string): string {
@@ -38,25 +38,29 @@ function looksBinary(head: Buffer): boolean {
 }
 
 /**
- * Reads at most the first 8 KB. A path that cannot be opened or read (missing,
- * a folder, no permission) returns null, so the caller's own read reports it
- * the way it did before.
+ * Reads at most the first 8 KB. A missing path or a folder returns null, so the
+ * caller's own read reports it. Any other failure is 'unreadable': it can be
+ * brief (a locked file), and the caller's read right after it could succeed and
+ * open a binary file as text.
  */
 export async function detectNonTextFile(filePath: string): Promise<NonTextReason | null> {
   let handle;
   try {
     handle = await open(filePath, 'r');
-  } catch {
-    return null;
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    return code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR' ? null : 'unreadable';
   }
   try {
-    const { size } = await handle.stat();
+    const stats = await handle.stat();
+    if (stats.isDirectory()) return null;
+    const { size } = stats;
     if (size > MAX_TEXT_FILE_BYTES) return 'too-large';
     const head = Buffer.alloc(Math.min(size, SNIFF_BYTES));
     const { bytesRead } = await handle.read(head, 0, head.length, 0);
     return looksBinary(head.subarray(0, bytesRead)) ? 'binary' : null;
   } catch {
-    return null;
+    return 'unreadable';
   } finally {
     await handle.close().catch(() => undefined);
   }
@@ -68,6 +72,9 @@ export function hasNonTextViewer(filePath: string): boolean {
 }
 
 export function textOpenRefusalMessage(filePath: string, reason: NonTextReason): string {
+  if (reason === 'unreadable') {
+    return `Cannot open ${fileName(filePath)}. It could not be read. Check that it is not locked and that you have permission to read it.`;
+  }
   return reason === 'binary'
     ? `Cannot open ${fileName(filePath)}. It is a binary file, which Nimbalyst cannot show as text.`
     : `Cannot open ${fileName(filePath)}. It is larger than ${MAX_TEXT_FILE_BYTES / 1024 / 1024} MB, too large to show as text.`;
