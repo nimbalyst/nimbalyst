@@ -86,6 +86,19 @@ beforeEach(() => {
 describe('start session button host', () => {
   const request = { label: 'Draft\nnotes', prompt: 'Summarize.', pagePath: TEAM_PAGE };
 
+  it('keeps the Claude selection when the catalog resolves it to a bare SDK model name', async () => {
+    const id = 'claude-code:opus';
+    const row = { id, provider: 'claude-code', name: 'Claude Agent · Opus 5.6', resolvedModelId: 'claude-opus-5-6' };
+    window.electronAPI.aiGetModels = async () => ({
+      success: true, models: [row], grouped: { 'claude-code': [row] },
+    });
+    const resolved = await resolveSessionFromButton({ ...request, model: id });
+    if (!resolved.ok) throw new Error(resolved.error);
+    expect(resolved.launch).toMatchObject({ model: id, modelName: row.name });
+    await startSessionFromButton(resolved.launch);
+    expect(state.set).toHaveBeenCalledWith(atoms.createSession, expect.objectContaining({ model: id }));
+  });
+
   it('reviews and launches the same concrete model for a versionless action button', async () => {
     const id = 'openai-codex:gpt-sol';
     const resolvedModelId = 'openai-codex:gpt-6.2-sol';
