@@ -1,4 +1,5 @@
 import { isUtf8 } from 'node:buffer';
+import { readFileSync } from 'node:fs';
 import * as chardet from 'chardet';
 
 /**
@@ -67,4 +68,14 @@ export function decodeTextFileBuffer(buffer: Buffer): DecodedText {
   const detected = chardet.detect(buffer.subarray(firstNonAscii, firstNonAscii + CHARDET_SAMPLE_BYTES));
   const encoding = (detected && CHARDET_TO_NODE[detected]) || 'utf8';
   return { content: buffer.toString(encoding), encoding };
+}
+
+/**
+ * Read a text file the way the editor's open path does. Anything compared with
+ * what an editor loaded (the save conflict check, the recovery snapshot) must
+ * read through here: a plain UTF-8 read of a file with a byte-order mark, or of
+ * a UTF-16 or Latin-1 file, never equals the decoded text the editor holds.
+ */
+export function readDecodedTextFileSync(filePath: string): string {
+  return decodeTextFileBuffer(readFileSync(filePath)).content;
 }
