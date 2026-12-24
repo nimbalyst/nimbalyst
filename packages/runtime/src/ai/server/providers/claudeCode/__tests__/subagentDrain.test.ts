@@ -20,6 +20,73 @@ import {
 } from '../subagentDrain';
 import { adoptAcknowledgedLaunch, applySystemTaskChunk, recordBackgroundEvidence, type TrackedSystemTask } from '../systemTaskChunks';
 
+describe('resumed Claude agents', () => {
+  function stream() {
+    const tasks = new Map<string, TrackedSystemTask>();
+    const notifications: Parameters<typeof applySystemTaskChunk>[0]['notifications'] = [];
+    const send = (subtype: string, run_id?: string, extra: Record<string, unknown> = {}) =>
+      applySystemTaskChunk({ tasks, notifications, draining: false, graceExpired: false, subtype,
+        chunk: { task_id: 'agent', run_id, ...extra } });
+    const start = (run?: string) => send('task_started', run, { task_type: 'local_agent', is_backgrounded: true });
+    const finish = (run?: string) => send('task_notification', run, { status: 'completed', summary: run });
+    return { tasks, notifications, send, start, finish };
+  }
+
+  it('waits for each distinct run and discards stale progress, stops and starts', () => {
+    const { tasks, notifications, send, start, finish } = stream();
+    start('a');
+    finish('a');
+    start('b');
+    send('task_progress', 'b', { usage: { tool_uses: 3 } });
+    send('task_progress', 'a', { usage: { tool_uses: 8 } });
+    send('task_updated', 'a', { patch: { status: 'killed' } });
+    send('task_notification', 'a', { status: 'stopped' });
+    start('a');
+    expect(tasks.get('agent')).toMatchObject({ status: 'running', toolCount: 3 });
+    finish('b');
+    finish('b');
+    start('b');
+    start('a');
+    expect(hasRunningTasks(tasks.values())).toBe(false);
+    expect(notifications.map(n => n.summary)).toEqual(['a', 'b']);
+  });
+
+  it('does not revive an orphan on a duplicate start without a run id', () => {
+    const { tasks, send, start } = stream();
+    send('task_notification', undefined, { status: 'stopped', reason: 'worker_restart' });
+    start();
+    expect(tasks.get('agent')?.status).toBe('stopped');
+  });
+
+  it('holds a second stop that beats its start after a worker restart', () => {
+    const { tasks, send, start, notifications } = stream();
+    send('task_notification', undefined, { status: 'stopped', reason: 'worker_restart' });
+    send('task_notification', 'b', { status: 'stopped', summary: 'b' });
+    send('task_notification', 'a', { status: 'stopped', summary: 'stale' });
+    expect(notifications).toHaveLength(0);
+    start('b');
+    start('b');
+    expect(hasRunningTasks(tasks.values())).toBe(false);
+    expect(notifications.map(n => n.summary)).toEqual(['b']);
+  });
+
+  it('does not mistake a reordered end for a restart, or revive a legacy duplicate', () => {
+    const { tasks, start, finish, notifications } = stream();
+    start('a');
+    finish('a');
+    finish('b');
+    start('b');
+    start('b');
+    expect(hasRunningTasks(tasks.values())).toBe(false);
+    expect(notifications.map(n => n.summary)).toEqual(['a', 'b']);
+    const legacy = stream();
+    legacy.start();
+    legacy.finish();
+    legacy.start();
+    expect(hasRunningTasks(legacy.tasks.values())).toBe(false);
+  });
+});
+
 describe('shouldSettleTaskFromToolResult', () => {
   it('keeps a shell running only for its own launch acknowledgement', () => {
     const task = { taskId: 'shell-1', taskType: 'local_bash', status: 'running' };

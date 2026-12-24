@@ -1826,6 +1826,60 @@ describe('ClaudeCodeProvider.sendMessage chunk sequence', () => {
     expect(JSON.stringify(stubsOf(provider).logAgentMessage.mock.calls)).toContain('closed the Claude Code process');
   });
 
+  it('keeps a resumed agent on the live query across a follow-up after a worker restart', async () => {
+    const { provider } = await makeProvider();
+    const live = liveQuery();
+    queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      live.attach(prompt);
+      return live.query;
+    });
+    const idleMessages: Array<{ message: string }> = [];
+    provider.on('teammate:messageWhileIdle', (payload) => idleMessages.push(payload));
+    const stopped = { type: 'system', subtype: 'task_notification', task_id: 'agent',
+      reason: 'worker_restart', status: 'stopped', summary: 'OLD_STOP' };
+    live.send(
+      INIT_CHUNK, stopped,
+      { type: 'assistant', message: { id: 'resume', content: [
+        { type: 'tool_use', id: 'resume-agent', name: 'SendMessage', input: { to: 'agent', message: 'continue' } },
+      ] } },
+      { type: 'system', subtype: 'task_started', task_id: 'agent', task_type: 'local_agent',
+        run_id: 'new', is_backgrounded: true, tool_use_id: 'resume-agent', description: 'resumed agent' },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'resume-agent',
+        content: JSON.stringify({ success: true, resumedAgentId: 'agent' }) }] } },
+      LEAD_RESULT,
+    );
+    const first: StreamChunk[] = [];
+    const firstTurn = runTurn(provider, 'resume agent', (chunk) => first.push(chunk));
+    await waitFor(() => first.some((chunk) => chunk.type === 'complete'));
+    expect(provider.canAcceptFollowUpDuringDrain()).toBe(true);
+
+    const second: StreamChunk[] = [];
+    const secondTurn = runTurn(provider, 'follow up', (chunk) => second.push(chunk));
+    await waitFor(() => live.prompts.length === 2);
+    const uuid = (live.prompts[1] as { uuid: string }).uuid;
+    await firstTurn;
+    live.send(stopped, { ...assistantText('msg_2', 'FOLLOWUP_OK'), user_message_uuid: uuid },
+      { ...LEAD_RESULT, user_message_uuid: uuid });
+    await waitFor(() => second.some((chunk) => chunk.type === 'complete'));
+    expect(provider.canAcceptFollowUpDuringDrain()).toBe(true);
+    expect(live.promptStreamEnded).toBe(false);
+    expect(idleMessages).toHaveLength(0);
+
+    live.send({ type: 'system', subtype: 'task_notification', task_id: 'agent',
+      run_id: 'new', status: 'completed', summary: 'RESUMED_DONE' },
+      INIT_CHUNK, assistantText('msg_own', 'CLI_OWN_TURN'));
+    await waitFor(() => idleMessages.length === 1);
+    expect(idleMessages[0].message).toContain('RESUMED_DONE');
+    expect(idleMessages[0].message).not.toContain('OLD_STOP');
+    const wake = runTurn(provider, idleMessages[0].message);
+    await secondTurn;
+    live.send(LEAD_RESULT);
+    expect((await wake).filter((chunk) => chunk.type === 'text').map((chunk) => chunk.content)).toEqual(['CLI_OWN_TURN']);
+    expect(live.prompts).toHaveLength(2);
+    expect(queryMock).toHaveBeenCalledTimes(1);
+    expect(idleMessages).toHaveLength(1);
+  });
+
   // A follow-up used to wait for every background task once any one had settled.
   it('takes a follow-up onto the live query after one of two background tasks settled', async () => {
     const { provider } = await makeProvider();
