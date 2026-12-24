@@ -14,6 +14,7 @@
 
 import type { JSX } from 'react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { shortcutKey } from '@nimbalyst/runtime/utils/shortcutKey';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { useFloating, offset, flip, shift, FloatingPortal, autoUpdate } from '@floating-ui/react';
 import { windowControlsClearance } from '@nimbalyst/runtime/ui/floating/windowControlsClearance';
@@ -207,7 +208,7 @@ export function TrackerInboxView({
       return;
     }
 
-    switch (event.key.toLowerCase()) {
+    switch (shortcutKey(event).toLowerCase()) {
       case 'j':
         event.preventDefault();
         setFocusedIndex(Math.min(focusedIndex + 1, queue.length - 1));

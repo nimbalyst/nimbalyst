@@ -45,6 +45,7 @@ import {
   type CanvasAwarenessEntry,
   type CanvasAwarenessPatch,
 } from './canvasBinding';
+import { shortcutKey } from '../utils/shortcutKey';
 import { canvasCollabCodec } from './canvasCollabCodec';
 import {
   canvasPanelStateKey,
@@ -422,7 +423,7 @@ export function CanvasEditor({ host }: EditorHostProps): ReactElement {
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
       const binding = bindingRef.current;
       if (!binding || readOnly) return;
-      const key = event.key.toLowerCase();
+      const key = shortcutKey(event).toLowerCase();
       const accel = event.metaKey || event.ctrlKey;
       // Ctrl+Y is redo everywhere Windows conventions apply, and costs nothing
       // to honour on the other platforms.

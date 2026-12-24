@@ -5,6 +5,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { Provider, createStore } from 'jotai';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AIInput } from '../AIInput';
+import { store as appStore } from '@nimbalyst/runtime/store';
+import { settingAtom } from '../../../store/atoms/settingAtomFamily';
 import { sessionHasPendingInteractivePromptAtom } from '../../../store/atoms/sessions';
 import { DEFAULT_DICTATION_SETTINGS } from '../../../../shared/dictation';
 import { dictationSettingsAtom } from '../../../store/atoms/dictation';
@@ -180,5 +182,34 @@ describe('dictation in the agent input', () => {
     // Stopping must not strip the partial out of the text that was just sent.
     expect(input.value).toBe('fix the bug now');
     vi.restoreAllMocks();
+  });
+});
+
+describe('chords on a Russian layout', () => {
+  it.each([['я', 'Я'], ['z', 'Z']])('undoes with Ctrl+%s and redoes with Ctrl+Shift+%s', (key, shifted) => {
+    const { input } = setup();
+    fireEvent.change(input, { target: { value: 'original edited' } });
+    fireEvent.keyDown(input, { key, code: 'KeyZ', ctrlKey: true });
+    expect(input.value).toBe('original');
+    fireEvent.keyDown(input, { key: shifted, code: 'KeyZ', ctrlKey: true, shiftKey: true });
+    expect(input.value).toBe('original edited');
+  });
+
+  it('pastes as text with Ctrl+Shift+V, and not while that is turned off', async () => {
+    const { input } = setup();
+    const readClipboard = vi.fn(async () => ({ text: 'pasted' }));
+    Object.assign((window as unknown as { electronAPI: object }).electronAPI, { readClipboard });
+    const pressPaste = () => fireEvent.keyDown(input, { key: 'М', code: 'KeyV', ctrlKey: true, shiftKey: true });
+    appStore.set(settingAtom('keyboard.disabledShortcuts'), ['edit.pasteAsText']);
+    try {
+      // fireEvent returns false when the handler prevented the default.
+      expect(pressPaste()).toBe(true);
+      expect(readClipboard).not.toHaveBeenCalled();
+    } finally {
+      appStore.set(settingAtom('keyboard.disabledShortcuts'), []);
+    }
+    await act(async () => { expect(pressPaste()).toBe(false); });
+    expect(readClipboard).toHaveBeenCalledTimes(1);
+    expect(input.value).toContain('pasted');
   });
 });

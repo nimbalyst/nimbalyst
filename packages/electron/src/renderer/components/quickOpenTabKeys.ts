@@ -1,8 +1,9 @@
+import { shortcutKey } from '@nimbalyst/runtime/utils/shortcutKey';
 import { isShortcutDisabled, type ShortcutId } from '../../shared/shortcutRegistry';
 
 export type QuickOpenKeyTab = 'projects' | 'in-files' | 'prompts' | 'search' | 'team' | 'files' | 'sessions';
 
-type TabKeyEvent = Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey'>;
+type TabKeyEvent = Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey'> & Partial<Pick<KeyboardEvent, 'code' | 'altKey'>>;
 
 /** The global quick-open chords and the tab each one selects while the dialog is open. */
 const TAB_KEYS: ReadonlyArray<{ shift: boolean; letters: readonly string[]; tab: QuickOpenKeyTab; id: ShortcutId }> = [
@@ -27,7 +28,8 @@ export function quickOpenTabForKey(
 ): QuickOpenKeyTab | null {
   const isAppModifier = isMac ? event.metaKey : event.ctrlKey;
   if (!isAppModifier) return null;
-  const entry = TAB_KEYS.find(candidate => candidate.shift === event.shiftKey && candidate.letters.includes(event.key));
+  const key = shortcutKey(event);
+  const entry = TAB_KEYS.find(candidate => candidate.shift === event.shiftKey && candidate.letters.includes(key));
   if (!entry || isShortcutDisabled(entry.id, disabled, isMac)) return null;
   return entry.tab;
 }

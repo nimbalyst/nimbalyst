@@ -1,3 +1,5 @@
+import { shortcutKey } from '@nimbalyst/runtime/utils/shortcutKey';
+
 export const isMacPlatform = typeof navigator !== 'undefined' && navigator.platform.startsWith('Mac');
 
 /**
@@ -12,6 +14,6 @@ export function isTerminalClearChord(event: KeyboardEvent, macPlatform = isMacPl
     !event.ctrlKey &&
     !event.shiftKey &&
     !event.altKey &&
-    event.key.toLowerCase() === 'k'
+    shortcutKey(event).toLowerCase() === 'k'
   );
 }

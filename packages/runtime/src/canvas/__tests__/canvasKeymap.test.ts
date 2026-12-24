@@ -133,3 +133,14 @@ describe("canvas keymap", () => {
     ]);
   });
 });
+
+describe("canvas keymap on a Russian layout", () => {
+  it.each([
+    ["м", "KeyV", {}, "tool-select"],
+    ["х", "BracketLeft", {}, "send-back"],
+    ["п", "KeyG", { ctrlKey: true }, "group"],
+    ["ф", "KeyA", { ctrlKey: true }, "select-all"],
+  ] as const)("maps %s on %s", (key, code, modifiers, command) => {
+    expect(resolveCanvasKey(event(key, { code, ...modifiers }), ctx)).toBe(command);
+  });
+});

@@ -9,6 +9,7 @@ import { GenericTypeahead, TypeaheadOption } from '../Typeahead/GenericTypeahead
 import { extractTriggerMatch, getSlashTypeaheadScope, insertAtTrigger, type SlashTypeaheadScope, TriggerMatch } from '../Typeahead/typeaheadUtils';
 import { buildSlashCommandOptions, fetchSlashCommandEntries, type SlashCommandEntry } from '../Typeahead/slashCommandAutocomplete';
 import { readClipboard, isEmptyPaste, encodeMarkdownLinkPath, type ChatAttachment } from '@nimbalyst/runtime';
+import { shortcutKey } from '@nimbalyst/runtime/utils/shortcutKey';
 import { usePastedImage } from './usePastedImage';
 import type { TokenUsageCategory } from '@nimbalyst/runtime/ai/server/types';
 import type { EffortLevel, ThinkingMode } from '../../utils/modelUtils';
@@ -28,6 +29,7 @@ import {
   getMemoryContent,
 } from './interactivePrompts';
 import { HelpTooltip } from '../../help';
+import { isShortcutOff } from '../../keyboard/isShortcut';
 import {
   fileMentionOptionsAtom,
   searchFileMentionAtom,
@@ -173,8 +175,8 @@ const MIN_PROMPT_HEIGHT = 36;
 const MAX_PROMPT_HEIGHT = 600;
 const DEFAULT_MAX_PROMPT_HEIGHT = 200;
 
-export function isOpenModelPickerShortcut(event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey'>): boolean {
-  return (event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'm';
+export function isOpenModelPickerShortcut(event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey'> & Partial<Pick<KeyboardEvent, 'code' | 'altKey'>>): boolean {
+  return (event.metaKey || event.ctrlKey) && event.shiftKey && shortcutKey(event).toLowerCase() === 'm';
 }
 
 export const AIInput = forwardRef<AIInputRef, AIInputProps>(
@@ -1025,10 +1027,12 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
       // Handle undo/redo (Cmd+Z, Cmd+Shift+Z, Ctrl+Y on Windows). Runs after
       // typeahead navigation so Tab/Enter inside the typeahead still wins.
       // Skip while IME composition is active so we don't interrupt kanji input.
-      const isModUndo = (e.metaKey || e.ctrlKey) && e.key === 'z' && !e.shiftKey && !e.nativeEvent.isComposing;
+      // Lowercase, because Shift reports 'Z' for Cmd+Shift+Z.
+      const chordKey = shortcutKey(e).toLowerCase();
+      const isModUndo = (e.metaKey || e.ctrlKey) && chordKey === 'z' && !e.shiftKey && !e.nativeEvent.isComposing;
       const isModRedo =
-        ((e.metaKey || e.ctrlKey) && e.key === 'z' && e.shiftKey && !e.nativeEvent.isComposing) ||
-        ((e.metaKey || e.ctrlKey) && e.key === 'y' && !e.nativeEvent.isComposing);
+        ((e.metaKey || e.ctrlKey) && chordKey === 'z' && e.shiftKey && !e.nativeEvent.isComposing) ||
+        ((e.metaKey || e.ctrlKey) && chordKey === 'y' && !e.nativeEvent.isComposing);
       if (isModUndo) {
         e.preventDefault();
         const restored = undo(captureSnapshot());
@@ -1096,7 +1100,7 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
       }
 
       // Handle Cmd+Shift+V for force-paste (bypass large paste → attachment conversion)
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'v') {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && chordKey === 'v' && !isShortcutOff('edit.pasteAsText')) {
         e.preventDefault();
         readClipboard().then(text => {
           if (!text || !textareaRef.current) return;
@@ -1122,7 +1126,7 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
       }
 
       // Handle Cmd+A / Ctrl+A for select all
-      if ((e.metaKey || e.ctrlKey) && e.key === 'a' && !e.shiftKey) {
+      if ((e.metaKey || e.ctrlKey) && chordKey === 'a' && !e.shiftKey) {
         e.stopPropagation();
         const textarea = e.currentTarget;
         setTimeout(() => {

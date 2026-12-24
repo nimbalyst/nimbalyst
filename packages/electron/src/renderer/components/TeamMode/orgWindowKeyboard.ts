@@ -1,3 +1,4 @@
+import { shortcutKey } from '@nimbalyst/runtime/utils/shortcutKey';
 import type { OrgWindowCommand } from '../../../shared/orgWindowCommands';
 import type { OrgModeChrome } from './orgModeTypes';
 import { isShortcutDisabled, type ShortcutId } from '../../../shared/shortcutRegistry';
@@ -14,7 +15,7 @@ import { isShortcutDisabled, type ShortcutId } from '../../../shared/shortcutReg
  * are).
  *
  * Bracket keys are matched on `event.code` because Shift turns `]` into `}`;
- * letters are matched on `event.key` so non-QWERTY layouts keep working.
+ * letters are matched on `shortcutKey` so non-QWERTY and non-Latin layouts work.
  */
 export interface OrgWindowKeyEvent {
   key: string;
@@ -76,7 +77,8 @@ function resolveChord(
   const primary = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   if (!primary || event.altKey) return null;
 
-  const letter = event.key.length === 1 ? event.key.toLowerCase() : '';
+  const key = shortcutKey(event);
+  const letter = key.length === 1 ? key.toLowerCase() : '';
 
   if (event.shiftKey) {
     if (letter === 'u') return 'markAllRead';

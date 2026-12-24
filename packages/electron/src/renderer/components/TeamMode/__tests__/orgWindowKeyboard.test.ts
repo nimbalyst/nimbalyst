@@ -37,6 +37,13 @@ describe('resolveOrgWindowCommand', () => {
     )).toBe('previousConversation');
   });
 
+  it('matches the same keys on a Russian layout', () => {
+    expect(resolveOrgWindowCommand(press({ key: 'л', code: 'KeyK', ctrlKey: true }), false)).toBe('newMessage');
+    expect(resolveOrgWindowCommand(press({ key: 'а', code: 'KeyF', ctrlKey: true }), false)).toBe('searchMessages');
+    expect(resolveOrgWindowCommand(press({ key: 'ш', code: 'KeyI', ctrlKey: true }), false)).toBe('goToInbox');
+    expect(resolveOrgWindowCommand(press({ key: 'Г', code: 'KeyU', ctrlKey: true, shiftKey: true }), false)).toBe('markAllRead');
+  });
+
   it('uses Ctrl off macOS and ignores the other platform modifier', () => {
     expect(resolveOrgWindowCommand(press({ key: 'k', ctrlKey: true }), false)).toBe('newMessage');
     expect(resolveOrgWindowCommand(press({ key: 'k', metaKey: true }), false)).toBeNull();
