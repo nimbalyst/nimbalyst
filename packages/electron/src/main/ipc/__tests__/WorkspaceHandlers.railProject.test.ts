@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -132,6 +132,22 @@ describe('workspace handlers in a project-rail window', () => {
     expect(result.success).toBe(false);
     expect(readFileSync(existing, 'utf8')).toBe('from b');
     expect(readFileSync(source, 'utf8')).toBe('from a');
+  });
+
+  it.skipIf(process.platform === 'win32')('move-file refuses to replace a file with a link that points to it', async () => {
+    mkdirSync(join(projectB, 'a'));
+    mkdirSync(join(projectB, 'b'));
+    const existing = join(projectB, 'b', 'notes.md');
+    const link = join(projectB, 'a', 'notes.md');
+    writeFileSync(existing, 'from b');
+    symlinkSync(existing, link);
+
+    const result = await mocks.handlers.get('move-file')!({ sender: {} }, link, join(projectB, 'b'));
+
+    expect(result.success).toBe(false);
+    expect(lstatSync(existing).isFile()).toBe(true);
+    expect(readFileSync(existing, 'utf8')).toBe('from b');
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
   });
 
   it('move-file still moves into a folder with a free name', async () => {

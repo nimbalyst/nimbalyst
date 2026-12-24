@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, mkdir, rm, writeFile } from 'fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { isBlockedByExistingPath } from '../destinationConflict';
@@ -21,6 +21,11 @@ describe('isBlockedByExistingPath', () => {
 
   it('blocks a move onto a different file with the same name', async () => {
     await writeFile(join(root, 'b', 'notes.md'), 'from b');
+    expect(await isBlockedByExistingPath(join(root, 'a', 'notes.md'), join(root, 'b', 'notes.md'))).toBe(true);
+  });
+
+  it.skipIf(process.platform === 'win32')('blocks a move onto a link whose target is missing', async () => {
+    await symlink(join(root, 'gone.md'), join(root, 'b', 'notes.md'));
     expect(await isBlockedByExistingPath(join(root, 'a', 'notes.md'), join(root, 'b', 'notes.md'))).toBe(true);
   });
 
