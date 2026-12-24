@@ -9,6 +9,7 @@
 import {
   setExtensionPlatformService,
   initializeExtensions,
+  setExtensionLoadFailureReporter,
   initializeExtensionAIToolsBridge,
   setOnToolsChangedCallback,
   getMCPToolDefinitions,
@@ -21,6 +22,8 @@ import {
   setEnsureEditorCallback,
   collectVoiceSessionContext,
 } from '@nimbalyst/runtime';
+import { track } from '../analytics/track';
+import { extensionFailureProperties } from '../../shared/analytics/extensionFailure';
 import { captureNativeElement } from '../services/nativeScreenshot';
 import { ExtensionPlatformServiceImpl } from '../services/ExtensionPlatformServiceImpl';
 import { initializeExtensionEditorBridge } from '../extensions/ExtensionEditorBridge';
@@ -602,6 +605,13 @@ export async function registerExtensionSystem(): Promise<void> {
   // Set up the platform service
   const service = ExtensionPlatformServiceImpl.getInstance();
   setExtensionPlatformService(service);
+
+  const reportedLoadFailures = new Set<string>();
+  setExtensionLoadFailureReporter((extensionId, error) => {
+    if (reportedLoadFailures.has(extensionId)) return;
+    reportedLoadFailures.add(extensionId);
+    track('extension_start_failed', extensionFailureProperties({ extensionId, runtime: 'renderer', phase: 'start', error }));
+  });
 
   // Set up the enabled state provider to query persisted enabled state from main process
   // Pass defaultEnabled so main process can use it for first-time extensions

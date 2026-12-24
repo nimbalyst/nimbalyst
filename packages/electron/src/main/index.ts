@@ -300,6 +300,8 @@ import { reconcileRecoveryOnStartup } from './database/recovery';
 import { resolveDatabaseUserDataPath } from './database/userDataPath';
 import { resolveTrackerDeepLinkId } from './services/tracker/resolveTrackerDeepLinkId';
 import { AnalyticsService } from "./services/analytics/AnalyticsService.ts";
+import { trackMainProcessError } from "./services/analytics/failureTelemetry";
+import { setUncaughtErrorReporter } from "./uncaughtException";
 import { registerAnalyticsHandlers } from "./ipc/AnalyticsHandlers.ts";
 import { registerFeatureUsageHandlers } from "./ipc/FeatureUsageHandlers.ts";
 import { FeatureUsageService, FEATURES } from "./services/FeatureUsageService.ts";
@@ -477,6 +479,7 @@ const appStartTime = Date.now();
 // Single instance lock removed - allow multiple instances to run
 
 const analytics = AnalyticsService.getInstance();
+setUncaughtErrorReporter(trackMainProcessError);
 
 /**
  * Check for pending restart continuations and queue continuation prompts.

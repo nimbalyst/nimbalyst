@@ -1,4 +1,5 @@
 import { track } from '../analytics/track';
+import { bundleLocation } from '../../shared/analytics/bundleLocation';
 /**
  * Global Error Notification Service
  *
@@ -313,6 +314,7 @@ if (typeof window !== 'undefined') {
     track('uncaught_error', {
       errorType: 'exception',
       errorCategory: categorizeError(event.error),
+      ...bundleLocation(stack || `${event.filename}:${event.lineno}:${event.colno}`),
     });
 
     errorNotificationService.showError(
@@ -346,6 +348,7 @@ if (typeof window !== 'undefined') {
     track('uncaught_error', {
       errorType: 'unhandled_rejection',
       errorCategory: categorizeError(reason),
+      ...bundleLocation(reason?.stack),
     });
 
     errorNotificationService.showError(

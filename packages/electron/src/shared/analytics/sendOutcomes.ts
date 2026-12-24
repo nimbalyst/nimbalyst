@@ -90,6 +90,11 @@ export const COMPOSER_DISABLED_REASONS = [
 ] as const;
 export type ComposerDisabledReason = (typeof COMPOSER_DISABLED_REASONS)[number];
 
+/** Which message box. Finer than `surface`: both transcripts share that one. */
+export const COMPOSER_PLACEMENTS = ['agent_session', 'files_chat', 'launch_popup'] as const;
+export type ComposerPlacement = (typeof COMPOSER_PLACEMENTS)[number];
+
+const placement = enumRule(...COMPOSER_PLACEMENTS);
 const surface = enumRule(...SEND_SURFACES);
 const blockedReason = enumRule(...SEND_BLOCKED_REASONS);
 const disabledReason = enumRule(...COMPOSER_DISABLED_REASONS);
@@ -110,6 +115,14 @@ export const SEND_WALL_EVENT_SCHEMAS = {
     surface,
     reason: blockedReason,
     provider: categoryRule,
+  },
+  // Between opening a project and pressing send. `composer_state_reported`
+  // cannot stand in for these: it fires for composers mounted out of sight.
+  composer_viewed: {
+    placement,
+  },
+  composer_typed: {
+    placement,
   },
   composer_state_reported: {
     surface,

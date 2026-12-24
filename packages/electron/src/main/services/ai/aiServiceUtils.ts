@@ -7,6 +7,7 @@
  * - Side-effect dependencies are injected via module imports (logger, historyManager, fs/path).
  */
 
+import { classifyFailure } from '../../../shared/analytics/failureCause';
 import * as fs from 'fs';
 import * as path from 'path';
 import { BrowserWindow } from 'electron';
@@ -508,24 +509,7 @@ export function formatCodexTestError(raw: string, hasApiKey: boolean): string {
   return raw;
 }
 
-/**
- * Categorize AI errors into stable buckets for analytics.
- * Accepts either an Error-like object or a raw string (e.g. a chunk.error payload
- * that the provider yielded rather than threw).
- *
- * NIM-838: dedicated buckets for resume-mismatch and stream-closed checked first --
- * the generic 'auth'/'network' substrings can false-positive against long
- * concatenated error messages.
- */
-export function categorizeAIError(error: any): string {
-  const raw = typeof error === 'string' ? error : (error?.message || String(error ?? ''));
-  const message = raw.toLowerCase();
-  if (message.includes('session resume mismatch')) return 'resume_mismatch';
-  if (message.includes('stream closed')) return 'stream_closed';
-  if (message.includes('network') || message.includes('econnrefused') || message.includes('fetch')) return 'network';
-  if (message.includes('api key') || message.includes('unauthorized') || message.includes('authentication')) return 'auth';
-  if (message.includes('timeout') || message.includes('timed out')) return 'timeout';
-  if (message.includes('rate limit') || message.includes('too many requests')) return 'rate_limit';
-  if (message.includes('overloaded') || message.includes('capacity')) return 'overloaded';
-  return 'unknown';
+/** The analytics cause of an AI error. See `shared/analytics/failureCause.ts`. */
+export function categorizeAIError(error: unknown): string {
+  return classifyFailure(error).cause;
 }
