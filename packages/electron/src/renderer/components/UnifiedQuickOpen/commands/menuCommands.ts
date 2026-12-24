@@ -17,15 +17,24 @@ const EXCLUDED = new Set([
   'View > Theme > Light',
   'View > Theme > Dark',
   'View > Theme > Crystal Dark',
+  // The File menu has it too.
+  'Developer > New Extension Project...',
+  // Tools for working on Nimbalyst itself. They stay in the Developer menu.
+  'Developer > Developer Dashboard',
+  'Developer > Diff Ergonomics Test Harness',
+  'Developer > Database Browser',
 ]);
 
-/**
- * Lists of projects, which the Projects tab already holds. A submenu keeps only
- * the commands named for it; a section runs from its heading to the next separator.
- */
-const PROJECT_SUBMENUS: Record<string, readonly string[]> = {
+/** Submenus cut down to the commands named for them. */
+const KEPT_IN_SUBMENU: Record<string, readonly string[]> = {
+  // The Projects tab lists projects.
   'File > Recent Projects': ['Clear Recent Projects'],
+  // Replays of onboarding, for working on Nimbalyst itself.
+  'Developer > Show Dialogs': [],
+  'Developer > Show Walkthroughs': [],
+  'Developer > Show Tips': [],
 };
+/** Open projects, also in the Projects tab. Runs from the heading to the next separator. */
 const PROJECT_SECTIONS = new Set(['Window > Open Projects']);
 
 const ALIASES: Record<string, readonly string[]> = {
@@ -60,7 +69,7 @@ export function listMenuCommands(menuBar: SerializedMenuBar): MenuCommand[] {
       const path = [...parents, item.label];
       const key = path.join(' > ');
       if (item.type === 'submenu') {
-        const kept = PROJECT_SUBMENUS[key];
+        const kept = KEPT_IN_SUBMENU[key];
         visit((item.submenu ?? []).filter((child) => !kept || kept.includes(child.label)), path);
         continue;
       }

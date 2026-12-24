@@ -224,6 +224,25 @@ describe('menu commands', () => {
     ]);
   });
 
+  it('leaves tools for working on Nimbalyst itself in the Developer menu', () => {
+    const item = (label: string, submenu?: SerializedMenuBar['items']) =>
+      ({ id: label, label, type: submenu ? 'submenu' as const : 'normal' as const, enabled: true, submenu });
+    const developer: SerializedMenuBar = {
+      revision: 1,
+      inWindow: false,
+      items: [item('Developer', [
+        item('Reload'),
+        item('Developer Dashboard'),
+        item('Show Dialogs', [item('Show Splash Screen')]),
+        item('Show Walkthroughs', [item('Plan Mode')]),
+        item('Show Tips', [item('Dictation'), item('Reset All Tips')]),
+        item('Database Browser'),
+        item('Open Main Log'),
+      ])],
+    };
+    expect(buildMenuEntries(developer, true).map(({ title }) => title)).toEqual(['Reload', 'Open Main Log']);
+  });
+
   it('formats chords for macOS, including a literal plus key', () => {
     expect(formatMenuShortcut('Cmd++', true)).toBe('⌘+');
     expect(formatMenuShortcut('Control+Cmd+F', true)).toBe('⌃⌘F');
