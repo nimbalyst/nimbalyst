@@ -390,6 +390,54 @@
       "import": "./dist/sync/hostSession/fileHostClientStore.js",
       "types": "./dist/sync/hostSession/fileHostClientStore.d.ts"
     },
+    "./sync/hostSession/relay/keys": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/keys.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/keys.js"
+      },
+      "import": "./dist/sync/hostSession/relay/keys.js",
+      "types": "./dist/sync/hostSession/relay/keys.d.ts"
+    },
+    "./sync/hostSession/relay/device": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/device.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/device.js"
+      },
+      "import": "./dist/sync/hostSession/relay/device.js",
+      "types": "./dist/sync/hostSession/relay/device.d.ts"
+    },
+    "./sync/hostSession/relay/acceptor": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/acceptor.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/acceptor.js"
+      },
+      "import": "./dist/sync/hostSession/relay/acceptor.js",
+      "types": "./dist/sync/hostSession/relay/acceptor.d.ts"
+    },
+    "./sync/hostSession/relay/connect": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/connect.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/connect.js"
+      },
+      "import": "./dist/sync/hostSession/relay/connect.js",
+      "types": "./dist/sync/hostSession/relay/connect.d.ts"
+    },
+    "./sync/hostSession/relay/clientTransport": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/clientTransport.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/clientTransport.js"
+      },
+      "import": "./dist/sync/hostSession/relay/clientTransport.js",
+      "types": "./dist/sync/hostSession/relay/clientTransport.d.ts"
+    },
+    "./sync/hostSession/relay/nodeSocket": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/nodeSocket.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/nodeSocket.js"
+      },
+      "import": "./dist/sync/hostSession/relay/nodeSocket.js",
+      "types": "./dist/sync/hostSession/relay/nodeSocket.d.ts"
+    },
     "./sync/pushOutcome": {
       "node": {
         "types": "./dist-node/sync/pushOutcome.d.ts",

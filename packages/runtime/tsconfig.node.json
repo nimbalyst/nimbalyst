@@ -63,6 +63,13 @@
     "src/sync/hostSession/sshTransport.ts",
     // The desktop's on-disk client store for a host (Node fs, no Electron).
     "src/sync/hostSession/fileHostClientStore.ts",
+    // The relay route: the host's acceptor and the desktop's connect (node:crypto, no socket library).
+    "src/sync/hostSession/relay/keys.ts",
+    "src/sync/hostSession/relay/device.ts",
+    "src/sync/hostSession/relay/acceptor.ts",
+    "src/sync/hostSession/relay/connect.ts",
+    "src/sync/hostSession/relay/clientTransport.ts",
+    "src/sync/hostSession/relay/nodeSocket.ts",
     // A child under a supervisor that owns its process group: ssh, and the host's Codex sign-in check.
     "src/ai/server/protocols/supervisedProcess.ts"
   ]

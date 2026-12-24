@@ -20,9 +20,10 @@
  * also finished its outbox pass and transcript repair (a route that answers
  * hello and then fails is still failing); same-boot resend on 5 sends; a send
  * whose record could not be written, 3 more tries on its connection; 100
- * unconfirmed entries drained 16 at a time; a catch-up pull to a fixed head
- * plus 10 pages or 10 minutes, then that session is paused. No bound applies
- * to a person answering a decision.
+ * unconfirmed entries drained 16 at a time; two catch-up requests at a time
+ * over all sessions; a catch-up pull to a fixed head plus 10 pages or 10
+ * minutes, then that session is paused. No bound applies to a person
+ * answering a decision.
  *
  * Pages and live frames for a session are applied in the frame listener, in
  * pipe order, never in a later continuation: a live frame that arrives right
@@ -106,6 +107,7 @@ import {
   HOST_CLIENT_STATUS_READ_ATTEMPTS,
   HOST_PROTOCOL_MAX,
   HOST_PROTOCOL_MIN,
+  RELAY_CATCH_UP_CONCURRENCY,
   type HostAnswerDecisionRequest,
   type HostAnswerDecisionResult,
   type HostAnswerOperationStatus,
@@ -530,9 +532,18 @@ export interface HostClientOptions {
   clearTimer?: (handle: unknown) => void;
   /** Between two retries of an owed removal (default `HOST_CLIENT_REMOVAL_RETRY_MS`). */
   removalRetryMs?: number;
+  /** Between two retries of a send whose record could not be written (default `HOST_CLIENT_SEND_RETRY_MS`). */
+  sendRetryMs?: number;
   protocol?: { min: number; max: number };
   /** Decision kinds this client can show and answer. Undeclared kinds arrive as decline-only. */
   renders?: HostClientRenders;
+  /**
+   * `true` when the caller comes to have a session open, `false` when it has
+   * none. Not called for a connection that drops and returns: the open
+   * sessions are opened again on it. A transport may use it to decide how
+   * closely to watch an otherwise silent connection.
+   */
+  onSessionsOpen?(open: boolean): void;
   /** A store write threw. Default: logged. The client carries on as the file header describes. */
   onStoreError?: (error: Error, write: { op: 'setBinding' | 'putOutbox' | 'removeOutbox'; id?: string }) => void;
 }
@@ -565,6 +576,11 @@ interface ConnectionScope {
   timers: Set<{ handle: unknown; cancel(): void }>;
   /** The repair in flight per session; the object is the repair's token. */
   repairs: Map<string, Repair>;
+  /** What the host at the other end said of itself in its hello. The client's own (`features`) only once the host is bound. */
+  offered: HostFeatures | null;
+  /** `open` and newer `pull` requests sent and not answered, and the ones waiting (`catchUpTurn`). */
+  catchUpOut: number;
+  catchUpWaiting: CatchUpWaiter[];
   /** Entries sent to an earlier boot whose status read for a joined caller is in flight on this connection. */
   statusReads: Set<string>;
   /** Entries whose send record failed on this connection, with the retry each has (`retrySendRecord`). */
@@ -579,11 +595,16 @@ interface SendRetry { readonly life: number; tries: number; waiting: boolean }
 /** One open of a session. Replaced on reopen, removed on close, eviction or pause. */
 interface OpenToken {
   readonly sessionId: string;
+  /** Order of opening by the caller; the highest is the session on screen. */
+  readonly opened: number;
   /** Whether the host has visible rows older than the held range; null until a page that starts the range says so. Memory only. */
   hasOlder: boolean | null;
 }
 
 interface Repair { open: OpenToken; again: boolean }
+
+/** A catch-up request that waits its turn. `go` is told whether it may be sent. */
+interface CatchUpWaiter { open: OpenToken; first: boolean; go(granted: boolean): void }
 
 interface OutboxWaiter { resolve(value: unknown): void; reject(error: Error): void }
 
@@ -644,11 +665,24 @@ function connectFailure(error: unknown): HostConnectFailure {
   return { code: 'connectFailed', message: error instanceof Error ? error.message : String(error) };
 }
 
+/** What a host can do, as its `hello` said. */
+export interface HostFeatures {
+  capabilities: string[];
+  decisionKinds: string[];
+  /** Absent when the host did not say. */
+  providers?: string[];
+}
+
 export interface HostClient {
   start(): void;
   /** Resolves once a connection has completed hello and the outbox pass ran. */
   whenReady(): Promise<RouteBinding>;
   status(): HostClientStatus;
+  /**
+   * What the host said of itself in the last `hello` this client accepted; null before the first. Replaced on
+   * each connect. A hello from a host other than the bound one counts once the person accepts that host. A copy.
+   */
+  hostFeatures(): HostFeatures | null;
   onEvent(cb: (event: HostClientEvent) => void): () => void;
   close(): void;
   /**
@@ -760,6 +794,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
   const clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
   const newId = options.newId ?? (() => globalThis.crypto.randomUUID());
   const removalRetryMs = options.removalRetryMs ?? HOST_CLIENT_REMOVAL_RETRY_MS;
+  const sendRetryMs = options.sendRetryMs ?? HOST_CLIENT_SEND_RETRY_MS;
   const hostLabel = options.hostLabel ?? 'The host';
   const protocol = options.protocol ?? { min: HOST_PROTOCOL_MIN, max: HOST_PROTOCOL_MAX };
   const onStoreError = options.onStoreError ?? ((error, write) => console.error(`[hostClient] store ${write.op} failed`, write.id ?? '', error));
@@ -901,6 +936,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
    * only when `confirmReplacedHost` swaps the store.
    */
   let binding: RouteBinding | null = null;
+  let features: HostFeatures | null = null;
   let reqCounter = 0;
   const pending = new Map<string, PendingRequest>();
   /** Callers waiting on an outbox entry's outcome, by entry id. */
@@ -911,6 +947,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
    * was closed, evicted or reopened stops and its late pages are dropped.
    */
   const openSessions = new Map<string, OpenToken>();
+  let openedSeq = 0;
   /** The current connection's scope; null between connections. */
   let scope: ConnectionScope | null = null;
   /** The newest state shown per session, so an older or other-boot one is never shown after it. */
@@ -931,7 +968,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
 
   const listeners = new Set<(event: HostClientEvent) => void>();
   /** Events committed by a transition and not yet delivered, each with an optional "still true" check. */
-  const eventQueue: Array<{ event: HostClientEvent; still?: () => boolean }> = [];
+  const eventQueue: Array<{ event: HostClientEvent; still?: () => boolean } | { call: () => void }> = [];
   let depth = 0;
   let delivering = false;
 
@@ -958,6 +995,10 @@ export function createHostClient(options: HostClientOptions): HostClient {
     delivering = true;
     try {
       for (let next = eventQueue.shift(); next; next = eventQueue.shift()) {
+        if ('call' in next) {
+          try { next.call(); } catch (error) { console.error('[hostClient] callback threw', error); }
+          continue;
+        }
         if (next.still && !next.still()) continue;
         for (const listener of [...listeners]) {
           try { listener(next.event); } catch (error) { console.error('[hostClient] listener threw', error); }
@@ -1005,7 +1046,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
   // -------------------------------------------------------------------------
 
   function createScope(forPipe: HostPipe): ConnectionScope {
-    return { pipe: forPipe, disposed: false, bound: false, sendQueue: [], queued: new Map(), outboxInFlight: 0, timers: new Set(), repairs: new Map(), statusReads: new Set(), sendRetries: new Map(), lastFrameAt: null };
+    return { pipe: forPipe, disposed: false, bound: false, sendQueue: [], queued: new Map(), outboxInFlight: 0, timers: new Set(), repairs: new Map(), catchUpOut: 0, catchUpWaiting: [], statusReads: new Set(), sendRetries: new Map(), offered: null, lastFrameAt: null };
   }
 
   /** End a connection's work: cancel its timers, finish its queued sends, drop its repairs. */
@@ -1018,6 +1059,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
     s.sendQueue.length = 0;
     for (const item of [...s.queued.values()]) finishItem(s, item);
     s.repairs.clear();
+    for (const waiter of s.catchUpWaiting.splice(0)) waiter.go(false);
   }
 
   /** A timer owned by a connection: `fire` runs only while it lives, `cancel` if it ends first. */
@@ -1037,8 +1079,14 @@ export function createHostClient(options: HostClientOptions): HostClient {
 
   /** The caller no longer has the session open: its open token goes, and with it any repair. */
   function endOpen(sessionId: string): void {
-    openSessions.delete(sessionId);
+    const had = openSessions.delete(sessionId);
     scope?.repairs.delete(sessionId);
+    if (had && openSessions.size === 0) tellSessionsOpen(false);
+  }
+
+  /** After the transition, like an event: a transport may answer by sending, or by closing. */
+  function tellSessionsOpen(open: boolean): void {
+    if (options.onSessionsOpen) eventQueue.push({ call: () => options.onSessionsOpen!(open) });
   }
 
   // -------------------------------------------------------------------------
@@ -1286,6 +1334,11 @@ export function createHostClient(options: HostClientOptions): HostClient {
       return { error: storeUnreadable(error) };
     }
     const next: RouteBinding = { hostId: hello.host.hostId, hostName: hello.host.name, epoch: hello.epoch, bootId: hello.host.bootId, protocol: hello.protocol };
+    s.offered = {
+      capabilities: [...(hello.capabilities ?? [])],
+      decisionKinds: [...(hello.decisionKinds ?? [])],
+      ...(hello.providers ? { providers: [...hello.providers] } : {}),
+    };
     if (previous && previous.hostId !== next.hostId) {
       becomeReplaced(previous.hostId, next);
       return null;
@@ -1344,6 +1397,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
         return null;
       }
       binding = next;
+      features = s.offered;
       // The reconnect budget is not reset here. A route that answers hello and
       // then fails what follows is still failing; it resets below, once the
       // outbox pass and every open session's repair have finished on this pipe.
@@ -1408,7 +1462,8 @@ export function createHostClient(options: HostClientOptions): HostClient {
       const waiters = readyWaiters;
       readyWaiters = [];
       for (const waiter of waiters) waiter.resolve(next);
-      const catchUps = [...openSessions.keys()].map((sessionId) => sendOpen(sessionId));
+      // The one opened last is the one on screen: it goes first.
+      const catchUps = [...openSessions.values()].sort((a, b) => b.opened - a.opened).map((open) => sendOpen(open.sessionId));
       return Promise.all([...sends, ...catchUps]);
     });
     if (!drained) return;
@@ -1939,7 +1994,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
     retry.tries += 1;
     retry.waiting = true;
     const gen = storeGen;
-    scopeTimer(s, HOST_CLIENT_SEND_RETRY_MS, () => {
+    scopeTimer(s, sendRetryMs, () => {
       // Send again since: that send, and its own retry, decide.
       if (s.sendRetries.get(id) !== retry) return;
       retry.waiting = false;
@@ -2229,24 +2284,77 @@ export function createHostClient(options: HostClientOptions): HostClient {
     return kept;
   }
 
+  /**
+   * One place in line for a catch-up request. A reconnect catches up every
+   * open session, and on a slow link eight first pages at once would keep the
+   * reply to a person's answer waiting behind all of them, so at most
+   * RELAY_CATCH_UP_CONCURRENCY are out, over every route. The session on
+   * screen goes first, then the sessions not yet opened again (their status
+   * and questions come with that reply), then the rest of what each missed.
+   *
+   * Null: it has its place now, and sends. Otherwise a promise of whether it
+   * got one. A place is given back with `catchUpDone` once the request is
+   * answered, also when its session was closed meanwhile: it is the requests
+   * out that are counted. `holding`: the caller has a place from the page
+   * before and offers it back, to get it again unless another goes first.
+   */
+  function catchUpTurn(s: ConnectionScope, open: OpenToken, first: boolean, holding = false): Promise<boolean> | null {
+    if (s.disposed) {
+      if (holding) catchUpDone(s);
+      return Promise.resolve(false);
+    }
+    if (holding && s.catchUpWaiting.length === 0) return null;
+    if (!holding && s.catchUpOut < RELAY_CATCH_UP_CONCURRENCY) { s.catchUpOut += 1; return null; }
+    const turn = new Promise<boolean>((resolve) => { s.catchUpWaiting.push({ open, first, go: resolve }); });
+    if (holding) catchUpDone(s);
+    return turn;
+  }
+
+  function catchUpDone(s: ConnectionScope): void {
+    s.catchUpOut -= 1;
+    if (s.disposed) return;
+    let onScreen = 0;
+    for (const open of openSessions.values()) onScreen = Math.max(onScreen, open.opened);
+    const rank = (waiter: CatchUpWaiter) => (waiter.open.opened === onScreen ? 2 : waiter.first ? 1 : 0);
+    while (s.catchUpOut < RELAY_CATCH_UP_CONCURRENCY && s.catchUpWaiting.length > 0) {
+      let next = 0;
+      for (let i = 1; i < s.catchUpWaiting.length; i++) {
+        const better = rank(s.catchUpWaiting[i]) - rank(s.catchUpWaiting[next]) || s.catchUpWaiting[i].open.opened - s.catchUpWaiting[next].open.opened;
+        if (better > 0) next = i;
+      }
+      const [waiter] = s.catchUpWaiting.splice(next, 1);
+      // Its session was closed or opened again since: nothing to send, and no place taken.
+      if (openSessions.get(waiter.open.sessionId) !== waiter.open) { waiter.go(false); continue; }
+      s.catchUpOut += 1;
+      waiter.go(true);
+    }
+  }
+
   /** Open (or reopen) a session and catch it up. Resolves when that has an answer, the pipe went, or the session was closed. */
   async function sendOpen(sessionId: string): Promise<void> {
     const s = readyScope();
     const open = openSessions.get(sessionId);
     if (!s || !open || !binding) return;
-    const cached = store.getRange(sessionId);
-    // `have` names the newest row held, which is always a row the host sent.
-    const have = cached?.anchor ? { epoch: cached.epoch, headSeq: cached.anchor.seq, headCreatedAt: cached.anchor.createdAt } : undefined;
-    let frame: HostFrame;
+    const turn = catchUpTurn(s, open, true);
+    if (turn && !(await turn)) return;
+    let frame: HostFrame | null = null;
     try {
-      frame = await sendOnScope(s, { type: 'open', sessionId, ...(have ? { have } : {}) }, HOST_CLIENT_PAGE_TIMEOUT_MS, (reply) => {
-        // A reply for an open that was closed or replaced since is dropped.
-        if (openSessions.get(sessionId) === open) applyOpenReply(sessionId, Boolean(have), reply);
+      frame = await transition(() => {
+        // Closed or opened again between its turn coming and this.
+        if (openSessions.get(sessionId) !== open) return null;
+        const cached = store.getRange(sessionId);
+        // `have` names the newest row held, which is always a row the host sent.
+        const have = cached?.anchor ? { epoch: cached.epoch, headSeq: cached.anchor.seq, headCreatedAt: cached.anchor.createdAt } : undefined;
+        return sendOnScope(s, { type: 'open', sessionId, ...(have ? { have } : {}) }, HOST_CLIENT_PAGE_TIMEOUT_MS, (reply) => {
+          // A reply for an open that was closed or replaced since is dropped.
+          if (openSessions.get(sessionId) === open) applyOpenReply(sessionId, Boolean(have), reply);
+        });
       });
     } catch {
-      return; // Re-sent on the next connection.
+      // Re-sent on the next connection.
     }
-    if (frame.type === 'page' && frame.hasNewer && openSessions.get(sessionId) === open) await pullNewer(sessionId, frame.headSeq);
+    if (frame?.type === 'page' && frame.hasNewer && openSessions.get(sessionId) === open) await pullNewer(sessionId, frame.headSeq, s);
+    else transition(() => catchUpDone(s));
   }
 
   /**
@@ -2307,8 +2415,12 @@ export function createHostClient(options: HostClientOptions): HostClient {
    * token, and that its connection is the current one; otherwise it stops and
    * the page is dropped. Closing, evicting or pausing the session, a reopen,
    * and a closed pipe each end it.
+   *
+   * Each page waits for its place among the catch-up requests, and that wait
+   * does not count toward the deadline. `place`: the connection on which the
+   * caller already holds one, which this takes over.
    */
-  async function pullNewer(sessionId: string, knownHead?: number): Promise<void> {
+  async function pullNewer(sessionId: string, knownHead?: number, place?: ConnectionScope): Promise<void> {
     const started = transition(() => {
       const current = scope;
       const opened = openSessions.get(sessionId);
@@ -2319,19 +2431,30 @@ export function createHostClient(options: HostClientOptions): HostClient {
       current.repairs.set(sessionId, created);
       return { s: current, open: opened, repair: created };
     });
+    if (place && started?.s !== place) transition(() => catchUpDone(place));
     if (!started) return;
     const { s, open, repair } = started;
+    let holding = s === place;
     const owns = () => owning(s) && s.repairs.get(sessionId) === repair && openSessions.get(sessionId) === open;
     const startedAt = now();
     let target = knownHead ?? null;
     let extraPages = 0;
+    let waited = 0;
     try {
       for (;;) {
+        const from = now();
+        const turn = transition(() => catchUpTurn(s, open, false, holding));
+        if (turn) {
+          holding = false;
+          if (!(await turn)) return;
+          waited += now() - from;
+        }
+        holding = true;
         const applied: { value: ReturnType<typeof applyPullReply> } = { value: null };
         const sent = transition(() => {
           const range = store.getRange(sessionId);
           if (!owns() || !range || status.state !== 'ready') return null;
-          if (extraPages > HOST_CLIENT_CATCH_UP_TAIL_PAGES || now() - startedAt >= HOST_CLIENT_CATCH_UP_DEADLINE_MS) {
+          if (extraPages > HOST_CLIENT_CATCH_UP_TAIL_PAGES || now() - startedAt - waited >= HOST_CLIENT_CATCH_UP_DEADLINE_MS) {
             pauseCatchUp(sessionId, s.pipe);
             return null;
           }
@@ -2364,7 +2487,10 @@ export function createHostClient(options: HostClientOptions): HostClient {
         if (!more) return;
       }
     } finally {
-      transition(() => { if (s.repairs.get(sessionId) === repair) s.repairs.delete(sessionId); });
+      transition(() => {
+        if (s.repairs.get(sessionId) === repair) s.repairs.delete(sessionId);
+        if (holding) catchUpDone(s);
+      });
     }
   }
 
@@ -2408,6 +2534,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
       return new Promise((resolve, reject) => transition(() => { readyWaiters.push({ resolve, reject }); }));
     },
     status: () => status,
+    hostFeatures: () => features && structuredClone(features),
     onEvent(cb) {
       listeners.add(cb);
       return () => { listeners.delete(cb); };
@@ -2501,6 +2628,7 @@ export function createHostClient(options: HostClientOptions): HostClient {
         storeGen += 1;
         // Bound to no host until the new store's binding step: the old host's binding is never written into it.
         binding = null;
+        features = null;
         stamps.clear();
         // The old host's leftovers stay in its store; this client no longer writes it.
         stopRemovalRetry();
@@ -2671,7 +2799,9 @@ export function createHostClient(options: HostClientOptions): HostClient {
         if (terminal) return;
         // A new token: a reply or repair still in flight for an earlier open ends.
         // The range is the same one, so what is known of the rows before it still holds.
-        openSessions.set(sessionId, { sessionId, hasOlder: openSessions.get(sessionId)?.hasOlder ?? null });
+        const first = openSessions.size === 0;
+        openSessions.set(sessionId, { sessionId, opened: ++openedSeq, hasOlder: openSessions.get(sessionId)?.hasOlder ?? null });
+        if (first) tellSessionsOpen(true);
         scope?.repairs.delete(sessionId);
         void sendOpen(sessionId);
       });

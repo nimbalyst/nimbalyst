@@ -1896,7 +1896,7 @@ describe('a store write that throws', () => {
   });
 
   /** A ready client whose send records fail while `broken()` says so, on manual timers. The host holds each prompt until `answer`. */
-  async function sendRecords() {
+  async function sendRecords(extra: Partial<HostClientOptions> = {}) {
     const timers = manualTimers();
     const held: Array<() => void> = [];
     const hosts = hostPerConnection((frame, pipe) => {
@@ -1905,7 +1905,7 @@ describe('a store write that throws', () => {
     });
     const { store, control } = flakyStore();
     const errors: string[] = [];
-    const c = makeClient(hosts.connect, { store, onStoreError: (error) => { errors.push(error.message); }, setTimer: timers.setTimer, clearTimer: timers.clearTimer, random: () => 1 });
+    const c = makeClient(hosts.connect, { store, onStoreError: (error) => { errors.push(error.message); }, setTimer: timers.setTimer, clearTimer: timers.clearTimer, random: () => 1, ...extra });
     c.client.start();
     await c.client.whenReady();
     await settle();
@@ -1935,6 +1935,22 @@ describe('a store write that throws', () => {
     expect(c.store.read().outbox).toEqual([]);
     expect(c.hosts.connects()).toBe(1);
     expect(c.retries()).toEqual([]);
+    c.client.close();
+  });
+
+  it.each([
+    ['the default, it is sent within a minute', undefined, ['p1']],
+    ['an hour, it is not', 3_600_000, []],
+  ])('the time between retries of a failed send record is the owner\'s to set: with %s', async (_name, sendRetryMs, sent) => {
+    const c = await sendRecords(sendRetryMs === undefined ? {} : { sendRetryMs });
+    c.breakRecords();
+    await expect(c.submit('p1')).rejects.toMatchObject({ disposition: 'queued' });
+    c.control.failing = null;
+    // A minute passes: every timer due by then fires.
+    for (const timer of c.timers.live((ms) => ms <= 60_000)) c.timers.fire(timer);
+    await settle();
+    expect(c.sent()).toEqual(sent);
+    expect(c.timers.live((ms) => ms === sendRetryMs)).toHaveLength(sendRetryMs === undefined ? 0 : 1);
     c.client.close();
   });
 
@@ -3822,4 +3838,227 @@ describe('interleaving explorer', () => {
     }
     expect(exploreReport(failures)).toBe('');
   }, 60_000);
+});
+
+// ---------------------------------------------------------------------------
+// Catch-up is bounded, whatever the route
+// ---------------------------------------------------------------------------
+
+describe('catch-up requests', () => {
+  type CatchUp = { type: string; sessionId: string; reqId: string; cursor?: number };
+  const heads = 3;
+
+  /**
+   * A host that answers a catch-up request only when the test says so, over
+   * the memory pipe or over the line framing ssh uses. Each session has three
+   * rows and gives one per page.
+   */
+  function heldHost(route: 'memory' | 'lines') {
+    const waiting: CatchUp[] = [];
+    const others: string[] = [];
+    let most = 0;
+    let answer: (frame: HostFrame) => void = () => {};
+    const respond = (frame: HostFrame) => {
+      if (frame.type === 'open' || frame.type === 'pull') {
+        waiting.push(frame as unknown as CatchUp);
+        most = Math.max(most, waiting.length);
+      } else {
+        others.push(frame.type);
+        if (frame.type === 'answerDecision') answer({ type: 'reply', reqId: (frame as unknown as { reqId: string }).reqId, ok: true, result: { outcome: 'applied', state: 'answered', decisionId: 'd1', answerId: 'a1' } } as HostFrame);
+      }
+    };
+    let connect: () => Promise<HostPipe>;
+    if (route === 'memory') {
+      const host = scriptedHost((frame) => respond(frame));
+      answer = (frame) => { host.pair.host.send(frame); };
+      connect = async () => host.pair.client;
+    } else {
+      const bytes = byteHost((frame, push) => { answer = push; respond(frame); });
+      connect = () => bytes.connect();
+    }
+    return {
+      connect, waiting, others, most: () => most,
+      async serve(index = 0) {
+        const [request] = waiting.splice(index, 1);
+        const next = (request.cursor ?? 0) + 1;
+        answer(page(request.reqId, request.sessionId, [row(next)], { hasNewer: next < heads, headSeq: heads, prevSeq: next - 1 }));
+        await settle();
+      },
+    };
+  }
+
+  it.each(['memory', 'lines'] as const)('at most two are out over a %s pipe, the session on screen first, and an answer does not wait for one', async (route) => {
+    const host = heldHost(route);
+    const c = makeClient(host.connect);
+    const sessions = Array.from({ length: 8 }, (_, i) => `s${i}`);
+    for (const id of sessions) c.client.openSession(id);
+    // The person goes back to one opened earlier.
+    c.client.openSession('s3');
+    c.client.start();
+    await c.client.whenReady();
+    await settle();
+    expect(host.waiting.map((request) => `${request.type} ${request.sessionId}`)).toEqual(['open s3', 'open s7']);
+    // Both places are taken; an answer goes out and comes back all the same.
+    await expect(c.client.answerDecision({ sessionId: 's3', decisionId: 'd1', answer: { type: 'answer', value: {} }, answerId: 'a1' })).resolves.toMatchObject({ outcome: 'applied' });
+    const served: string[] = [];
+    while (host.waiting.length > 0) { served.push(`${host.waiting[0].type} ${host.waiting[0].sessionId}`); await host.serve(); }
+    expect(host.most()).toBe(2);
+    // On screen first to its end, then what every other session shows first, then the rest of each.
+    expect(served.filter((one) => one.endsWith('s3'))).toEqual(['open s3', 'pull s3', 'pull s3']);
+    expect(served.lastIndexOf('pull s3')).toBeLessThanOrEqual(4);
+    const others = served.filter((one) => !one.endsWith('s3'));
+    expect(others.slice(0, 7).every((one) => one.startsWith('open'))).toBe(true);
+    expect(others).toHaveLength(21);
+    for (const id of sessions) expect(c.client.range(id)?.rows.map((r) => r.seq)).toEqual([1, 2, 3]);
+  });
+
+  it('a session opened while both places are taken goes next, and one closed before its turn is never asked for', async () => {
+    const host = heldHost('memory');
+    const c = makeClient(host.connect);
+    for (const id of ['a', 'b', 'c', 'd']) c.client.openSession(id);
+    c.client.start();
+    await c.client.whenReady();
+    await settle();
+    expect(host.waiting.map((request) => request.sessionId)).toEqual(['d', 'c']);
+    c.client.closeSession('b');
+    c.client.openSession('new');
+    await settle();
+    expect(host.waiting).toHaveLength(2);
+    await host.serve();
+    expect(host.waiting.at(-1)).toMatchObject({ type: 'open', sessionId: 'new' });
+    const asked = new Set<string>();
+    while (host.waiting.length > 0) { asked.add(host.waiting[0].sessionId); await host.serve(); }
+    expect(asked.has('b')).toBe(false);
+    expect(c.client.range('a')?.rows).toHaveLength(3);
+  });
+
+  it('waiting for a turn does not use up the time a catch-up may take', async () => {
+    let now = 1_000;
+    const host = heldHost('memory');
+    // Its request timeouts never fire: what is measured is the client's own count of the time.
+    const timers = manualTimers();
+    const d = makeClient(host.connect, { now: () => now, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    for (const id of ['slow', 'x', 'y']) d.client.openSession(id);
+    d.client.start();
+    await d.client.whenReady();
+    await settle();
+    // `slow` is third in line behind two sessions that take longer than one catch-up may.
+    for (let i = 0; i < 4; i++) { now += 4 * 60_000; await host.serve(); }
+    while (host.waiting.length > 0) await host.serve();
+    expect(d.events.filter((event) => event.type === 'paused')).toEqual([]);
+    expect(d.client.range('slow')?.rows).toHaveLength(3);
+  });
+
+  it('a place held when the connection goes is not lost to the next one', async () => {
+    const hosts = [heldHost('memory'), heldHost('memory')];
+    let at = 0;
+    const pipes: HostPipe[] = [];
+    const c = makeClient(async () => { const pipe = await hosts[at++].connect(); pipes.push(pipe); return pipe; }, { random: () => 0 });
+    for (const id of ['a', 'b', 'c']) c.client.openSession(id);
+    c.client.start();
+    await c.client.whenReady();
+    await settle();
+    expect(hosts[0].waiting).toHaveLength(2);
+    const again = nextEvent(c.client, (event) => event.type === 'status' && event.status.state === 'ready');
+    pipes[0].close();
+    await again;
+    await settle();
+    expect(hosts[1].waiting).toHaveLength(2);
+    while (hosts[1].waiting.length > 0) await hosts[1].serve();
+    for (const id of ['a', 'b', 'c']) expect(c.client.range(id)?.rows).toHaveLength(3);
+  });
+});
+
+describe('what a transport and its owner are told', () => {
+  it('keeps what the last hello said of the host, and replaces it on each connect (T7.2)', async () => {
+    const offers = [
+      { capabilities: ['transcript.v1', 'devices.v1'], decisionKinds: ['askUserQuestion', 'exitPlanMode'], providers: ['claude-code'] },
+      { capabilities: ['transcript.v1'], decisionKinds: [] },
+    ];
+    let at = 0;
+    const pipes: HostPipe[] = [];
+    const c = makeClient(async () => {
+      const pair = createMemoryPipePair();
+      const offer = offers[at++];
+      pair.host.onFrame((frame) => {
+        if (frame.type !== 'hello') return;
+        const reply = helloReply((frame as { reqId: string }).reqId, ids) as { result: object };
+        pair.host.send({ ...reply, result: { ...reply.result, ...offer } } as unknown as HostFrame);
+      });
+      pipes.push(pair.client);
+      return pair.client;
+    }, { random: () => 0 });
+    expect(c.client.hostFeatures()).toBeNull();
+    c.client.start();
+    await c.client.whenReady();
+    expect(c.client.hostFeatures()).toEqual(offers[0]);
+    const again = nextEvent(c.client, (event) => event.type === 'status' && event.status.state === 'ready');
+    pipes[0].close();
+    expect(c.client.hostFeatures()).toEqual(offers[0]);
+    await again;
+    expect(c.client.hostFeatures()).toEqual(offers[1]);
+  });
+
+  it('does not take up what another host said until the person accepts that host, and lends nobody its lists (T7.4)', async () => {
+    const mine = { capabilities: ['transcript.v1', 'devices.v1'], decisionKinds: ['askUserQuestion'], providers: ['claude-code'] };
+    const theirs = { capabilities: ['other.v1'], decisionKinds: [] };
+    let answers: [typeof ids, object] = [ids, mine];
+    const pipes: HostPipe[] = [];
+    const c = makeClient(async () => {
+      const pair = createMemoryPipePair();
+      const [who, offer] = answers;
+      pair.host.onFrame((frame) => {
+        if (frame.type !== 'hello') return;
+        const reply = helloReply((frame as { reqId: string }).reqId, who) as { result: object };
+        pair.host.send({ ...reply, result: { ...reply.result, ...offer } } as unknown as HostFrame);
+      });
+      pipes.push(pair.client);
+      return pair.client;
+    }, { random: () => 0 });
+    c.client.start();
+    await c.client.whenReady();
+    const lent = c.client.hostFeatures()!;
+    lent.capabilities.push('x');
+    lent.decisionKinds.length = 0;
+    lent.providers!.push('y');
+    expect(c.client.hostFeatures()).toEqual(mine);
+
+    answers = [{ ...ids, hostId: 'host-other' }, theirs];
+    const replaced = nextEvent(c.client, (event) => event.type === 'status' && event.status.state === 'replacedHost');
+    pipes[0].close();
+    await replaced;
+    expect(c.client.hostFeatures()).toEqual(mine);
+    // Accepted on the connection that brought it: there is no second hello to learn this from.
+    c.client.confirmReplacedHost(createMemoryHostClientStore());
+    await c.client.whenReady();
+    expect(pipes).toHaveLength(2);
+    expect(c.client.hostFeatures()).toEqual(theirs);
+    c.client.close();
+  });
+
+  it('is told when the first session opens and the last closes, and at no other time (T7.3)', async () => {
+    const told: boolean[] = [];
+    const pipes: HostPipe[] = [];
+    const host = realHost(fakeBackend());
+    const c = makeClient(async () => { const pipe = await host.connect(); pipes.push(pipe); return pipe; }, { random: () => 0, onSessionsOpen: (open) => told.push(open) });
+    c.client.start();
+    await c.client.whenReady();
+    expect(told).toEqual([]);
+    c.client.openSession('s1');
+    expect(told).toEqual([true]);
+    c.client.openSession('s1');
+    c.client.openSession('s2');
+    await settle();
+    const again = nextEvent(c.client, (event) => event.type === 'status' && event.status.state === 'ready');
+    pipes[0].close();
+    await again;
+    c.client.closeSession('s1');
+    c.client.closeSession('s1');
+    expect(told).toEqual([true]);
+    c.client.closeSession('s2');
+    expect(told).toEqual([true, false]);
+    c.client.closeSession('s2');
+    c.client.openSession('s2');
+    expect(told).toEqual([true, false, true]);
+  });
 });
