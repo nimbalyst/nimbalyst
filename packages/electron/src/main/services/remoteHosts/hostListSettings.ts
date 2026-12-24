@@ -1,35 +1,25 @@
 /**
- * The host list in its own settings file, `userData/remote-hosts.json`, the
- * way the sandbox keeps its deployment record. The store is built on first
- * use, so a launch with no remote host never creates the file.
+ * The app's host list (`hostListFile.ts`) in its data folder. Opened on first
+ * use, so a launch with no remote host never creates a file. What happens to
+ * the list goes to the log and the app's own statistics: its migration before
+ * and after, and once per launch what was found.
  */
 
-import { rmSync } from 'node:fs';
-import Store from '../../utils/privateSettingsStore';
-import { validRecords, type HostListStore, type RemoteHostRecord } from './hostList';
+import { app } from 'electron';
+import { logger } from '../../utils/logger';
+import { AnalyticsService } from '../analytics/AnalyticsService';
+import type { HostListProblem } from '../../../shared/remoteHostSentences';
+import type { HostListStore } from './hostList';
+import { createHostListFile } from './hostListFile';
 
-export const HOST_LIST_SETTINGS_NAME = 'remote-hosts';
-
-export function createSettingsHostList(): HostListStore {
-  let store: Store<{ hosts: RemoteHostRecord[] }> | null = null;
-  const open = () => (store ??= new Store<{ hosts: RemoteHostRecord[] }>({ name: HOST_LIST_SETTINGS_NAME }));
-  const read = () => validRecords(open().get('hosts'));
-  return {
-    list: () => read(),
-    put(record) {
-      const records = read();
-      const index = records.findIndex((existing) => existing.routeId === record.routeId);
-      open().set('hosts', index >= 0 ? records.map((existing, i) => (i === index ? record : existing)) : [...records, record]);
+export function createSettingsHostList(problemChanged?: (problem: HostListProblem | null) => void): HostListStore {
+  return createHostListFile({
+    problemChanged,
+    dir: app.getPath('userData'),
+    report: (event, data) => {
+      logger.main.info(`[RemoteHosts] remote-hosts:list-${event}`, data);
+      if (event === 'migration-starting' || event === 'migration-ended') AnalyticsService.getInstance().sendEvent('remote_host_list_migration', { phase: event === 'migration-starting' ? 'starting' : 'ended', ...data });
+      else if (event === 'opened') AnalyticsService.getInstance().sendEvent('remote_host_list_opened', data);
     },
-    remove(routeId) {
-      open().set('hosts', read().filter((existing) => existing.routeId !== routeId));
-    },
-    removeFile() {
-      const current = open();
-      if (validRecords(current.get('hosts')).length > 0) return;
-      const file = current.path;
-      store = null;
-      rmSync(file, { force: true });
-    },
-  };
+  });
 }

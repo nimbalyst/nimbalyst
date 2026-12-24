@@ -14,6 +14,16 @@ import {
   type HostCreateSessionResult,
   type HostGetOperationStatusResult,
   type HostHelloResult,
+  type HostAddDeviceResult,
+  type HostCancelInviteResult,
+  type HostCreateInviteResult,
+  type HostDevice,
+  type HostJoinRequest,
+  type HostListDevicesResult,
+  type HostRelayIdentity,
+  type HostRemoveDeviceResult,
+  type HostResolveJoinResult,
+  type HostSetRelayResult,
   type HostListProjectsResult,
   type HostListProvidersResult,
   type HostListQueueResult,
@@ -62,10 +72,20 @@ const state: Exhaustive<HostSessionState> = {
   headSeq: 42,
 };
 
+// Keys here are 32 equal bytes, and no fingerprint is any key's: only the shape is fixed.
+const adder = { key: 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE', fingerprint: 'AAAA-AAAA-AAAA-AAA1', name: 'Desk' };
+const device: Exhaustive<HostDevice> = {
+  key: 'AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI', fingerprint: 'AAAA-AAAA-AAAA-AAA2', name: 'Laptop', kind: 'desktop', addedAt: 1797800000300, how: 'code', addedBy: adder,
+};
+const joining: Exhaustive<HostJoinRequest> = {
+  requestId: 'join-1', key: 'AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM', fingerprint: 'AAAA-AAAA-AAAA-AAA3', name: 'Phone', kind: 'mobile',
+  requesterNonce: 'BAQEBAQEBAQEBAQEBAQEBA', hostNonce: 'BQUFBQUFBQUFBQUFBQUFBQ', expiresInMs: 299000,
+};
+
 const fixtures: Record<string, unknown> = {
   'hello.json': {
     type: 'hello', reqId: 'r1', protocol: { min: 1, max: 1 }, client: { name: 'Nimbalyst', version: '0.88.0', instanceId: 'client-1' },
-    renders: { decisionKinds: ['askUserQuestion'] },
+    renders: { decisionKinds: ['askUserQuestion'] }, accepts: ['devices.v1'],
   } satisfies Client<'hello'>,
   'helloReply.json': {
     type: 'reply', reqId: 'r1', ok: true,
@@ -237,6 +257,39 @@ const fixtures: Record<string, unknown> = {
       ] satisfies HostAnswerOperationStatus[]),
     },
   } satisfies Reply<HostGetOperationStatusResult>,
+
+  // Relay and devices
+  'getRelayIdentity.json': { type: 'getRelayIdentity', reqId: 'r40' } satisfies Client<'getRelayIdentity'>,
+  'getRelayIdentityReply.json': {
+    type: 'reply', reqId: 'r40', ok: true,
+    result: {
+      hostId: 'host_1', hostName: 'devbox', noisePublicKey: 'BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY', fingerprint: 'AAAA-AAAA-AAAA-AAA6',
+      signingPublicKey: 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc', signingFingerprint: 'AAAA-AAAA-AAAA-AAA7', keyId: '08'.repeat(16), bindingSignature: `${'CQkJ'.repeat(21)}CQ`,
+      relay: { on: true, origin: 'https://relay.example.test', state: 'stopped', detail: 'relay-key.json is missing.' } satisfies Exhaustive<HostRelayIdentity['relay']>,
+    },
+  } satisfies Reply<HostRelayIdentity>,
+  'setRelay.json': { type: 'setRelay', reqId: 'r41', on: true, origin: 'https://relay.example.test' } satisfies Client<'setRelay'>,
+  'setRelayReply.json': { type: 'reply', reqId: 'r41', ok: true, result: { relay: { on: true, origin: 'https://relay.example.test', state: 'connecting' } } } satisfies Reply<HostSetRelayResult>,
+  'listDevices.json': { type: 'listDevices', reqId: 'r42' } satisfies Client<'listDevices'>,
+  'listDevicesReply.json': {
+    type: 'reply', reqId: 'r42', ok: true, result: { devices: [{ ...adder, kind: 'desktop', addedAt: 1797800000000, how: 'ssh', connected: true }, { ...device, connected: false }], requests: [joining], invites: 1 },
+  } satisfies Reply<HostListDevicesResult>,
+  'addDevice.json': { type: 'addDevice', reqId: 'r43', key: device.key, name: 'Laptop', kind: 'desktop' } satisfies Client<'addDevice'>,
+  'addDeviceReply.json': { type: 'reply', reqId: 'r43', ok: true, result: { device, added: true } } satisfies Reply<HostAddDeviceResult>,
+  'createInvite.json': { type: 'createInvite', reqId: 'r44', requestId: 'invite-1' } satisfies Client<'createInvite'>,
+  'createInviteReply.json': { type: 'reply', reqId: 'r44', ok: true, result: { token: 'CgoKCgoKCgoKCgoKCgoKCg', expiresInMs: 300000 } } satisfies Reply<HostCreateInviteResult>,
+  'cancelInvite.json': { type: 'cancelInvite', reqId: 'r47', requestId: 'invite-1' } satisfies Client<'cancelInvite'>,
+  'cancelInviteReply.json': { type: 'reply', reqId: 'r47', ok: true, result: { cancelled: true } } satisfies Reply<HostCancelInviteResult>,
+  'resolveJoin.json': { type: 'resolveJoin', reqId: 'r45', requestId: 'join-1', allow: true } satisfies Client<'resolveJoin'>,
+  'resolveJoinReply.json': { type: 'reply', reqId: 'r45', ok: true, result: { outcome: 'approved' } } satisfies Reply<HostResolveJoinResult>,
+  'removeDevice.json': { type: 'removeDevice', reqId: 'r46', key: device.key, addedAt: 1797800000300 } satisfies Client<'removeDevice'>,
+  'removeDeviceReply.json': { type: 'reply', reqId: 'r46', ok: true, result: { removed: true } } satisfies Reply<HostRemoveDeviceResult>,
+  'notPermittedReply.json': {
+    type: 'reply', reqId: 'r43', ok: false, error: { code: 'notPermitted', message: 'This can only be done on the host itself or over SSH.', retry: 'never' },
+  } satisfies Server<'reply'>,
+  'devicesChangedAdded.json': { type: 'devicesChanged', reason: 'added', device } satisfies Omit<Server<'devicesChanged'>, 'request' | 'outcome'>,
+  'devicesChangedJoinRequested.json': { type: 'devicesChanged', reason: 'joinRequested', request: joining } satisfies Omit<Server<'devicesChanged'>, 'device' | 'outcome'>,
+  'devicesChangedJoinResolved.json': { type: 'devicesChanged', reason: 'joinResolved', request: joining, outcome: 'denied' } satisfies Omit<Server<'devicesChanged'>, 'device'>,
 };
 
 const fixtureDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../fixtures/hostSession');

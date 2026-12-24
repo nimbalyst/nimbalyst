@@ -387,9 +387,11 @@ async function checkInstall({ label, command, packageRoot, home, version, pathDi
     }
   };
 
+  let help = '';
   await check('a. --help exits 0', async () => {
     const { stdout } = await mustRun(command, ['--help'], { env });
     assert(stdout.includes('nimbalyst-node host --config'), `unexpected help text: ${stdout}`);
+    help = stdout;
   });
 
   await check('b. host starts with no schemaDir and listens on its socket', async () => {
@@ -427,6 +429,19 @@ async function checkInstall({ label, command, packageRoot, home, version, pathDi
   if (closed?.killed || closed?.unconfirmed) {
     failures += 1;
     report.push(`  FAIL  the bridge did not stop when asked: ${closed.killed ? `it ${closed.killed}` : closed.error.message}`);
+  }
+
+  // The relay's commands are a chunk of their own that nothing above loads. A version from before them says so here.
+  if (help.includes('nimbalyst-node relay status')) {
+    await check('g. relay status from this install answers for a host nobody linked', async () => {
+      const { code, why, stdout, stderr } = await processes.run(command, ['relay', 'status'], { env, timeout: REPLY_TIMEOUT_MS });
+      assert(code === 0 && stdout.includes('Nobody has linked this host'), `${why}: ${stdout}${stderr}`);
+      const made = readdirSync(stateDir).filter((name) => name.startsWith('relay'));
+      assert(made.length === 0, `asking made ${made.join(', ')} in ${stateDir}`);
+      return 'relay off, no relay file made';
+    });
+  } else {
+    report.push('  --    g. relay status: NOT RUN (this version has no relay command)');
   }
 
   await check('b. the host stops cleanly, every packaged migration applied', async () => {

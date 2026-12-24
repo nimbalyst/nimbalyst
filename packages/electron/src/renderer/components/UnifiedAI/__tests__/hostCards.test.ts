@@ -8,6 +8,7 @@ import {
   publicationFromHostSnapshot,
   WAITING_HOST_CARD_STATUS,
   reduceHostCards,
+  refusalText,
   type HostAnswerResult,
   type HostCardsPublication,
   type HostCardsState,
@@ -18,7 +19,7 @@ import type { HostDecisionSettling } from '../../../../shared/hostDecisionSettli
 import type { HostConnectionView } from '../hostSessionStatus';
 import { openWithoutCardText } from '../hostSessionStatus';
 import { deriveHostOutbox, EMPTY_HOST_INTENTS } from '../hostSessionOutbox';
-import { wordProblems } from './cardWords';
+import { laterPromises, wordProblems } from './cardWords';
 
 /**
  * The card reducer, one transition at a time. The seeded model over two
@@ -73,7 +74,7 @@ describe('host cards reducer', () => {
     expect(status(s)).toEqual({ phase: 'held', title: 'Saved', text: 'Your answer is saved on this computer.' });
     expect(JSON.stringify(status(s))).not.toContain('a1');
     s = publish(s, withEntries([entry({ state: 'refused', refusal: { code: 'providerNotSignedIn' } })]));
-    expect(status(s)).toEqual({ phase: 'open', note: 'The agent was not signed in on lab. Answering again sends a new answer.' });
+    expect(status(s)).toEqual({ phase: 'open', note: 'The agent was not signed in on lab. You can answer again.' });
     const again = click(s, 'yes', 'a2');
     expect(again.command).toMatchObject({ answerId: 'a2' });
     expect(status(again.state)).toMatchObject({ phase: 'held' });
@@ -156,18 +157,26 @@ describe('host cards reducer', () => {
     let s = publish(EMPTY_HOST_CARDS, pub());
     const out = click(s, 'yes', 'a1');
     s = reply(out.state, out.command!, { ...ids(out.command!), outcome: 'notSent', message: 'lab is not reachable' });
-    expect(status(s)).toEqual({ phase: 'open', note: 'Could not send your answer to lab. Answering again resends the same answer.' });
+    expect(status(s)).toEqual({ phase: 'open', note: 'Could not send your answer to lab. You can answer again.' });
     expect(click(s, 'yes', 'a2').command?.answerId).toBe('a1');
     expect(click(s, 'no', 'a2').command?.answerId).toBe('a2');
     const second = click(s, 'yes', 'a2');
     s = reply(second.state, second.command!, { ...ids(second.command!), outcome: 'answerRejected', detail: 'promptIdTaken', retry: 'never', ...after() });
-    expect(status(s)).toEqual({ phase: 'open', note: 'lab refused this answer. Answering again sends a new answer.' });
+    expect(status(s)).toEqual({ phase: 'open', note: 'lab refused this answer. You can answer again.' });
     expect(click(s, 'yes', 'a3').command?.answerId).toBe('a3');
     // A failure for good that is not about the answer: a new answer next time.
     const third = click(s, 'yes', 'a3');
     s = reply(third.state, third.command!, { ...ids(third.command!), outcome: 'notAccepted', message: 'The host did not accept this answer.', ...after() });
-    expect(status(s)).toEqual({ phase: 'open', note: 'lab did not accept this answer. Answering again sends a new answer.' });
+    expect(status(s)).toEqual({ phase: 'open', note: 'lab did not accept this answer. You can answer again.' });
     expect(click(s, 'yes', 'a4').command?.answerId).toBe('a4');
+    // The call threw: whether it was sent is not known, and never said to be.
+    const fourth = click(s, 'yes', 'a4');
+    s = reply(fourth.state, fourth.command!, { outcome: 'ipcError', message: 'x' });
+    expect(status(s)).toMatchObject({ phase: 'open', note: expect.stringMatching(/could not tell whether your answer reached lab/) });
+    expect(click(s, 'yes', 'a5').command?.answerId).toBe('a4');
+    // Another choice is another answer: what the note says holds for both.
+    expect(click(s, 'no', 'a5').command?.answerId).toBe('a5');
+    expect((status(s) as { note: string }).note).toMatch(/You can answer again\.$/);
   });
 
   it('N7b: a card refused as not this card is held until the next publication, then follows it', () => {
@@ -227,7 +236,7 @@ describe('host cards reducer', () => {
     expect(reduceHostCards(s, { type: 'retryNote', watchId: 'w0', epoch: 'e1', result: rejected })).toBe(s);
     expect(reduceHostCards(s, { type: 'retryNote', watchId: 'w1', epoch: 'e0', result: rejected })).toBe(s);
     s = reduceHostCards(s, { type: 'retryNote', watchId: 'w1', epoch: 'e1', result: rejected });
-    expect(status(s)).toEqual({ phase: 'open', note: 'lab refused this answer. Answering again sends a new answer.' });
+    expect(status(s)).toEqual({ phase: 'open', note: 'lab refused this answer. You can answer again.' });
     // Anything else is main's to say (its settling record and outbox): no change here.
     const applied = { decisionId: 'd1', answerId: 'a1', outcome: 'applied' as const, state: 'answered' as const, duplicate: false };
     expect(reduceHostCards(s, { type: 'retryNote', watchId: 'w1', epoch: 'e1', result: applied })).toBe(s);
@@ -306,7 +315,7 @@ describe('host cards reducer', () => {
       // No em dashes in card words.
       expect(t).not.toContain('—');
     }
-    expect(JSON.parse(texts[0])).toEqual({ phase: 'open', note: 'lab could not take the answer. Answering again sends a new answer.' });
+    expect(JSON.parse(texts[0])).toEqual({ phase: 'open', note: 'lab could not take the answer. You can answer again.' });
   });
 });
 
@@ -353,6 +362,10 @@ describe('every held title has an exit in the publication or a call', () => {
     { decisionId: 'd1', answerId: 'a9', outcome: 'connectionClosed', message: '' },
     { decisionId: 'd1', answerId: 'a9', outcome: 'notThisCard', message: '' },
     { decisionId: 'd1', answerId: 'a9', outcome: 'answerRejected', detail: '', retry: 'sameId' },
+    { decisionId: 'd1', answerId: 'a9', outcome: 'answerRejected', detail: '', retry: 'never' },
+    { decisionId: 'd1', answerId: 'a9', outcome: 'refused', refusal: { code: 'busy', message: '', retry: 'never' } } as never,
+    { decisionId: 'd1', answerId: 'a9', outcome: 'notAccepted', message: '' },
+    { decisionId: 'd1', answerId: 'a9', outcome: 'storeFailed', disposition: 'notSaved', message: '' },
     { decisionId: 'd1', answerId: 'a9', outcome: 'notSent', message: '' },
     { outcome: 'ipcError', message: '' },
   ];
@@ -422,8 +435,34 @@ describe('a card says only what its inputs establish', () => {
     for (const code of ['providerNotSignedIn', 'providerUnsupported', 'unknownSession', 'busy', 'notReady', undefined]) {
       const refused = publish(EMPTY_HOST_CARDS, withEntries([entry({ state: 'refused', refusal: { code } })]));
       expect(status(refused)?.phase).toBe('open');
-      expect(wordProblems(words(status(refused)), false)).toEqual([]);
+      // That it can be answered is the open card's; the refusal itself was only heard.
+      expect(wordProblems(words(status(refused)), true)).toEqual([]);
+      expect(wordProblems({ text: refusalText(code, 'lab') }, false)).toEqual([]);
     }
+  });
+
+  it('every way a decision closed, and every note a strip action leaves, promises nothing about later', () => {
+    for (const state of ['answered', 'declined', 'cancelled', 'expired', 'interrupted', 'unknown', 'unsupported', 'other']) {
+      const result = JSON.stringify({ outcome: state });
+      for (const kind of ['askUserQuestion', 'exitPlanMode']) expect(wordProblems({ title: closedTitle(result), text: closedResultText(kind, result, 'lab') }, false), state).toEqual([]);
+    }
+    for (const result of [{ outcome: 'answerRejected', detail: '', retry: 'sameId' }, { outcome: 'answerRejected', detail: '', retry: 'never' }, { outcome: 'refused', refusal: { code: 'busy' } }]) {
+      const s = reduceHostCards(publish(EMPTY_HOST_CARDS, pub()), { type: 'retryNote', watchId: 'w1', epoch: 'e1', result: { decisionId: 'd1', answerId: 'a1', ...result } as never });
+      const st = status(s) as { phase: string; note: string };
+      expect(st).toMatchObject({ phase: 'open', note: expect.stringMatching(/You can answer again/) });
+      expect(wordProblems({ text: st.note }, true)).toEqual([]);
+    }
+  });
+
+  it('the check itself: a promise is one in any kept sentence, that the route tries again is true only while it is connecting, and a quoted cause is nobody\'s promise', () => {
+    for (const text of ['Nimbalyst keeps trying.', 'Trying again by itself.']) {
+      expect(laterPromises(text, 'connecting')).toEqual([]);
+      for (const state of [null, 'unreachable', 'ready']) expect(laterPromises(text, state)).not.toEqual([]);
+    }
+    for (const text of ['It is not sent again.', 'Answering again resends the same answer.', 'It is checked at the next launch.', '1 request stays saved.', 'It will be sent.']) {
+      for (const state of [null, 'connecting']) expect(laterPromises(text, state), text).not.toEqual([]);
+    }
+    expect(laterPromises('It was not saved. The reason given was: “the disk will be back by itself”', null)).toEqual([]);
   });
 
   it('a call the current state does not list and no held host row shows raised: the transcript once its result is held', () => {
@@ -462,6 +501,25 @@ describe('a card says only what its inputs establish', () => {
     expect(status(publish(EMPTY_HOST_CARDS, withEntries([entry({ state: 'notConfirmed' })])))).toEqual({ phase: 'held', title: 'Waiting below', text: 'lab did not confirm this answer. See below the transcript.' });
   });
 
+  it('an answer the strip is sending again or checking says that, and points at the strip only while its controls are there', () => {
+    const strip = (s: HostCardsState, action: 'sendAgain' | 'checkStatus' | null, offered = false) => reduceHostCards(s, { type: 'stripActions', actions: new Map(action ? [['a1', { running: [action], offered }]] : []) });
+    for (const over of [{ state: 'needsUser' as const }, { state: 'notConfirmed' as const }, { active: false }]) {
+      const s = publish(EMPTY_HOST_CARDS, withEntries([entry(over)]));
+      const words = (action: 'sendAgain' | 'checkStatus' | null, offered = false) => { const st = status(strip(s, action, offered)); return st?.phase === 'held' ? `${st.title}: ${st.text}` : st?.phase; };
+      expect(words(null)).toMatch(/See below the transcript/);
+      expect(words('sendAgain')).toBe('Sending again: Sending your answer to lab again from this window.');
+      expect(words('checkStatus')).toBe('Checking: Asking lab from this window whether your answer arrived.');
+      // The other action is still offered there.
+      expect(words('sendAgain', true)).toBe('Sending again: Sending your answer to lab again from this window. See below the transcript.');
+      expect(words('checkStatus', true)).toMatch(/^Checking: .* See below the transcript\.$/);
+      expect(strip(strip(s, 'sendAgain'), 'sendAgain')).toEqual(strip(s, 'sendAgain'));
+      expect(status(strip(strip(s, 'sendAgain'), null))).toEqual(status(s));
+    }
+    // It changes no card that is not waiting in the strip: a refused answer's card stays answerable.
+    const refused = publish(EMPTY_HOST_CARDS, withEntries([entry({ state: 'refused', refusal: { code: 'busy' } })]));
+    expect(status(strip(refused, 'sendAgain'))).toEqual(status(refused));
+  });
+
   it('a delivering answer is said to be delivered only under a current state', () => {
     expect(status(publish(EMPTY_HOST_CARDS, pub({ cards: [card({ decisionState: 'delivering' })] })))).toEqual({ phase: 'held', title: 'Being delivered', text: 'An answer is being delivered to the agent.' });
     expect(status(publish(EMPTY_HOST_CARDS, pub({ cards: [card({ decisionState: 'unknown' })], ...offline })))).toMatchObject({ phase: 'held', title: 'Status unknown' });
@@ -482,7 +540,7 @@ describe('a card says only what its inputs establish', () => {
       const intents = { ...EMPTY_HOST_INTENTS, acting: acting ? [{ id, afterPubSeq: 1 }] : [] } as typeof EMPTY_HOST_INTENTS;
       const view = { connectionReady, outbox: readable ? [{ id, op, state: st, decisionId: 'd1', createdAt: 1, active, wasSent }] : null, resolvedIds: [], recordedIds: [], pubSeq: 2 } as never;
       const shown = deriveHostOutbox(intents, view, 'lab');
-      for (const item of shown.items) { expect(wordProblems({ text: item.label }, connectionReady), JSON.stringify(item)).toEqual([]); checked++; }
+      for (const item of shown.items) { for (const text of [item.label, item.message ?? '']) expect(wordProblems({ text }, connectionReady), JSON.stringify(item)).toEqual([]); checked++; }
       if (shown.cannotTell) expect(wordProblems({ text: shown.cannotTell }, connectionReady)).toEqual([]);
     }
     expect(checked).toBeGreaterThan(100);

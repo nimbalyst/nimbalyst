@@ -39,7 +39,17 @@ export const AISessionsRepository = {
   },
 
   async create(payload: CreateSessionPayload): Promise<void> {
-    await requireStore().create(payload);
+    const store = requireStore();
+    // Keep delegation ancestry independent of mutable display-tree/creator links.
+    // A fork inherits it too, even after the source session is later deleted.
+    for (const id of new Set([payload.createdBySessionId, payload.branchedFromSessionId].filter((id): id is string => !!id))) {
+      const parent = await store.get(id);
+      if (parent?.metadata?.projectAsk || parent?.metadata?.projectDelegated === true) {
+        payload = { ...payload, metadata: { ...payload.metadata, projectDelegated: true } };
+        break;
+      }
+    }
+    await store.create(payload);
   },
 
   async updateMetadata(sessionId: string, metadata: UpdateSessionMetadataPayload): Promise<void> {

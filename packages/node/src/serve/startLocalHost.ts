@@ -1,6 +1,7 @@
 /**
  * Start a host that serves host session operations over a local Unix socket,
- * with no sync account and no credential.
+ * with no sync account and no credential. If a person links it, it serves the
+ * same operations to that person's devices through the relay as well.
  *
  * `createLocalHost` assembles the host (host runtime, decision broker,
  * backend, responder) over an open database and injected session creation and turn
@@ -15,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import * as os from 'node:os';
 import type { Database as SqliteDatabase } from 'better-sqlite3';
-import { createHostResponder, type HostResponder } from '@nimbalyst/runtime/sync/hostSession/hostResponder';
+import { createHostResponder, type HostPipeOrigin, type HostResponder } from '@nimbalyst/runtime/sync/hostSession/hostResponder';
 import type { HostPipe } from '@nimbalyst/runtime/sync/hostSession/pipe';
 import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import type { AIProviderType } from '@nimbalyst/runtime/ai/server/types';
@@ -47,6 +48,7 @@ import { DecisionBroker } from './decisionBroker.js';
 import { DecisionStore } from './decisionStore.js';
 import { createProviderStatusChecker, type ProviderStatusChecker } from './providerStatus.js';
 import { resolveClaudeBinary } from '../host/nodeHost.js';
+import { createHostRelay, type HostRelay, type HostRelayOptions } from './relay/hostRelay.js';
 
 /** What the Claude adapter raises through a sink. Advertised in `hello`. */
 export const LOCAL_HOST_DECISION_KINDS = ['askUserQuestion', 'exitPlanMode'];
@@ -82,6 +84,8 @@ export interface LocalHostParts {
   shutdownGraceMs?: number;
   /** The providers this host runs and their sign-in checks. Absent: `claude-code` only, no `listProviders`. */
   providers?: ProviderStatusChecker;
+  /** Makes the host's relay once its id and name are settled. Absent: a host with no relay and no list of devices. */
+  relay?: (host: { hostId: string; hostName: string }) => HostRelay | null;
 }
 
 export interface LocalHost {
@@ -98,7 +102,9 @@ export interface LocalHost {
    * creates, then drive pending rows. Call before serving.
    */
   recover(): Promise<void>;
-  attach(pipe: HostPipe): void;
+  /** `origin` decides which device requests the pipe may make; without one, none that need it. */
+  attach(pipe: HostPipe, origin?: HostPipeOrigin): void;
+  relay: HostRelay | null;
   /**
    * Stop intake, cancel every turn (including one still starting), wait for
    * drains, close connections. Bounded by one deadline: a turn that will not
@@ -164,9 +170,11 @@ export function createLocalHost(parts: LocalHostParts): LocalHost {
     ...createSqliteCreateRequestDeps(db),
   });
 
+  const hostName = parts.hostName ?? os.hostname();
+  const relay = parts.relay?.({ hostId, hostName }) ?? null;
   const backend = createHostBackend({
     hostId,
-    hostName: parts.hostName ?? os.hostname(),
+    hostName,
     version: parts.version ?? packageVersion(),
     platform: process.platform,
     epoch: () => epoch,
@@ -180,7 +188,7 @@ export function createLocalHost(parts: LocalHostParts): LocalHost {
     ...(parts.providers ? { providers: parts.providers } : {}),
   });
 
-  const responder = createHostResponder({ backend, bootId, log, setTimer: parts.setTimer, clearTimer: parts.clearTimer });
+  const responder = createHostResponder({ backend, bootId, log, setTimer: parts.setTimer, clearTimer: parts.clearTimer, ...(relay ? { devices: relay } : {}) });
 
   return {
     hostId,
@@ -197,7 +205,8 @@ export function createLocalHost(parts: LocalHostParts): LocalHost {
       if (closed.interrupted + closed.unknown + closed.cancelled > 0) log('decisions-recovered', { ...closed });
       await runtime.recoverPersistedQueue();
     },
-    attach: (pipe) => responder.attach(pipe),
+    attach: (pipe, origin) => responder.attach(pipe, origin),
+    relay,
     async shutdown() {
       await shutdownServe({
         runtime,
@@ -322,6 +331,7 @@ export interface OpenLocalHostOptions {
   /** Open the node's database and the parts that run work. */
   openNode(): Promise<LocalNodeHandle>;
   maxConnections?: number;
+  relay?: Pick<HostRelayOptions, 'developerOrigin'>;
 }
 
 export interface RunningLocalHost {
@@ -357,6 +367,16 @@ async function releaseAll(steps: Array<() => unknown>): Promise<unknown[]> {
   return errors;
 }
 
+/** The relay says itself what is wrong with its files. Should it fail in a way it did not foresee, the host goes on without one: ssh is how that gets repaired. */
+function relayOrNone(options: HostRelayOptions): HostRelay | null {
+  try {
+    return createHostRelay(options);
+  } catch (error) {
+    options.log('relay-unusable', { error: error instanceof Error ? error.message : String(error) });
+    return null;
+  }
+}
+
 export async function openLocalHost(options: OpenLocalHostOptions): Promise<RunningLocalHost> {
   const { stateDir, log } = options;
   const owned = acquireStateDirectory(stateDir);
@@ -365,19 +385,21 @@ export async function openLocalHost(options: OpenLocalHostOptions): Promise<Runn
   let server: LocalSocketServer | null = null;
   // Newest first, each step independent of the others.
   const cleanup = (): Array<() => unknown> => [
-    ...(host ? [() => host!.shutdown()] : []),
+    ...(host ? [() => host!.shutdown(), () => host!.relay?.close()] : []),
     ...(server ? [() => server!.close()] : []),
     ...(node ? [() => node!.close()] : []),
     () => owned.release(),
   ];
   try {
     node = await options.openNode();
-    host = createLocalHost({ db: node.db, stateDir, log, commits: node.commits, ...node.parts });
+    host = createLocalHost({ db: node.db, stateDir, log, commits: node.commits, ...node.parts, relay: (self) => relayOrNone({ stateDir, log, ...self, ...options.relay }) });
     // Recovery before the socket opens, so no client sees state recovery is
     // about to change, and an interrupted create is queued before any follow-up.
     await host.recover();
-    server = await listenLocalSocket({ stateDir, onPipe: (pipe) => host!.attach(pipe), log, ...(options.maxConnections ? { maxConnections: options.maxConnections } : {}) });
+    server = await listenLocalSocket({ stateDir, onPipe: (pipe) => host!.attach(pipe, { route: 'local' }), log, ...(options.maxConnections ? { maxConnections: options.maxConnections } : {}) });
     log('host-serving', { hostId: host.hostId, bootId: host.bootId, socket: server.socketPath });
+    // Last, and only once recovery is done: whoever connects here can ask for anything at once.
+    host.relay?.start((pipe, origin) => host!.attach(pipe, origin));
     const steps = cleanup();
     return {
       host,
@@ -409,6 +431,8 @@ export async function startLocalHost(options: StartLocalHostOptions): Promise<{ 
   const running = await openLocalHost({
     stateDir,
     log,
+    // Checked by the relay itself: a wrong value there costs the relay and never the host.
+    relay: { developerOrigin: options.config.relay?.developerOrigin },
     openNode: async () => {
       const commits = createCommitNotifier();
       // Host only: each turn's prompt row carries its prompt id (serve and the one-turn command line do not).

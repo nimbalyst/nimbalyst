@@ -21,6 +21,7 @@ vi.mock('../HostConnections', () => ({
 
 import { app } from 'electron';
 import { hostListExists, shutdownRemoteHosts, startRemoteHostsAtLaunch } from '../lifecycle';
+import { hostOfRecord } from '../hostList';
 import { createSettingsHostList } from '../hostListSettings';
 
 describe('remote hosts at launch and quit', () => {
@@ -46,18 +47,18 @@ describe('remote hosts at launch and quit', () => {
 
   it('the host list file goes with its last host, so the next launch creates nothing, and comes back with the next add', async () => {
     const userData = app.getPath('userData');
-    const file = join(userData, 'remote-hosts.json');
-    rmSync(file, { force: true });
+    const file = join(userData, 'remote-hosts-v2.json');
+    rmSync(join(userData, 'remote-hosts.json'), { force: true });
     const list = createSettingsHostList();
-    const record = (n: number) => ({ routeId: `rh_00000000-0000-4000-8000-00000000000${n}`, label: `h${n}`, sshAlias: 'devbox', remoteFolder: '/srv', createdAt: n });
+    const record = (n: number) => hostOfRecord({ routeId: `rh_00000000-0000-4000-8000-00000000000${n}`, label: `h${n}`, sshAlias: 'devbox', remoteFolder: '/srv', createdAt: n });
     list.put(record(1));
     list.put(record(2));
     expect(hostListExists()).toBe(true);
-    list.remove(record(1).routeId);
+    list.remove(record(1).hostKey);
     // Not empty: the file stays.
     list.removeFile?.();
     expect(existsSync(file)).toBe(true);
-    list.remove(record(2).routeId);
+    list.remove(record(2).hostKey);
     list.removeFile?.();
     expect(existsSync(file)).toBe(false);
     const before = created.count;
@@ -66,7 +67,7 @@ describe('remote hosts at launch and quit', () => {
     // A later add writes it again.
     list.put(record(3));
     expect(existsSync(file)).toBe(true);
-    expect(createSettingsHostList().list().map((r) => r.routeId)).toEqual([record(3).routeId]);
-    rmSync(file, { force: true });
+    expect(createSettingsHostList().list().map((r) => r.hostKey)).toEqual([record(3).hostKey]);
+    for (const name of readdirSync(userData).filter((n) => n.startsWith('remote-hosts'))) rmSync(join(userData, name), { force: true });
   });
 });

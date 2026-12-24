@@ -24,6 +24,7 @@ import {
   getToolPermissionResponseChannel,
 } from '../../mcp/tools/interactiveToolHandlers';
 import { deliverMobilePromptResponse } from './MobilePromptDelivery';
+import { closeOrphanedHostConfirmation } from './hostConfirmationRows';
 import { isInteractivePromptClosed } from './questionTerminalResultLookup';
 import { handleGitCommitResponse } from './MobileGitCommitResponse';
 import { buildToolPermissionResponseRecord } from './claudeCliToolPermission';
@@ -349,6 +350,12 @@ async function handleRequestUserInputResponse(
   // reach the session fallback channel where it could settle a newer form.
   if (await isInteractivePromptClosed(sessionId, promptId)) {
     log.warn(`[Mobile] RequestUserInput response refused, prompt already closed: ${promptId}`);
+    return;
+  }
+  // A yes to a host confirmation only counts while its call is waiting.
+  if (await closeOrphanedHostConfirmation(sessionId, promptId)) {
+    log.warn(`[Mobile] Confirmation answered after its call ended, nothing applied: ${promptId}`);
+    notifyAllWindows('ai:requestUserInputResolved', { sessionId, promptId });
     return;
   }
 

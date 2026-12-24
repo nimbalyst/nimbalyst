@@ -75,7 +75,7 @@ describe('host question and plan cards, mounted', () => {
     expect(screen.getByTestId('ask-user-question-held').textContent).toMatch(/saved on this computer/);
     s.publish(part([card('q1', 'askUserQuestion')], { outbox: [{ id: s.calls[0].answerId, op: 'answerDecision', state: 'refused', decisionId: 'q1', refusal: { code: 'providerNotSignedIn', message: 'Claude is not signed in on lab.' }, createdAt: 1 }] }));
     expect(state()).toBe('pending');
-    expect(screen.getByTestId('ask-user-question-note').textContent).toBe('The agent was not signed in on lab. Answering again sends a new answer.');
+    expect(screen.getByTestId('ask-user-question-note').textContent).toBe('The agent was not signed in on lab. You can answer again.');
     expect(option('Red').dataset.selected).toBe('true');
     fireEvent.click(option('Blue'));
     fireEvent.click(screen.getByTestId('ask-user-question-submit'));
@@ -103,7 +103,7 @@ describe('host question and plan cards, mounted', () => {
       fireEvent.click(screen.getByTestId(testId));
       await flush();
       expect(state()).toBe('pending');
-      expect(screen.getByTestId('exit-plan-mode-notice').textContent).toMatch(/Answering again resends the same answer/);
+      expect(screen.getByTestId('exit-plan-mode-notice').textContent).toMatch(/You can answer again/);
     }
     fireEvent.click(screen.getByTestId('exit-plan-mode-deny'));
     fireEvent.change(screen.getByTestId('exit-plan-mode-feedback-input'), { target: { value: 'smaller steps' } });

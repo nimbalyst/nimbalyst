@@ -32,6 +32,15 @@ const REMINDER_KIND_LABELS: Record<string, string> = {
   wakeup_resume: 'Resumed from scheduled wakeup',
 };
 
+const CHILD_UPDATE_SENDER = 'Child session update';
+
+/** The name a user-lane message's header shows; undefined is the user. */
+function headerSender(message: TranscriptViewMessage): string | undefined {
+  return isStandaloneChildSessionUpdate(message.text ?? '', message.promptActor)
+    ? CHILD_UPDATE_SENDER
+    : transcriptPromptSenderLabel(message);
+}
+
 // Keyed by the known PermissionDeniedReasonType values from the SDK. Typed
 // here as a partial record so an unknown value (forward-compatible SDK
 // addition) falls back to the raw string or "SDK" in the renderer.
@@ -394,9 +403,7 @@ export function computeTranscriptRowInfos(
     const message = messages[i];
     const prior = messages[prevNonToolIdx];
     const changedUserAuthor = message.type === 'user_message' && prior?.type === 'user_message'
-      && (transcriptPromptSenderLabel(message) !== transcriptPromptSenderLabel(prior) ||
-        isStandaloneChildSessionUpdate(message.text ?? '', message.promptActor)
-          !== isStandaloneChildSessionUpdate(prior.text ?? '', prior.promptActor));
+      && headerSender(message) !== headerSender(prior);
     const info: TranscriptRowInfo = {
       kind: 'message',
       isNewGroup: prevNonToolIdx < 0 || messages[prevNonToolIdx].type !== message.type || changedUserAuthor,
@@ -647,10 +654,12 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
     : toolShared, [toolShared, inheritedFrom]);
   const { sessionId, workspacePath, onOpenFile, onOpenSession } = rowShared;
   const isUser = message.type === 'user_message';
-  const sender = transcriptPromptSenderLabel(message);
   const childUpdate = useMemo(() => isUser
     ? parseChildSessionUpdate(message.text ?? '', message.promptActor)
     : null, [isUser, message.text, message.promptActor]);
+  const sender = childUpdate?.kind === 'single' ? CHILD_UPDATE_SENDER : transcriptPromptSenderLabel(message);
+  const fromAgent = message.promptActor === 'agent' || childUpdate?.kind === 'single';
+  const senderClass = sender && !fromAgent ? 'extension-widget' : 'user';
   const { isNewGroup } = info;
 
   if (message.forkDivider) {
@@ -756,7 +765,7 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
     <div
       data-message-index={index}
       ref={setRef}
-      className={`rich-transcript-message group rounded-md relative max-w-full overflow-x-hidden break-words mb-2 ${isUser ? (sender ? 'extension-widget bg-[var(--nim-bg-secondary)]' : 'user bg-[var(--nim-bg-secondary)]') : 'assistant bg-[var(--nim-bg)]'} ${compactMode ? 'compact p-2' : 'normal p-3'} ${!isNewGroup ? 'continuation -mt-1' : ''}`}
+      className={`rich-transcript-message group rounded-md relative max-w-full overflow-x-hidden break-words mb-2 ${isUser ? `${senderClass} bg-[var(--nim-bg-secondary)]` : 'assistant bg-[var(--nim-bg)]'} ${compactMode ? 'compact p-2' : 'normal p-3'} ${!isNewGroup ? 'continuation -mt-1' : ''}`}
     >
       {/* Restart indicator line (dev mode only) - rendered before the first message after restart */}
       {info.showRestartLine && (
@@ -770,16 +779,16 @@ export const TranscriptMessageRow = React.memo(function TranscriptMessageRow({
       )}
       {isNewGroup && (
         <div className="rich-transcript-message-header flex items-center gap-2 mb-1.5">
-          <div className={`rich-transcript-message-avatar w-7 h-7 rounded-full shrink-0 flex items-center justify-center ${sender ? 'extension-widget' : isUser ? 'user' : 'assistant'}`}>
+          <div className={`rich-transcript-message-avatar w-7 h-7 rounded-full shrink-0 flex items-center justify-center ${isUser ? senderClass : 'assistant'}`}>
             {isUser ? (
-              <MaterialSymbol icon={sender ? 'extension' : childUpdate?.kind === 'single' ? 'account_tree' : 'person'} size={18} />
+              <MaterialSymbol icon={childUpdate?.kind === 'single' ? 'account_tree' : fromAgent ? 'smart_toy' : sender ? 'extension' : 'person'} size={18} />
             ) : (
               <ProviderIcon provider={provider || 'claude-code'} size={18} />
             )}
           </div>
           <div className="rich-transcript-message-meta flex-1 flex items-baseline gap-2">
             <span className="rich-transcript-message-sender font-medium text-[var(--nim-text)] text-sm">
-              {sender ?? (childUpdate?.kind === 'single' ? 'Child session update' : isUser ? 'You' : getProviderDisplayName(provider))}
+              {sender ?? (isUser ? 'You' : getProviderDisplayName(provider))}
             </span>
             {isUser && message.mode === 'planning' && (
               <span

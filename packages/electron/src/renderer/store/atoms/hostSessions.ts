@@ -4,26 +4,42 @@
  * `remoteSessionSnapshotAtom`; this holds what this window did, which a
  * snapshot cannot tell it, and the host groups in the session list. All of it
  * is memory only: the desktop writes nothing about host sessions.
+ *
+ * A host is a "route" here: `routeId` is main's key for it. What belongs to
+ * one of its folders (a group in the list) is keyed by `folderId`, which is
+ * unique across hosts.
  */
 
 import { atom, type Getter } from 'jotai';
 import { atomFamily } from '../debug/atomFamilyRegistry';
 import { activeWorkspacePathAtom } from './openProjects';
 import { EMPTY_HOST_INTENTS, type HostIntentsState } from '../../components/UnifiedAI/hostSessionOutbox';
-import type { HostRouteView, HostSessionListState, HostSessionRowData } from '../../components/AgenticCoding/hostGroupView';
+import type { HostListProblem } from '../../../shared/remoteHostSentences';
+import type { HostSetupState } from '../../../shared/remoteHostSetup';
+import type { KeptHostOutcome } from '../../components/UnifiedAI/hostRequestWords';
+import type { HostProviderStatusLike, HostRouteView, HostSessionListState, HostSessionRowData } from '../../components/AgenticCoding/hostGroupView';
 import type { RemoteHostInFlight } from '../../components/Settings/panels/remoteHostCardView';
 
 /** Prompts this window sent to a host session, per session key (memory only, see `hostSessionOutbox.ts`). */
 export const hostIntentsAtom = atomFamily((_sessionKey: string) => atom<HostIntentsState>(EMPTY_HOST_INTENTS));
 
+/** Why the hosts shown are not simply the saved list, as the settings page last asked; null when they are. */
+export const hostListProblemAtom = atom<HostListProblem | null>(null);
+
 /** The configured hosts, in the host list's order. Empty, and never fetched again, when none is configured. */
 export const hostRouteIdsAtom = atom<string[]>([]);
 
-/** One host's label and connection, updated by `remote-hosts:status-changed`. */
+/** One host's label, folders and connection, updated by `remote-hosts:status-changed`. */
 export const hostRouteAtom = atomFamily((_routeId: string) => atom<HostRouteView | null>(null));
 
-/** One host's session list as last fetched. */
-export const hostSessionListAtom = atomFamily((_routeId: string) => atom<HostSessionListState>({ phase: 'loading' }));
+/** What main publishes about setting up one host's machine (`remote-hosts:setup-changed`); null until this window has heard. */
+export const hostSetupAtom = atomFamily((_routeId: string) => atom<HostSetupState | null>(null));
+
+/** The agents one host reported, as last asked for by the settings page; null until then. */
+export const hostProvidersAtom = atomFamily((_routeId: string) => atom<HostProviderStatusLike[] | null>(null));
+
+/** One folder's session list as last fetched. */
+export const hostSessionListAtom = atomFamily((_folderId: string) => atom<HostSessionListState>({ phase: 'loading' }));
 
 /** One host session's row. */
 export const hostSessionItemAtom = atomFamily((_sessionKey: string) => atom<HostSessionRowData | null>(null));
@@ -41,8 +57,28 @@ export interface HostRouteAction {
 }
 export const hostRouteActionAtom = atomFamily((_routeId: string) => atom<HostRouteAction | null>(null));
 
-/** Whether a host's group is open in the list (memory only). */
-export const hostGroupExpandedAtom = atomFamily((_routeId: string) => atom<boolean>(true));
+/** Saved new-session requests this window is sending again, by request id, per host: only until each call answers. */
+export const hostCreatesSendingAtom = atomFamily((_routeId: string) => atom<readonly string[]>([]));
+
+/**
+ * What finished calls about new sessions in one folder came to: `line`, a Send
+ * again on one listed in the group; `menu`, the New session menu's last
+ * request. Kept here and not by the line or menu, which can go before the
+ * person has read why. One goes when main's later publications show its
+ * request changed (`putRoute`), when it is dismissed or asked again, when the
+ * route is bound to another host, and with the folder or the route. Memory only.
+ */
+export interface HostCreateOutcome {
+  id: string;
+  from: 'line' | 'menu';
+  title: string;
+  text: string;
+  outcome: KeptHostOutcome;
+}
+export const hostCreateOutcomesAtom = atomFamily((_folderId: string) => atom<readonly HostCreateOutcome[]>([]));
+
+/** Whether a folder's group is open in the list (memory only). */
+export const hostGroupExpandedAtom = atomFamily((_folderId: string) => atom<boolean>(true));
 
 /**
  * The host session shown in Agent mode for a project, or null. Kept apart

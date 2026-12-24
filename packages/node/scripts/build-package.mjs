@@ -49,7 +49,9 @@ const workspaceSource = {
   setup(build) {
     build.onResolve({ filter: /^@nimbalyst\// }, ({ path: specifier }) => {
       if (specifier === '@nimbalyst/collab-protocol') {
-        return { path: path.join(repoRoot, 'packages/collab-protocol/src/index.ts') };
+        // That package declares itself free of side effects. Resolving it here hides its package.json from the bundler,
+        // so it is said again: otherwise every command loads every file its index names, the bridge included.
+        return { path: path.join(repoRoot, 'packages/collab-protocol/src/index.ts'), sideEffects: false };
       }
       const subpath = /^@nimbalyst\/runtime\/(.+)$/.exec(specifier)?.[1];
       const file = subpath && path.join(runtimeDir, 'src', `${subpath}.ts`);

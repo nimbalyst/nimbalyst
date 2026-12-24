@@ -36,7 +36,7 @@ export interface PromptMarker {
    * Absent means `prompt`.
    */
   kind?: 'prompt' | 'agentPrompt' | 'widgetPrompt' | 'answer';
-  /** The extension sender's label for a widget prompt. */
+  /** Who sent it, for a prompt that is not the user's own. */
   senderLabel?: string;
   /** 1-based count among the user's own prompts; only set for `prompt`. */
   promptNumber?: number;

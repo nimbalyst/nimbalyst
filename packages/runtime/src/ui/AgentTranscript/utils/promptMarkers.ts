@@ -129,8 +129,8 @@ export function buildPromptMarkers(
       markers.push({
         id: markers.length + 1,
         sessionId,
-        kind: senderLabel ? 'widgetPrompt' : fromAgent ? 'agentPrompt' : 'prompt',
-        ...(senderLabel ? { senderLabel } : fromAgent ? {} : { promptNumber: ++promptNumber }),
+        kind: fromAgent ? 'agentPrompt' : senderLabel ? 'widgetPrompt' : 'prompt',
+        ...(senderLabel ? { senderLabel } : { promptNumber: ++promptNumber }),
         promptText: msg.text ?? '',
         outputIndex: index,
         timestamp,

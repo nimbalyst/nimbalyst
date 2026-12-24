@@ -31,6 +31,7 @@ export type DriveReason =
   | 'held-report'
   | 'wakeup'
   | 'agent-wake'
+  | 'project-ask'
   | 'restart-continuation'
   | 'safety-sweep'
   | 'drain-follow-up';
@@ -63,6 +64,8 @@ export interface QueueDriveDeps {
     sessionId: string;
     workspacePath: string;
     reason: DriveReason;
+    /** A project-ask drive was requested and the queue has not emptied since. */
+    projectAsk?: boolean;
   }): Promise<DriveOutcome>;
   /** Fire once a window for this workspace exists. Returns an unsubscribe. */
   onWindowAvailable(workspacePath: string, listener: () => void): () => void;
@@ -102,6 +105,7 @@ interface SessionDriveState {
   inFlight: Promise<DriveOutcome> | null;
   /** A drive requested while one was in flight; collapses to a single re-run. */
   rerunReason: DriveReason | null;
+  projectAsk: boolean;
   backoffIndex: number;
   backoffHandle: unknown | null;
   reportHandle: unknown | null;
@@ -185,7 +189,7 @@ export class QueueDriveService {
     let state = this.sessions.get(sessionId);
     if (!state) {
       state = {
-        workspacePath, inFlight: null, rerunReason: null,
+        workspacePath, inFlight: null, rerunReason: null, projectAsk: false,
         backoffIndex: 0, backoffHandle: null,
         reportHandle: null, reportGeneration: 0, reportRetry: false, reportCancellation: new AbortController(),
         reportDispatchTimes: [], lastReportDelayMs: HELD_REPORT_DRIVE_DELAY_MS,
@@ -213,6 +217,7 @@ export class QueueDriveService {
     // Latest workspacePath wins — a session can move between a project and
     // its worktree, and the newest caller has the better path.
     state.workspacePath = workspacePath;
+    if (reason === 'project-ask') state.projectAsk = true;
 
     if (state.inFlight) {
       // A report must never displace a requested ordinary drive.
@@ -277,6 +282,7 @@ export class QueueDriveService {
           sessionId,
           workspacePath: state.workspacePath,
           reason,
+          ...(state.projectAsk && { projectAsk: true }),
         });
       } catch (error) {
         this.deps.logError(
@@ -324,6 +330,8 @@ export class QueueDriveService {
         break;
 
       case 'nothing-pending':
+        // A request that arrived during the attempt is still to be served.
+        if (!state.rerunReason) state.projectAsk = false;
         this.disarm(sessionId);
         break;
 

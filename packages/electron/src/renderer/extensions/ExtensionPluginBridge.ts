@@ -5,13 +5,13 @@
  * a private runtime API.
  */
 
+import type { UserCommand } from '@nimbalyst/runtime';
+import { setExtensionContributions } from '@nimbalyst/runtime/editor/extensions/extensionContributionsStore';
 import {
-  getExtensionLoader,
-  setExtensionContributions,
   setExtensionLexicalExtension,
   setExtensionLexicalExtensions,
-  type UserCommand,
-} from '@nimbalyst/runtime';
+} from '@nimbalyst/runtime/editor/extensions/extensionLexicalExtensionsStore';
+import { getExtensionLoader } from '@nimbalyst/runtime/extensions/ExtensionLoader';
 import {
   type AnyLexicalExtensionArgument,
   type Klass,
@@ -29,6 +29,19 @@ const SOURCE_LEGACY_CONTRIBUTIONS = '@nimbalyst/extension-loader/contributions';
 // Stable command identities per slash-command ID so re-syncs don't churn
 // the editor command registration.
 const slashCommands = new Map<string, LexicalCommand<void>>();
+
+// The synthetic extension last published, with the nodes and command IDs it was
+// built from. Publishing a new object rebuilds every open markdown editor, and
+// the loader notifies for changes that touch neither.
+let legacyExtension: {
+  nodes: Klass<LexicalNode>[];
+  commandIds: string[];
+  extension: AnyLexicalExtensionArgument | undefined;
+} | null = null;
+
+function sameItems<T>(a: readonly T[], b: readonly T[]): boolean {
+  return a.length === b.length && a.every((item, i) => item === b[i]);
+}
 
 /**
  * Handlers indexed by slash command ID. Looked up by the bridge-installed
@@ -95,8 +108,14 @@ function syncLegacyContributions(): void {
   // slash-command listeners. Registering listeners inside `register()`
   // means they get attached to every editor instance that mounts this
   // extension graph.
-  const extension =
-    nodes.length === 0 && userCommands.length === 0
+  const commandIds = cmds.map((cmd) => cmd.contribution.id);
+  const unchanged =
+    legacyExtension !== null &&
+    sameItems(legacyExtension.nodes, nodes) &&
+    sameItems(legacyExtension.commandIds, commandIds);
+  const extension = unchanged
+    ? legacyExtension!.extension
+    : nodes.length === 0 && userCommands.length === 0
       ? undefined
       : defineExtension({
           name: SOURCE_LEGACY_NODES,
@@ -135,6 +154,7 @@ function syncLegacyContributions(): void {
           },
         });
 
+  legacyExtension = { nodes, commandIds, extension };
   setExtensionLexicalExtension(SOURCE_LEGACY_NODES, extension);
   setExtensionContributions(SOURCE_LEGACY_NODES, {
     markdownTransformers: transformers,

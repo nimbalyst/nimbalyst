@@ -47,7 +47,7 @@ export interface ExtensionDevToolHandlers {
   call(request: CallToolRequest): Promise<CallToolResult>;
 }
 
-export let activeExtensionDevTools: ((workspacePath: string | undefined) => ExtensionDevToolHandlers) | undefined;
+export let activeExtensionDevTools: ((workspacePath: string | undefined, callerSessionId?: string) => ExtensionDevToolHandlers) | undefined;
 
 export function setActiveExtensionDevTools(factory: typeof activeExtensionDevTools): void {
   activeExtensionDevTools = factory;

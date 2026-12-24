@@ -11,7 +11,7 @@ it('appends a terminal row once without changing an archived session or its exis
       CREATE TABLE ai_sessions (id TEXT PRIMARY KEY, is_archived BOOLEAN, updated_at TIMESTAMPTZ);
       CREATE TABLE ai_agent_messages (
         id SERIAL PRIMARY KEY, session_id TEXT REFERENCES ai_sessions(id), source TEXT,
-        direction TEXT, content TEXT, created_at TIMESTAMPTZ, provider_message_id TEXT, hidden BOOLEAN
+        direction TEXT, content TEXT, created_at TIMESTAMPTZ, provider_message_id TEXT, hidden BOOLEAN, metadata JSONB
       );
       INSERT INTO ai_sessions VALUES ('archived', TRUE, '2026-12-01T00:00:00Z');
       INSERT INTO ai_agent_messages (session_id, source, direction, content)
@@ -23,12 +23,16 @@ it('appends a terminal row once without changing an archived session or its exis
     };
     await appendAgentMessagePreservingArchive(db, row);
     await appendAgentMessagePreservingArchive(db, row);
+    await appendAgentMessagePreservingArchive(db, { ...row, content: '{}', providerMessageId: 'boundary', hidden: true, metadata: { claudeCliTurnBoundary: 'completed' } });
 
     expect((await db.query('SELECT is_archived, updated_at FROM ai_sessions')).rows).toEqual([
       { is_archived: true, updated_at: new Date('2026-12-01T00:00:00Z') },
     ]);
     expect((await db.query('SELECT content FROM ai_agent_messages ORDER BY id')).rows).toEqual([
-      { content: 'Existing prompt' }, { content: row.content },
+      { content: 'Existing prompt' }, { content: row.content }, { content: '{}' },
+    ]);
+    expect((await db.query('SELECT hidden, metadata FROM ai_agent_messages WHERE provider_message_id = $1', ['boundary'])).rows).toEqual([
+      { hidden: true, metadata: { claudeCliTurnBoundary: 'completed' } },
     ]);
   } finally {
     await db.close();
