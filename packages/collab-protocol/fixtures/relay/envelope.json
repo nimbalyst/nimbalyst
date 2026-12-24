@@ -1,0 +1,98 @@
+{
+  "note": "Hex throughout. A frame is its header then its payload. payloadPattern: byte i of the payload is i mod modulus. In refused, a frame given by length is prefix followed by zero bytes up to that length.",
+  "sender": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+  "frames": [
+    {
+      "name": "message 1",
+      "kind": 1,
+      "destination": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "pipe": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "sentHeader": "01010000b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "deliveredHeader": "01010000a0a1a2a3a4a5a6a7a8a9aaabacadaeafc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "payload": "111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "name": "message 2",
+      "kind": 2,
+      "destination": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "pipe": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "sentHeader": "01020000b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "deliveredHeader": "01020000a0a1a2a3a4a5a6a7a8a9aaabacadaeafc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "payload": "222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+      "name": "record of one byte",
+      "kind": 3,
+      "destination": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "pipe": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "sentHeader": "01030000b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "deliveredHeader": "01030000a0a1a2a3a4a5a6a7a8a9aaabacadaeafc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "payload": "33"
+    },
+    {
+      "name": "reset",
+      "kind": 4,
+      "destination": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "pipe": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "sentHeader": "01040000b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "deliveredHeader": "01040000a0a1a2a3a4a5a6a7a8a9aaabacadaeafc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "payload": "04"
+    },
+    {
+      "name": "largest record",
+      "kind": 3,
+      "destination": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "pipe": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "sentHeader": "01030000b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "deliveredHeader": "01030000a0a1a2a3a4a5a6a7a8a9aaabacadaeafc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "payloadPattern": {
+        "modulus": 251,
+        "length": 65535,
+        "sha256": "dda402a2c028f0cbbdbc5c6ebae965eed9c75f71236e7022b0386d3455d5ae2f"
+      }
+    }
+  ],
+  "refused": [
+    {
+      "name": "20 bytes, too short to name an endpoint",
+      "frame": "01030000b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "code": "badFrame"
+    },
+    {
+      "name": "36 bytes, a header with no payload",
+      "frame": "01030000b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "code": "badFrame",
+      "endpoint": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "pipe": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf"
+    },
+    {
+      "name": "65,572 bytes",
+      "length": 65572,
+      "prefix": "01030000b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "code": "tooLarge",
+      "endpoint": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "pipe": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf"
+    },
+    {
+      "name": "version 2",
+      "frame": "02030000b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf00",
+      "code": "badFrame",
+      "endpoint": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "pipe": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf"
+    },
+    {
+      "name": "kind 5",
+      "frame": "01050000b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf00",
+      "code": "badFrame",
+      "endpoint": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "pipe": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf"
+    },
+    {
+      "name": "reserved 0x0001",
+      "frame": "01030001b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf00",
+      "code": "badFrame",
+      "endpoint": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "pipe": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf"
+    }
+  ]
+}

@@ -26,6 +26,7 @@ import { spreadsheetDiscoverTip } from '../definitions/spreadsheet-discover';
 import { nimbalystCoachTip } from '../definitions/nimbalyst-coach';
 import { sessionCleanupTip } from '../definitions/session-cleanup';
 import { sessionLaunchShortcutTip } from '../definitions/session-launch-shortcut';
+import { githubStarTip } from '../definitions/github-star';
 import { filesAgentContextTip } from '../definitions/files-agent-context';
 import { filesVisualEditorsTip } from '../definitions/files-visual-editors';
 import { themeExploreTip } from '../definitions/theme-explore';
@@ -509,5 +510,16 @@ describe('contextual tip definitions', () => {
     yearInReviewTip.content.action?.onClick?.();
 
     expect(invoke).toHaveBeenCalledWith('year-in-review:open-window');
+  });
+  it('asks for a GitHub star only after 200 prompts and opens the repository', () => {
+    const at = (count: number) =>
+      createContext({ featureUsage: createFeatureUsage({ [FEATURE_USAGE_KEYS.AI_PROMPT_SUBMITTED]: count }) });
+    expect(githubStarTip.trigger.condition(at(199))).toBe(false);
+    expect(githubStarTip.trigger.condition(at(200))).toBe(true);
+
+    const openExternal = vi.fn(async () => {});
+    (window as any).electronAPI = { openExternal };
+    githubStarTip.content.action?.onClick?.();
+    expect(openExternal).toHaveBeenCalledWith('https://github.com/nimbalyst/nimbalyst');
   });
 });

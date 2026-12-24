@@ -1,0 +1,12 @@
+{
+  "type": "reply",
+  "reqId": "r41",
+  "ok": true,
+  "result": {
+    "relay": {
+      "on": true,
+      "origin": "https://relay.example.test",
+      "state": "connecting"
+    }
+  }
+}

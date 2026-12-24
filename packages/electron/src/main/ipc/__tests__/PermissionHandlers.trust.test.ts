@@ -25,7 +25,9 @@ vi.mock('../../services/PermissionService', () => ({
   }),
   resolveWorkspacePathForPermissions: async (p: string) => p,
 }));
-vi.mock('../../services/ClaudeSettingsManager', () => ({ ClaudeSettingsManager: {} }));
+vi.mock('../../services/ClaudeSettingsManager', () => ({
+  ClaudeSettingsManager: { getInstance: () => ({ getEffectiveSettings: async () => ({ permissions: { allow: [] } }) }) },
+}));
 vi.mock('../../utils/logger', () => ({
   logger: { main: { info: vi.fn(), error: vi.fn(), warn: vi.fn() } },
 }));
@@ -46,9 +48,25 @@ vi.mock('../../utils/dialogPaths', () => ({
   rememberDialogSelection: vi.fn(),
 }));
 
+const inbound = vi.hoisted(() => ({
+  getProjectOrchestration: vi.fn(() => ({ project: '/ws/asking', targets: [] })),
+  setOrchestrationProject: vi.fn(async () => {}),
+  getInboundProjects: vi.fn(async () => ['/ws/asking']),
+  addInboundProject: vi.fn(async () => {}),
+  removeInboundProject: vi.fn(async () => {}),
+  clearInboundProjects: vi.fn(async () => {}),
+}));
+vi.mock('../../services/agentInboundProjects', () => inbound);
+
 import { registerPermissionHandlers } from '../PermissionHandlers';
 
 describe('PermissionHandlers trust retries backend modules', () => {
+  it('lets the settings UI select or disable the central project', async () => {
+    await handlers.get('permissions:setOrchestrationProject')!({}, '/ws/central');
+    expect(inbound.setOrchestrationProject).toHaveBeenCalledWith('/ws/central');
+    await handlers.get('permissions:setOrchestrationProject')!({}, null);
+    expect(inbound.setOrchestrationProject).toHaveBeenCalledWith(null);
+  });
   beforeEach(() => {
     handlers.clear();
     retryBackendModulesAwaitingTrust.mockClear();
@@ -68,5 +86,16 @@ describe('PermissionHandlers trust retries backend modules', () => {
     getPermissionMode.mockReturnValueOnce('bypass-all');
     await handlers.get('permissions:setPermissionMode')!({}, '/ws/a', 'bypass-all');
     expect(retryBackendModulesAwaitingTrust).toHaveBeenCalledTimes(1);
+  });
+
+  it('changes which projects may ask this one, and clears them on a reset', async () => {
+    await handlers.get('permissions:addInboundProject')!({}, '/ws/a', '/ws/asking');
+    expect(inbound.addInboundProject).toHaveBeenCalledWith('/ws/a', '/ws/asking');
+    await handlers.get('permissions:removeInboundProject')!({}, '/ws/a', '/ws/asking');
+    expect(inbound.removeInboundProject).toHaveBeenCalledWith('/ws/a', '/ws/asking');
+    await expect(handlers.get('permissions:addInboundProject')!({}, '', '/ws/asking')).rejects.toThrow('workspacePath');
+    await expect(handlers.get('permissions:addInboundProject')!({}, '/ws/a', '')).rejects.toThrow('projectPath');
+    await handlers.get('permissions:resetToDefaults')!({}, '/ws/a');
+    expect(inbound.clearInboundProjects).toHaveBeenCalledWith('/ws/a');
   });
 });

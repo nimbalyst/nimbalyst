@@ -1,0 +1,79 @@
+{
+  "names": [
+    {
+      "why": "plain",
+      "sent": "Build box",
+      "cleaned": "Build box"
+    },
+    {
+      "why": "empty",
+      "sent": "",
+      "cleaned": ""
+    },
+    {
+      "why": "control characters only",
+      "sent": "\u0000\u0007\u001b\u007f\u0085",
+      "cleaned": ""
+    },
+    {
+      "why": "a tab and a newline are control characters, removed and not turned into a space",
+      "sent": "a\tb\nc",
+      "cleaned": "abc"
+    },
+    {
+      "why": "runs of space, and the ends trimmed",
+      "sent": "  my   box  ",
+      "cleaned": "my box"
+    },
+    {
+      "why": "other white space becomes one ordinary space",
+      "sent": "a\u00a0\u2003\u3000b",
+      "cleaned": "a b"
+    },
+    {
+      "why": "bidirectional overrides and isolates",
+      "sent": "\u202egnp.exe\u202c \u2066x\u2069",
+      "cleaned": "gnp.exe x"
+    },
+    {
+      "why": "zero-width characters and a byte order mark",
+      "sent": "\ufeffde\u200bv\u200dbox",
+      "cleaned": "devbox"
+    },
+    {
+      "why": "line and paragraph separators",
+      "sent": "a\u2028b\u2029c",
+      "cleaned": "abc"
+    },
+    {
+      "why": "private use, in and beyond the basic plane",
+      "sent": "a\ue000b\udb80\udc00c",
+      "cleaned": "abc"
+    },
+    {
+      "why": "a lone surrogate",
+      "sent": "a\ud800b",
+      "cleaned": "ab"
+    },
+    {
+      "why": "white space left on both sides of a removed character is one run",
+      "sent": "a \u200b b",
+      "cleaned": "a b"
+    },
+    {
+      "why": "accents and other scripts are kept",
+      "sent": "Zo\u00eb \u6771\u4eac",
+      "cleaned": "Zo\u00eb \u6771\u4eac"
+    },
+    {
+      "why": "64 code points are counted, not code units",
+      "sent": "\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38",
+      "cleaned": "\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38\ud835\udd38"
+    },
+    {
+      "why": "a space left at the cut is trimmed",
+      "sent": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx yz",
+      "cleaned": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+  ]
+}

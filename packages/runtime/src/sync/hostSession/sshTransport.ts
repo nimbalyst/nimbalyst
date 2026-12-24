@@ -55,6 +55,8 @@
  *   ssh prints anything (`connectTimeoutMs`), then the preamble's 10 s.
  * - Each way it can fail has its own `HostRouteFailure`; a dead ssh after the
  *   connection worked is a closed pipe carrying `connectionDropped`.
+ * - `runSshCommand` runs one other command (the desktop's host setup) under the
+ *   same options, environment, supervisor and ownership rules.
  */
 
 import { randomBytes } from 'node:crypto';
@@ -250,7 +252,16 @@ export function buildRemoteCommand(route: SshRoute, nonce?: string): string {
  */
 export function buildSshArgs(route: SshRoute, options: { connectTimeoutSeconds: number; extra?: string[]; nonce?: string; policy?: Partial<Pick<SshPolicy, 'shareConnection' | 'kerberosDelegation'>> }): string[] {
   validateSshAlias(route.alias);
-  const remote = buildRemoteCommand(route, options.nonce);
+  return pinnedSshArgs(route.alias, buildRemoteCommand(route, options.nonce), options);
+}
+
+/** `buildSshArgs` for one command of ours instead of the bridge: the same options, every word quoted the same way. */
+export function buildSshCommandArgs(alias: string, words: string[], options: Pick<Parameters<typeof buildSshArgs>[1], 'connectTimeoutSeconds' | 'extra' | 'policy'>): string[] {
+  validateSshAlias(alias);
+  return pinnedSshArgs(alias, words.map(quoteRemoteWord).join(' '), options);
+}
+
+function pinnedSshArgs(alias: string, remote: string, options: Parameters<typeof buildSshArgs>[1]): string[] {
   const share = options.policy?.shareConnection ?? DEFAULT_SSH_POLICY.shareConnection;
   const delegation = options.policy?.kerberosDelegation ?? DEFAULT_SSH_POLICY.kerberosDelegation;
   return [
@@ -289,7 +300,7 @@ export function buildSshArgs(route: SshRoute, options: { connectTimeoutSeconds: 
     // `SetEnv` keeps its first value, so this one constant replaces whatever
     // the config would set. (An empty value is refused by ssh.)
     '-o', 'SetEnv=NIMBALYST_BRIDGE=1',
-    '--', route.alias,
+    '--', alias,
     remote,
   ];
 }
@@ -806,6 +817,113 @@ export function createSshConnect(options: SshConnectOptions): (signal?: AbortSig
     }
   });
   }
+}
+
+// ---------------------------------------------------------------------------
+// One command
+// ---------------------------------------------------------------------------
+
+export interface SshCommandOptions extends Pick<SshConnectOptions, 'alias' | 'policy' | 'sshPath' | 'env' | 'sshArgs' | 'killGraceMs' | 'nodePath' | 'startProcess' | 'setTimer' | 'clearTimer' | 'onSpawn' | 'onSshStarted'> {
+  /** The remote command, as words; each is quoted like the bridge's. */
+  words: string[];
+  /**
+   * Written to the command's stdin, which then stays open until the command
+   * ends, so the far side can tell that this side went away.
+   */
+  input: string;
+  /** ssh's own ConnectTimeout. Default 10 s, as for the bridge. */
+  connectTimeoutSeconds?: number;
+  onStdout(text: string): void;
+  onStderr(text: string): void;
+  /** Ends the command: ssh's group is stopped, then killed after the grace. The only bound here; the caller owns the clock. */
+  signal: AbortSignal;
+}
+
+/** `stopped`: the caller's signal ended it. ssh is being stopped and stays tracked until it has closed. */
+export type SshCommandEnd =
+  | { ended: 'exit'; exitCode: number | null; signal: string | null }
+  | { ended: 'notStarted'; failure: HostRouteFailure }
+  | { ended: 'stopped' };
+
+/** Runs one remote command over a supervised ssh of its own, with the bridge's options and environment. Rejects only for an alias or word ssh must not be given. */
+export function runSshCommand(options: SshCommandOptions): Promise<SshCommandEnd> {
+  const setTimer = options.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
+  const clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
+  const killGraceMs = options.killGraceMs ?? SSH_KILL_GRACE_MS;
+  const startProcess = options.startProcess ?? ((start: SshStart) => startSupervisedSsh(start, options.nodePath));
+  return new Promise<SshCommandEnd>((resolve, reject) => {
+    let args: string[];
+    try {
+      args = buildSshCommandArgs(options.alias, options.words, { connectTimeoutSeconds: options.connectTimeoutSeconds ?? (SSH_CONNECT_TIMEOUT_MS - 5_000) / 1000, extra: options.sshArgs, policy: options.policy });
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    if (options.signal.aborted) { resolve({ ended: 'stopped' }); return; }
+    let proc: SshProcess;
+    try {
+      proc = startProcess({ sshPath: options.sshPath ?? 'ssh', args, env: sshChildEnv(options.env ?? process.env), nonce: '', killGraceMs });
+    } catch (error) {
+      resolve({ ended: 'notStarted', failure: helperFailure(error) });
+      return;
+    }
+    track(proc);
+    let settled = false;
+    let closed = false;
+    /** The supervisor has exited: nothing is signalled and no timer is armed from here on. */
+    let processExited = false;
+    let hardKillTimer: unknown = null;
+    let exit: { exitCode: number | null; signal: string | null } | null = null;
+    let startError: HostRouteFailure | null = null;
+
+    const settle = (end: SshCommandEnd) => {
+      if (settled) return;
+      settled = true;
+      options.signal.removeEventListener('abort', onAbort);
+      resolve(end);
+    };
+    const stop = () => {
+      if (closed || processExited || hardKillTimer !== null) return;
+      try { proc.terminate(); } catch { /* gone */ }
+      hardKillTimer = setTimer(() => {
+        hardKillTimer = null;
+        if (!closed && !processExited) { try { proc.kill(); } catch { /* gone */ } }
+      }, killGraceMs + SSH_SUPERVISOR_SLACK_MS);
+      try { proc.stdin?.end(); } catch { /* closed */ }
+    };
+    const onAbort = () => { stop(); settle({ ended: 'stopped' }); };
+    const onClosed = () => {
+      if (closed) return;
+      closed = true;
+      clearTimer(hardKillTimer); hardKillTimer = null;
+      untrack(proc);
+      settle(startError ? { ended: 'notStarted', failure: startError } : { ended: 'exit', exitCode: exit?.exitCode ?? null, signal: exit?.signal ?? null });
+    };
+    options.signal.addEventListener('abort', onAbort, { once: true });
+
+    const decoded = (stream: SshProcess['stdout'], report: (text: string) => void) => {
+      const decoder = new TextDecoder();
+      stream?.on('error', () => {});
+      stream?.on('data', (chunk: Uint8Array) => { if (!settled) report(decoder.decode(chunk, { stream: true })); });
+    };
+    decoded(proc.stdout, options.onStdout);
+    decoded(proc.stderr, options.onStderr);
+    proc.stdin?.on('error', () => { /* EPIPE after ssh died; its close reports it */ });
+    proc.on('target', (pid: number) => { try { options.onSshStarted?.({ pid }); } catch { /* observation only */ } });
+    proc.on('error', (error: NodeJS.ErrnoException & { source?: string }) => {
+      startError ??= error.source === 'target' && error.code === 'ENOENT' ? sshMissing(options.sshPath) : helperFailure(error);
+      // The supervisor never started: no close will come. Any other error ends in one.
+      if (!proc.pid) onClosed(); else if (error.source !== 'target') stop();
+    });
+    proc.on('exit', (exitCode: number | null, signal: string | null) => {
+      exit ??= { exitCode, signal };
+      processExited = true;
+      clearTimer(hardKillTimer); hardKillTimer = null;
+    });
+    proc.on('close', onClosed);
+    try { options.onSpawn?.({ pid: proc.pid }); } catch { /* observation only */ }
+    if (!settled) proc.stdin?.write(options.input);
+  });
 }
 
 export function sshMissing(sshPath: string | undefined): HostRouteFailure {

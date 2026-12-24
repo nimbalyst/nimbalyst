@@ -59,6 +59,7 @@ export interface UserMessageDescriptor {
   extensionWidget?: UserMessagePayload['extensionWidget'];
   extensionPanel?: UserMessagePayload['extensionPanel'];
   mcpApp?: UserMessagePayload['mcpApp'];
+  agentSession?: UserMessagePayload['agentSession'];
   rawMessageId?: number;
 }
 

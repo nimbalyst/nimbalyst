@@ -12,7 +12,7 @@ import type { ITranscriptEventStore, TranscriptEvent } from './types';
 import type { CanonicalEventDescriptor, UserMessageDescriptor } from './parsers/IRawMessageParser';
 import type { RawMessage } from './TranscriptTransformer';
 import { reconcileClaudeCommitProposal, reconcileCodexCommitProposal } from './reconcileCodexCommitProposal';
-import { extensionPanelPromptPrefix, extensionWidgetPromptPrefix, getExtensionPanelPromptSource, getExtensionWidgetPromptSource, getMcpAppPromptSource, mcpAppPromptPrefix } from '../promptAttribution';
+import { extensionPanelPromptPrefix, extensionWidgetPromptPrefix, getAgentSessionPromptSource, getExtensionPanelPromptSource, getExtensionWidgetPromptSource, getMcpAppPromptSource, mcpAppPromptPrefix } from '../promptAttribution';
 import {
   CODEX_UNBOUND_EXTENSION_HOST_ALIAS_PREFIX, codexExtensionToolTurnAlias, extensionToolWaitAlias,
   type ExtensionToolInteraction,
@@ -61,6 +61,8 @@ function stampPromptSource(desc: UserMessageDescriptor, msg: RawMessage): void {
   if (typeof actor === 'string' && PROMPT_ACTORS.has(actor)) {
     desc.promptActor = actor as 'human' | 'agent' | 'system';
   }
+  const agentSession = getAgentSessionPromptSource(msg.metadata.promptProvenance);
+  if (agentSession) desc.agentSession = agentSession;
   const origin = msg.metadata.promptOrigin;
   if (typeof origin === 'string' && origin) desc.promptOrigin = origin;
   else if (msg.metadata.deliveredMidTurn === true) desc.promptOrigin = 'steer';
@@ -178,6 +180,7 @@ export async function processDescriptor(
         extensionWidget: desc.extensionWidget,
         extensionPanel: desc.extensionPanel,
         mcpApp: desc.mcpApp,
+        agentSession: desc.agentSession,
         rawMessageId: desc.rawMessageId,
       });
     }

@@ -28,6 +28,10 @@
 
 import { ClaudeCliProxyObservation } from './claudeCliObservation/claudeCliProxyObservation';
 import { buildAssistantRawContent } from './claudeCliObservation/claudeCliTranscriptBridge';
+import { enqueueClaudeCliTranscriptWrite } from './claudeCliTranscriptWrites';
+import { appendAgentMessagePreservingArchive } from '../PGLiteAgentMessagesStore';
+import { database } from '../../database/PGLiteDatabaseWorker';
+import { randomUUID } from 'crypto';
 import { AgentMessagesRepository } from '@nimbalyst/runtime/storage/repositories/AgentMessagesRepository';
 import { broadcastMessageLogged as notifyMessageLogged } from './claudeCliUserPromptLog';
 import { logClaudeCliToolResults, loadSeenToolResultIds } from './claudeCliToolResultLog';
@@ -134,6 +138,18 @@ export function fireClaudeCliTurnCompletion(sessionId: string, workspacePath: st
   }
 }
 
+/** Enqueue synchronously at PID idle/exit, before a later turn can add output. */
+export function recordClaudeCliTurnBoundary(sessionId: string): Promise<void> {
+  return enqueueClaudeCliTranscriptWrite(sessionId, async () => {
+    await appendAgentMessagePreservingArchive(database, {
+      sessionId, source: 'claude-code', direction: 'output', hidden: true,
+      providerMessageId: `cli-turn-boundary:${randomUUID()}`,
+      content: JSON.stringify({ type: 'claude_cli_turn_boundary' }),
+      metadata: { claudeCliTurnBoundary: 'completed' }, createdAt: new Date(),
+    });
+  });
+}
+
 async function persistAssistantTurn(
   sessionId: string,
   workspacePath: string,
@@ -237,7 +253,7 @@ export async function startClaudeCliProxyObservation(opts: {
       // episode to surface, and (for visible turns) mark that startup is past so
       // a mid-session rate-limit/overload can surface.
       errorSurfacePolicy.noteAssistantMessage(!isSubAgentTurn);
-      void persistAssistantTurn(sessionId, workspacePath, msg, isSubAgentTurn);
+      void enqueueClaudeCliTranscriptWrite(sessionId, () => persistAssistantTurn(sessionId, workspacePath, msg, isSubAgentTurn));
       noteAssistantTaskCalls(sessionId, msg);
       // Refresh the context-window fill indicator from this turn's usage (Slice E).
       void logClaudeCliContextUsage({ sessionId, usage: msg.usage });

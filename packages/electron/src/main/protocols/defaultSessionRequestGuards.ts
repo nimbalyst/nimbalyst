@@ -12,13 +12,17 @@ interface RequestFilter {
 
 interface BlockingGuard<Details> extends RequestFilter {
   shouldCancel: (details: Details) => boolean | Promise<boolean>;
+  /** Request headers to set. Only `beforeSendHeaders` applies them. */
+  headers?: (details: Details) => Record<string, string> | null;
 }
 
 interface TerminalObserver extends RequestFilter {
   observe: (details: RequestDetails) => void;
 }
 
-type BlockingListener<Details> = (details: Details, callback: (response: { cancel?: boolean }) => void) => void;
+type BlockingResponse = { cancel?: boolean; requestHeaders?: Record<string, string> };
+type BlockingListener<Details> = (details: Details, callback: (response: BlockingResponse) => void) => void;
+type SendHeadersDetails = RequestDetails & { resourceType: string; requestHeaders: Record<string, string> };
 type InstallListener<Listener> = (filter: Electron.WebRequestFilter, listener: Listener | null) => void;
 
 function makeRegistry<Guard extends RequestFilter>(apply: (guards: Guard[], urls: string[]) => void) {
@@ -48,7 +52,10 @@ function blocking<Details extends RequestDetails>(install: InstallListener<Block
     const check = (index: number): void => {
       const guard = matching[index];
       if (!guard) {
-        callback({});
+        const patch: Record<string, string> = {};
+        for (const each of matching) Object.assign(patch, each.headers?.(details));
+        const { requestHeaders } = details as Partial<SendHeadersDetails>;
+        callback(Object.keys(patch).length ? { requestHeaders: { ...requestHeaders, ...patch } } : {});
         return;
       }
       const result = guard.shouldCancel(details);
@@ -77,7 +84,7 @@ export const defaultSessionRequestGuards = {
     if (listener) request.onBeforeRequest(filter, listener);
     else request.onBeforeRequest(null);
   }),
-  beforeSendHeaders: blocking<RequestDetails>((filter, listener) => {
+  beforeSendHeaders: blocking<SendHeadersDetails>((filter, listener) => {
     const request = session.defaultSession.webRequest;
     if (listener) request.onBeforeSendHeaders(filter, listener);
     else request.onBeforeSendHeaders(null);

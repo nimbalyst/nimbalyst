@@ -225,6 +225,7 @@ packages/android/screenshots/
 # Auto-generated platform artifacts
 # (packages/android/app/schemas/ is committed: Room migration tests read it)
 packages/marketplace/.wrangler/
+packages/personal-sync/.wrangler/
 
 # Scratch/working directories at repo root (not source)
 /marketing/

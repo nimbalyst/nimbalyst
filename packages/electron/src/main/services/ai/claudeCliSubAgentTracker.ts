@@ -64,7 +64,7 @@ export function noteAssistantTaskCalls(sessionId: string, msg: AssistantTurnLike
   if (!sessionId || !Array.isArray(msg?.content)) return;
   const set = getSet(sessionId);
   for (const block of msg.content) {
-    if (block?.type === 'tool_use' && block.name === TASK_TOOL_NAME && typeof block.id === 'string' && block.id) {
+    if (block?.type === 'tool_use' && (block.name === TASK_TOOL_NAME || block.name === 'Agent') && typeof block.id === 'string' && block.id) {
       set.add(block.id);
     }
   }

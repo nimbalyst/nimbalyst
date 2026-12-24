@@ -277,6 +277,30 @@ describe('queuedPromptDispatcher', () => {
     expect(result.prompt).toBe('[14:02 · session: Review (aaaaaaaa)]\nfrom 1\n\n[14:02 · session: Review (bbbbbbbb)]\nfrom 2');
   });
 
+  it('records the sender title for the transcript, and credits no single session for a batch from several', () => {
+    const row = (id: string, originSessionId: string, prompt = `from ${id}`) => ({
+      id, prompt, documentContext: { promptProvenance: { actor: 'agent', origin: 'session-orchestration', originSessionId } } as any,
+    });
+    const title = (id: string) => ({ s1: 'Review [draft]', s2: 'Build' })[id];
+    const sender = (rows: ReturnType<typeof row>[]) => mergeClaimedRun(rows, title).documentContext.promptProvenance;
+    const titled = { actor: 'agent', origin: 'session-orchestration', originSessionId: 's1', originSessionTitle: 'Review draft' };
+    expect(sender([row('1', 's1')])).toEqual(titled);
+    expect(sender([row('1', 's1', '/compact')])).toEqual(titled);
+    expect(sender([row('1', 's1'), row('2', 's1')])).toEqual(titled);
+    expect(sender([row('1', 's1'), row('2', 's2')])).toEqual({ actor: 'agent', origin: 'session-orchestration' });
+  });
+
+  // Its final response goes back to the asking project, so a turn it shares
+  // would send that project a reply to somebody else's message too.
+  it('gives a question from another project a turn of its own, labeled with that project', () => {
+    const row = (id: string, provenance: Record<string, unknown>) => ({ id, prompt: `from ${id}`, documentContext: { promptProvenance: provenance } as any });
+    const question = row('q', { actor: 'agent', origin: 'project-question', originSessionId: 'asker-id', originProjectName: 'website' });
+    const human = row('h', { actor: 'human', origin: 'composer' });
+    expect(selectCoalescibleRun([question, human])).toEqual([question]);
+    expect(selectCoalescibleRun([human, question])).toEqual([human]);
+    expect(mergeClaimedRun([question], () => 'Asker').prompt).toMatch(/^\[\d\d:\d\d · session: Asker \(asker-id\) in project website\]\nfrom q$/);
+  });
+
   describe('queued prompt coalescing', () => {
     const agentPrompt = (
       id: string,

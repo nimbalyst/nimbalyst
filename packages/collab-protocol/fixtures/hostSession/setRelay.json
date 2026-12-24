@@ -1,0 +1,6 @@
+{
+  "type": "setRelay",
+  "reqId": "r41",
+  "on": true,
+  "origin": "https://relay.example.test"
+}

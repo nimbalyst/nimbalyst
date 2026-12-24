@@ -1,0 +1,23 @@
+{
+  "note": "Ciphertexts of every record type under fixed keys, hex: 32 bytes of 0x11 encrypt client to host, 32 bytes of 0x22 host to client, and each list runs from counter 0. client: open; data 'from the client'; ack (received 1); ping (received 1); close 1 (received 1). host: ack (received 1); data 'from the host' (received 1); pong (received 2); close 2 (received 2). waiting, a host whose client joined: ack (received 1); result 1 (received 1); close 1 (received 1).",
+  "records": {
+    "client": [
+      "c6ca1e67e1af9d9901f04c6c74bfb84e2e6243e0f8574eb116",
+      "c98b08c808233f10795f892af2270eb8416ed40e1dd8ca2ccf67300975c7cd8137aa1db961a8200e",
+      "47969371e911e77c9ff9c3dc4ac38e5d0f09a0941939a42645",
+      "a19b924ce0839b7b60c3d2eae73c7356e562b83e18cbb19f5a",
+      "c716bd688ad966a7ee4bb66c5b7a0ba9fdc7cad5c9d0ee8483b2"
+    ],
+    "host": [
+      "c9f0d414af699f0ba1f1ea1c16de1cee895c37ab85aeb2b686",
+      "73ca9a8cfce7dba04a70ad691d8665d143987ef400164b1217d598b9ee0118cfd14855d71609",
+      "6ac4901a473ecfb2d67fb91a227743ba1eda8e30d895e5be69",
+      "6c777704d681278f1629cc9e7fb98c8177503e9dd6a2ad29f30e"
+    ],
+    "waiting": [
+      "c9f0d414af699f0ba1f1ea1c16de1cee895c37ab85aeb2b686",
+      "75ca9a8cfce7dba04a171fce8f526342f5b9b673f0cd09901d7a",
+      "6bc4901a473ecfb2d5413bea56c1bf14a1155fa6cc2a1020f6a2"
+    ]
+  }
+}

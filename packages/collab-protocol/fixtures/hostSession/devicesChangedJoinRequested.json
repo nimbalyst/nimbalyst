@@ -1,0 +1,14 @@
+{
+  "type": "devicesChanged",
+  "reason": "joinRequested",
+  "request": {
+    "requestId": "join-1",
+    "key": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+    "fingerprint": "AAAA-AAAA-AAAA-AAA3",
+    "name": "Phone",
+    "kind": "mobile",
+    "requesterNonce": "BAQEBAQEBAQEBAQEBAQEBA",
+    "hostNonce": "BQUFBQUFBQUFBQUFBQUFBQ",
+    "expiresInMs": 299000
+  }
+}

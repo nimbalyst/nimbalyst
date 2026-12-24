@@ -1,4 +1,5 @@
 import type { DocumentContext } from '@nimbalyst/runtime/ai/server/types';
+import { projectPromptPermission, PROJECT_TASK_REVOKED, reportRejectedProjectPrompt } from '../projectAsk/projectPromptPermission';
 import { attributeQueuedPrompt } from '@nimbalyst/runtime/ai/server/promptAttribution';
 import { releaseUndeliveredClaim } from './releaseUndeliveredClaim';
 import { mergeClaimedRun, selectCoalescibleRun } from './coalesceQueuedPrompts';
@@ -174,6 +175,12 @@ export async function dispatchClaimedQueuedPrompt(
   } = options;
 
   const settleIds = claimedIds && claimedIds.length > 0 ? claimedIds : [claimed.id];
+  const isProjectAllowed = await projectPromptPermission(sessionId, claimed);
+  const rejectProject = async () => {
+    for (const id of settleIds) await queueStore.fail(id, PROJECT_TASK_REVOKED);
+    await reportRejectedProjectPrompt(sessionId);
+  };
+  if (!isProjectAllowed()) { await rejectProject(); return; }
   // #1744: a user Stop after the claim marked these rows stopped. Every await
   // below can resume after one, so the send and the settle check it again.
   const stopGeneration = options.stopGeneration ?? sessionStopGeneration(sessionId);
@@ -226,6 +233,7 @@ export async function dispatchClaimedQueuedPrompt(
         return;
       }
       const prompt = attributeQueuedPrompt(claimed.prompt, docContext.promptProvenance);
+      if (!isProjectAllowed()) { await rejectProject(); return; }
       const result = await sendMessageHandler(mockEvent, prompt, docContext, sessionId, workspacePath);
       if (result?.stopped) {
         // handle() noticed the Stop before recording the message: nothing was
@@ -400,6 +408,11 @@ export async function tryClaimAndDispatchNextQueuedPrompt(
     // Read at the same point as the check above: a Stop that begins from here
     // on changes it, and owns what this claims.
     const stopGeneration = sessionStopGeneration(sessionId);
+    if (!(await projectPromptPermission(sessionId, nextPrompt))()) {
+      await queueStore.fail(nextPrompt.id, PROJECT_TASK_REVOKED);
+      await reportRejectedProjectPrompt(sessionId);
+      return false;
+    }
     const claimedHead = await queueStore.claim(nextPrompt.id);
     if (!claimedHead) {
       logInfo(`[AIService] ${source}: prompt ${nextPrompt.id} already claimed`);

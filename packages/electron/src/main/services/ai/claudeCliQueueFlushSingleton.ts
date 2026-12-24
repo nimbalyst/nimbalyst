@@ -96,6 +96,7 @@ export async function flushNextClaudeCliQueuedPromptForSession(
       { sessionId, workspacePath },
       {
         listPending: (s) => store.listPending(s),
+        resolveSessionTitle: async (id) => (await AISessionsRepository.get(id))?.title ?? undefined,
         claim: (id) => store.claim(id),
         complete: (id) => store.complete(id),
         fail: (id, m) => store.fail(id, m),

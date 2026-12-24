@@ -76,6 +76,16 @@ export interface NodeConfig {
    * container, where `/workspace` does not exist.
    */
   checkoutRoot?: string;
+
+  /** Read by `host` only. */
+  relay?: {
+    /**
+     * For developing the relay: the one origin `host` accepts besides `https`
+     * ones, on this machine only, e.g. `http://127.0.0.1:8787`. Setting it
+     * turns nothing on.
+     */
+    developerOrigin?: string;
+  };
 }
 
 /**

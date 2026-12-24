@@ -1,18 +1,22 @@
 /**
  * Host session operations: the frames a client and a host exchange over one
- * ordered pipe (in-memory pair, local Unix socket, later SSH and the relay).
+ * ordered pipe (in-memory pair, local Unix socket, SSH, the relay).
  *
  * The contract is `nimbalyst-local/plans/host-session-operations.md`. Protocol
- * 1 is not frozen until the first SSH release; until then a shape here can
- * change without a version bump. Only what is built is declared: decisions for
- * `askUserQuestion` and `exitPlanMode` are; uploads, review and provider
- * status are proposals in the spec and get their types when the slice that
- * builds them lands.
+ * 1 is frozen: a published host and released desktops speak it over SSH. What
+ * is here keeps its shape and meaning. A new request, frame or optional field
+ * may be added when a peer that does not know it is unaffected; a new request
+ * is announced by a capability in `hello`. Only what is built is declared:
+ * decisions for `askUserQuestion` and `exitPlanMode` are; uploads and review
+ * are proposals in the spec and get their types when the slice that builds
+ * them lands.
  *
  * Rules every frame follows: a camelCase `type`; requests carry a `reqId`
  * unique within the connection; optional fields are omitted, never `null`;
  * timestamps are epoch milliseconds; unknown fields are ignored.
  */
+
+import type { RelayDeviceAddedBy, RelayDevicesChangedReason } from './relay.js';
 
 export const HOST_PROTOCOL_MIN = 1;
 export const HOST_PROTOCOL_MAX = 1;
@@ -65,7 +69,7 @@ export const HOST_CLIENT_STATUS_READ_ATTEMPTS = 3;
 export const HOST_CLIENT_CATCH_UP_TAIL_PAGES = 10;
 export const HOST_CLIENT_CATCH_UP_DEADLINE_MS = 10 * 60_000;
 
-export type HostCapability = 'transcript.v1' | 'projects.register' | 'providers.v1' | (string & {});
+export type HostCapability = 'transcript.v1' | 'projects.register' | 'providers.v1' | 'relay.v1' | 'devices.v1' | (string & {});
 
 export interface HostLimits {
   maxFrameBytes: number;
@@ -102,6 +106,15 @@ export type HostErrorCode =
   | 'decisionNotFound'
   | 'decisionTooLarge'
   | 'decisionNotRenderable'
+  // Relay and device requests
+  /** This pipe may not ask for that: it needs a local pipe, or a device still on the list. */
+  | 'notPermitted'
+  /** The host's own relay files cannot be used, or its id cannot; `message` says which and what to do. */
+  | 'relayUnusable'
+  | 'tooManyInvites'
+  | 'unknownJoinRequest'
+  /** `nimbalyst-node link` is running on the host and has the relay to itself. */
+  | 'linkInProgress'
   | (string & {});
 
 export interface HostError {
@@ -137,6 +150,8 @@ export interface HostHelloRequest {
   client: { name: string; version: string; instanceId: string };
   /** Omitted means the client renders no decision kind: it is offered decline only. */
   renders?: HostClientRenders;
+  /** Capabilities whose unasked-for frames this client takes: `devices.v1` for `devicesChanged`. */
+  accepts?: HostCapability[];
 }
 
 export interface HostListProjectsRequest { type: 'listProjects'; reqId: string; cursor?: string }
@@ -219,6 +234,35 @@ export interface HostPullRequest {
 }
 export interface HostCloseRequest { type: 'close'; sessionId: string }
 
+// Relay and devices, under `relay.v1` and `devices.v1`. A client sends each of
+// these once and shows what came of it: none goes through an outbox or is sent
+// again after a reconnect.
+
+/** The host's public keys and where its relay stands. Makes the keys if there are none yet. */
+export interface HostGetRelayIdentityRequest { type: 'getRelayIdentity'; reqId: string }
+/** Turn the relay on or off. `origin` is needed the first time it is turned on. */
+export interface HostSetRelayRequest { type: 'setRelay'; reqId: string; on: boolean; origin?: string }
+export interface HostListDevicesRequest { type: 'listDevices'; reqId: string }
+/** Local pipe only. */
+export interface HostAddDeviceRequest { type: 'addDevice'; reqId: string; key: string; name: string; kind: 'desktop' | 'mobile' }
+/** The same `requestId` from the same device gives the same invite while it lives. */
+export interface HostCreateInviteRequest { type: 'createInvite'; reqId: string; requestId: string }
+/** Ends the invite this same device made with that `requestId`. */
+export interface HostCancelInviteRequest { type: 'cancelInvite'; reqId: string; requestId: string }
+export interface HostResolveJoinRequest { type: 'resolveJoin'; reqId: string; requestId: string; allow: boolean }
+/** `addedAt` is the entry's: a removal that arrives late does not take out a device added again since. */
+export interface HostRemoveDeviceRequest { type: 'removeDevice'; reqId: string; key: string; addedAt: number }
+
+export type HostDeviceRequest =
+  | HostGetRelayIdentityRequest
+  | HostSetRelayRequest
+  | HostListDevicesRequest
+  | HostAddDeviceRequest
+  | HostCreateInviteRequest
+  | HostCancelInviteRequest
+  | HostResolveJoinRequest
+  | HostRemoveDeviceRequest;
+
 export type HostControlRequest =
   | HostHelloRequest
   | HostListProjectsRequest
@@ -233,7 +277,8 @@ export type HostControlRequest =
   | HostGetSessionStateRequest
   | HostListQueueRequest
   | HostAnswerDecisionRequest
-  | HostGetDecisionRequest;
+  | HostGetDecisionRequest
+  | HostDeviceRequest;
 
 export type HostClientFrame = HostControlRequest | HostOpenRequest | HostPullRequest | HostCloseRequest;
 
@@ -411,6 +456,83 @@ export interface HostSessionState {
   headSeq: number;
 }
 
+/**
+ * `off`: not in use. `connecting`: on, without a socket yet. `connected`: in
+ * the room. `linking`: `nimbalyst-node link` has it. `stopped`: on, but not
+ * trying; `detail` says why.
+ */
+export type HostRelayState = 'off' | 'connecting' | 'connected' | 'linking' | 'stopped';
+
+export interface HostRelayStatus {
+  on: boolean;
+  origin?: string;
+  state: HostRelayState;
+  /** For a person. */
+  detail?: string;
+}
+
+export interface HostRelayIdentity {
+  hostId: string;
+  hostName: string;
+  /** X25519, what a client's record of the host keeps. `fingerprint` is this key's. */
+  noisePublicKey: string;
+  fingerprint: string;
+  /** Ed25519, what the service enrolls. */
+  signingPublicKey: string;
+  signingFingerprint: string;
+  keyId: string;
+  /** The signing key's signature over the host id and the X25519 key, for `enroll`. */
+  bindingSignature: string;
+  relay: HostRelayStatus;
+}
+
+export interface HostSetRelayResult { relay: HostRelayStatus }
+
+/** A device as it is shown to a person: its name is what it says, its fingerprint is what it is. */
+export interface HostDeviceName { key: string; fingerprint: string; name: string }
+
+/** One entry of the host's allow-list. */
+export interface HostDevice extends HostDeviceName {
+  kind: 'desktop' | 'mobile';
+  /** Different for every entry this host ever made. */
+  addedAt: number;
+  how: RelayDeviceAddedBy;
+  /** Who let it in, as they were then. Absent when it was done on the host itself. */
+  addedBy?: HostDeviceName;
+}
+
+/**
+ * A device asking to be let in. Whoever shows it computes the code to compare
+ * from both nonces, `key`, and the host key in its own record.
+ */
+export interface HostJoinRequest extends HostDeviceName {
+  requestId: string;
+  kind: 'desktop' | 'mobile';
+  requesterNonce: string;
+  hostNonce: string;
+  expiresInMs: number;
+}
+
+export interface HostListDevicesResult {
+  /** `connected`: the device has a pipe to this host through the relay now. */
+  devices: Array<HostDevice & { connected: boolean }>;
+  requests: HostJoinRequest[];
+  /** Invites that can still be used. */
+  invites: number;
+}
+
+/** `added` is false when the key was on the list already; its entry is unchanged. */
+export interface HostAddDeviceResult { device: HostDevice; added: boolean }
+export interface HostCreateInviteResult { token: string; expiresInMs: number }
+/** `cancelled` is false when there was none to end: never made, used, run out, or another device's. */
+export interface HostCancelInviteResult { cancelled: boolean }
+
+/** `gone`: the device stopped waiting before anyone answered. */
+export type HostJoinOutcome = 'approved' | 'denied' | 'expired' | 'gone';
+/** What the first answer made of it, which need not be the one just given. */
+export interface HostResolveJoinResult { outcome: HostJoinOutcome }
+export interface HostRemoveDeviceResult { removed: boolean }
+
 // ---------------------------------------------------------------------------
 // Host to client
 // ---------------------------------------------------------------------------
@@ -488,6 +610,18 @@ export interface HostPausedFrame { type: 'paused'; sessionId: string }
 /** Unsolicited: a frame that could not be read, or a connection refused. Followed by close. */
 export interface HostErrorFrame { type: 'error'; code: 'badFrame' | 'busy' | 'slowConsumer' | (string & {}); message: string }
 
+/** To clients whose `hello` accepts `devices.v1`. */
+export interface HostDevicesChangedFrame {
+  type: 'devicesChanged';
+  reason: RelayDevicesChangedReason;
+  /** With `added` and `removed`. */
+  device?: HostDevice;
+  /** With `joinRequested` and `joinResolved`. */
+  request?: HostJoinRequest;
+  /** With `joinResolved`. */
+  outcome?: HostJoinOutcome;
+}
+
 export type HostServerFrame =
   | HostReplyFrame
   | HostPageFrame
@@ -495,6 +629,7 @@ export type HostServerFrame =
   | HostUnavailableFrame
   | HostSessionStateFrame
   | HostPausedFrame
-  | HostErrorFrame;
+  | HostErrorFrame
+  | HostDevicesChangedFrame;
 
 export type HostFrame = HostClientFrame | HostServerFrame;

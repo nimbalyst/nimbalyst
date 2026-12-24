@@ -9,16 +9,15 @@
  * - `unreachable`: stopped or given up; Retry starts the attempts again.
  * - `connecting` while waiting out a delay: Retry attempts now. During an
  *   attempt there is nothing to start.
- * - `ready` with the folder not registered and no registration running:
- *   Retry registers it.
+ * - `ready` with a folder not registered and no registration of it running:
+ *   Retry registers every such folder.
  *
  * Pure, with no imports beyond types, so the page's tests use the same rule.
  */
 
 export interface RetryFacts {
   status: { state: string; waiting?: unknown };
-  projectId: string | null | undefined;
-  projectRegistering: boolean | undefined;
+  folders: ReadonlyArray<{ projectId: string | null; registering: boolean }>;
 }
 
 export function retryActs(facts: RetryFacts): boolean {
@@ -31,7 +30,7 @@ export function retryActs(facts: RetryFacts): boolean {
     case 'connecting':
       return status.waiting === true;
     case 'ready':
-      return !facts.projectId && !facts.projectRegistering;
+      return facts.folders.some((folder) => !folder.projectId && !folder.registering);
     default:
       return false;
   }

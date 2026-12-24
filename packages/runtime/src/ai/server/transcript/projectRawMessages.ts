@@ -21,6 +21,7 @@ import { CodexACPRawParser } from './parsers/CodexACPRawParser';
 import { CopilotRawParser } from './parsers/CopilotRawParser';
 import { OpenCodeRawParser } from './parsers/OpenCodeRawParser';
 import { VoiceRawParser } from './parsers/VoiceRawParser';
+import { parseRawMessage } from './parsers/interactivePromptRows';
 import type { IRawMessageParser, ParseContext } from './parsers/IRawMessageParser';
 import { HeadlessAgentRawParser } from './parsers/HeadlessAgentRawParser';
 import { GeminiAntigravityRawParser } from './parsers/GeminiAntigravityRawParser';
@@ -76,7 +77,7 @@ export async function rawMessagesToCanonicalEvents(
 
   for (const msg of rawMessages) {
     try {
-      const descriptors = await parser.parseMessage(msg, context);
+      const descriptors = await parseRawMessage(parser, msg, context);
       stampDescriptorSources(descriptors, msg);
       for (const desc of descriptors) {
         await processDescriptor(

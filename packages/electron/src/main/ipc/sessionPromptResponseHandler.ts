@@ -12,6 +12,7 @@ import {
   getGitCommitProposalResponseChannel,
   resolveGitCommitProposalPromptId,
 } from "../services/ai/gitCommitProposalPromptUtils";
+import { closeOrphanedHostConfirmation } from "../services/ai/hostConfirmationRows";
 import { setSessionPendingPrompt } from "../services/ai/pendingPromptPersistence";
 import { deliverCodexQuestionAnswer } from "../services/ai/codexQuestionDelivery";
 import { isInteractivePromptClosed } from "../services/ai/questionTerminalResultLookup";
@@ -73,6 +74,13 @@ export function registerSessionPromptResponseHandler(): void {
           (await isInteractivePromptClosed(sessionId, promptId))
         ) {
           return { success: false, alreadyAnswered: true, error: "This form is already closed." };
+        }
+        // A yes to a host confirmation only counts while its call is waiting.
+        if (promptType === "request_user_input_request") {
+          const orphaned = await closeOrphanedHostConfirmation(sessionId, promptId);
+          if (orphaned) {
+            return response.cancelled === true ? { success: true } : { success: false, error: orphaned.message };
+          }
         }
         const { database } = await import("../database/PGLiteDatabaseWorker");
         const timestamp = Date.now();

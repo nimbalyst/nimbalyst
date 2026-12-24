@@ -10,7 +10,9 @@
  * 2. `hostWidgetHost.ts`: a click (`beginHostAnswer`) and the settled
  *    `remote-hosts:answer-decision` call (`answerReply`).
  * 3. `HostSessionTranscript.tsx`: a settled Send again / Check status whose
- *    answer outcome leaves the decision open (`retryNote`).
+ *    answer outcome leaves the decision open (`retryNote`), and the actions
+ *    its strip shows as running (`stripActions`), so a card whose answer
+ *    waits there says the same.
  *
  * Every held status is a function of the latest publication, plus a call
  * this window has out (`sending`) or a reply waiting for the one publication
@@ -29,6 +31,7 @@
 import type { WidgetDecisionStatus } from '@nimbalyst/runtime/ui/AgentTranscript/components/CustomToolWidgets/InteractiveWidgetHost';
 import { classifyClosedReason, settlingRecord, type HostClosedReason, type HostDecisionSettling, type HostSettlingClosedState } from '../../../shared/hostDecisionSettling';
 import { hostSessionStatus, type HostConnectionView } from './hostSessionStatus';
+import type { HostOutboxItem, HostStripAction } from './hostSessionOutbox';
 import { builtAfter, installsHandoff } from './publicationHandoff';
 
 /** What the held rows show of where a card came from (main's `HostCardProvenance`). History only. */
@@ -128,6 +131,21 @@ export type HostAttempt =
   /** A failure that leaves the decision open; the card is answerable with `note`. Not a hold. */
   | { phase: 'retry'; note: string };
 
+/** What the strip shows about one answer while an action on it runs. */
+export interface HostStripRunning {
+  running: readonly HostStripAction[];
+  /** The strip still offers something for it. */
+  offered: boolean;
+}
+
+/** The `stripActions` of the strip's items. */
+export function stripActionsOf(items: readonly HostOutboxItem[]): ReadonlyMap<string, HostStripRunning> {
+  return new Map(items.flatMap((item) => {
+    const running = (item.busy ?? []).flatMap((b) => (b.action ? [b.action] : []));
+    return running.length > 0 ? [[item.id, { running, offered: item.actions.length > 0 }] as const] : [];
+  }));
+}
+
 export interface HostCardsState {
   watchId: string | null;
   epoch: string | null;
@@ -147,6 +165,8 @@ export interface HostCardsState {
   attempts: ReadonlyMap<string, HostAttempt>;
   /** By decision id: the answer id a retry with the same body reuses. */
   retryIds: ReadonlyMap<string, { body: string; answerId: string }>;
+  /** By outbox entry id: what this window's strip shows as running on it. */
+  stripActions: ReadonlyMap<string, HostStripRunning>;
   /** By tool call id. */
   statuses: ReadonlyMap<string, WidgetDecisionStatus>;
 }
@@ -165,6 +185,7 @@ export const EMPTY_HOST_CARDS: HostCardsState = Object.freeze({
   settlingByDecision: new Map(),
   attempts: new Map(),
   retryIds: new Map(),
+  stripActions: new Map(),
   statuses: new Map(),
 }) as HostCardsState;
 
@@ -193,7 +214,9 @@ export type HostCardsEvent =
     result: HostAnswerResult | { outcome: 'ipcError'; message: string };
   }
   /** A Send again / Check status result, with the watch and epoch shown when the person acted. Only a retry-class outcome changes anything. */
-  | { type: 'retryNote'; watchId: string; epoch: string | null; result: HostAnswerOutcome };
+  | { type: 'retryNote'; watchId: string; epoch: string | null; result: HostAnswerOutcome }
+  /** Every action the strip shows as running now, by outbox entry id. */
+  | { type: 'stripActions'; actions: ReadonlyMap<string, HostStripRunning> };
 
 // ---------------------------------------------------------------------------
 // Copy (fixed sentences: no host text, error text, ids or codes)
@@ -231,7 +254,7 @@ function closedMessage(state: ClosedState | HostSettlingClosedState, reason: Hos
       return 'Cancelled.';
     case 'expired': return 'This expired before it was answered.';
     case 'interrupted': return `This closed when ${label} restarted.`;
-    case 'unknown': return 'An answer reached the agent, but whether it was applied is unknown. It is not sent again.';
+    case 'unknown': return 'An answer reached the agent, but whether it was applied is unknown.';
     case 'unsupported': return 'This cannot be answered from here.';
     case 'otherInFlight': return 'When this answer arrived, another answer was already being delivered.';
     case 'notFound': return `${label} had no record of this.`;
@@ -281,7 +304,7 @@ export function refusalText(code: string | undefined, label: string): string {
     case 'notReady': return `${label} was not ready.`;
     case 'unknownSession': return `${label} did not have this session.`;
     case 'epochChanged': return `${label} restarted this session.`;
-    case 'tooLarge': return 'The answer is too large to send.';
+    case 'tooLarge': return 'The answer was too large to send.';
     default: return `${label} could not take the answer.`;
   }
 }
@@ -290,12 +313,18 @@ export function refusalText(code: string | undefined, label: string): string {
 function settlingStatus(s: HostDecisionSettling, label: string): { title: string; text: string } {
   switch (s.kind) {
     case 'answerSent': return { title: 'Answer sent', text: `${label} received your answer.` };
-    case 'unknown': return { title: 'May or may not have been applied', text: `Your answer reached the agent, but ${label} could not tell whether it was applied. It is not sent again.` };
+    case 'unknown': return { title: 'May or may not have been applied', text: `Your answer reached the agent, but ${label} could not tell whether it was applied.` };
     case 'closed': return { title: s.closedState === 'unknown' ? 'May or may not have been applied' : 'Closed', text: closedMessage(s.closedState ?? 'other', s.closedReason ?? null, label, false) };
   }
 }
 
 const NOT_CONFIRMED_TEXT = (label: string) => `${label} did not confirm this answer. See below the transcript.`;
+
+/**
+ * Ends every note on a card that can be answered. Nothing is said of what the next answer becomes: the same choice
+ * can go under the same id and another one never does, and a note stays while the person chooses.
+ */
+const AGAIN = 'You can answer again.';
 
 const held = (title: string, text: string): WidgetDecisionStatus => ({ phase: 'held', title, text });
 
@@ -308,7 +337,7 @@ const held = (title: string, text: string): WidgetDecisionStatus => ({ phase: 'h
  * wins. Each row reads only the facts named beside it:
  * 1. a paired card with the host's own result row, not listed open or being
  *    delivered: that outcome (history, valid with no current state);
- * 2. not listed by the current state, and the host raised it: closed, how not shown;
+ * 2. not listed by the current state, and the host raised it: what main is settling, else closed, how not shown;
  * 3. listed as being delivered by the current state;
  * 4. main settling an outcome of an answer to it;
  * 5. this window's call out;
@@ -336,7 +365,8 @@ export function deriveCardStatus(state: HostCardsState, card: HostDecisionCardVi
   }
   // 2
   if (card.decisionState === 'notListed' && card.provenance.kind !== 'noneInHeldRows') {
-    if (settling && settling.kind !== 'answerSent') { const s = settlingStatus(settling, label); return held(s.title, s.text); }
+    // An answer the host took: said until its result row lands (main keeps the record for it, bounded).
+    if (settling) { const s = settlingStatus(settling, label); return held(s.title, s.text); }
     return held('Closed', `This ${what} was asked earlier on ${label}; how it closed is not in the messages loaded here.`);
   }
   // 3
@@ -350,7 +380,14 @@ export function deriveCardStatus(state: HostCardsState, card: HostDecisionCardVi
   if (attempt?.phase === 'sending' && !liveEntry) return held('Sending', `Sending your answer to ${label} from this window.`);
   // 6
   if (attempt?.phase === 'handoff') return held(attempt.title, attempt.text);
-  // 7
+  // 7: what this window's strip is doing about it, said here as it is there.
+  const strip = liveEntry ? state.stripActions.get(liveEntry.id) : undefined;
+  if (strip) {
+    // Pointed at only while the strip still offers the other action.
+    const below = strip.offered ? ' See below the transcript.' : '';
+    if (strip.running.includes('sendAgain')) return held('Sending again', `Sending your answer to ${label} again from this window.${below}`);
+    if (strip.running.includes('checkStatus')) return held('Checking', `Asking ${label} from this window whether your answer arrived.${below}`);
+  }
   if (liveEntry) {
     switch (liveEntry.state) {
       case 'pending':
@@ -370,7 +407,7 @@ export function deriveCardStatus(state: HostCardsState, card: HostDecisionCardVi
   if (card.decisionState === 'open') {
     if (!raisedRowHeld) return held('Asked earlier', `This ${what} is waiting on ${label}, before the messages loaded here.`);
     if (attempt?.phase === 'retry') return { phase: 'open', note: attempt.note };
-    if (entry?.state === 'refused') return { phase: 'open', note: `${refusalText(entry.refusal?.code, label)} Answering again sends a new answer.` };
+    if (entry?.state === 'refused') return { phase: 'open', note: `${refusalText(entry.refusal?.code, label)} ${AGAIN}` };
     return OPEN;
   }
   // 11: listed nowhere by the current state, and nothing held shows the host raised it.
@@ -522,7 +559,7 @@ function reduceReply(state: HostCardsState, event: Extract<HostCardsEvent, { typ
           retryIds.set(d, { body: cur.body, answerId });
           handoff(MAYBE_SAVED.title, MAYBE_SAVED.text);
           break;
-        case 'notSaved': retry('Your answer could not be saved on this computer, so it was not sent. Answering again resends the same answer.', true); break;
+        case 'notSaved': retry(`Your answer could not be saved on this computer, so it was not sent. ${AGAIN}`, true); break;
       }
       break;
     case 'connectionClosed':
@@ -530,16 +567,19 @@ function reduceReply(state: HostCardsState, event: Extract<HostCardsEvent, { typ
       handoff(SAVED.title, SAVED.text);
       break;
     case 'notSent':
-    case 'ipcError':
-      retry(`Could not send your answer to ${label}. Answering again resends the same answer.`, true);
+      retry(`Could not send your answer to ${label}. ${AGAIN}`, true);
       break;
-    case 'notAccepted': retry(`${label} did not accept this answer. Answering again sends a new answer.`, false); break;
+    case 'ipcError':
+      // The call threw: it may have been saved or sent all the same.
+      retry(`Nimbalyst could not tell whether your answer reached ${label}. ${AGAIN}`, true);
+      break;
+    case 'notAccepted': retry(`${label} did not accept this answer. ${AGAIN}`, false); break;
     case 'notThisCard': handoff('Updating', updatingText(what, label)); break;
     case 'answerRejected':
-      if (result.retry === 'sameId') retry(`${label} could not take your answer just now. Answering again resends the same answer.`, true);
-      else retry(`${label} refused this answer. Answering again sends a new answer.`, false);
+      if (result.retry === 'sameId') retry(`${label} could not take your answer just now. ${AGAIN}`, true);
+      else retry(`${label} refused this answer. ${AGAIN}`, false);
       break;
-    case 'refused': retry(`${refusalText(result.refusal.code, label)} Answering again sends a new answer.`, false); break;
+    case 'refused': retry(`${refusalText(result.refusal.code, label)} ${AGAIN}`, false); break;
     // Until main's next publication lists the entry, the strip has no Send again for it: the words name none.
     case 'notRecorded':
     case 'notConfirmed': retryIds.delete(d); handoff('Updating', updatingText(what, label)); break;
@@ -562,8 +602,8 @@ function reduceRetryNote(state: HostCardsState, event: Extract<HostCardsEvent, {
   const label = state.label;
   let note: string;
   switch (event.result.outcome) {
-    case 'answerRejected': note = event.result.retry === 'sameId' ? `${label} could not take your answer just now. Answering again sends a new answer.` : `${label} refused this answer. Answering again sends a new answer.`; break;
-    case 'refused': note = `${refusalText(event.result.refusal.code, label)} Answering again sends a new answer.`; break;
+    case 'answerRejected': note = `${label} ${event.result.retry === 'sameId' ? 'could not take your answer just now' : 'refused this answer'}. ${AGAIN}`; break;
+    case 'refused': note = `${refusalText(event.result.refusal.code, label)} ${AGAIN}`; break;
     default: return state;
   }
   const attempts = new Map(state.attempts);
@@ -580,6 +620,13 @@ export function reduceHostCards(state: HostCardsState, event: HostCardsEvent): H
     case 'publication': return reducePublication(state, event.pub);
     case 'answerReply': return reduceReply(state, event);
     case 'retryNote': return reduceRetryNote(state, event);
+    case 'stripActions': {
+      const same = state.stripActions.size === event.actions.size && [...event.actions].every(([id, next]) => {
+        const held = state.stripActions.get(id);
+        return !!held && held.offered === next.offered && held.running.join() === next.running.join();
+      });
+      return same ? state : withStatuses({ ...state, stripActions: new Map(event.actions) });
+    }
   }
 }
 
