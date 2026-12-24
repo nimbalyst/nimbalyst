@@ -49,6 +49,8 @@ export interface UsageMeter {
   resetsAt: string | null;
   /** The provider's account-wide limit; leads the weekly history chart. */
   primary?: boolean;
+  /** Level the provider declared, when worse than the percent alone says; colors a nested ring. */
+  severity?: 'yellow' | 'red';
   /** Show "N% left" instead of "N%" used. */
   showRemaining?: boolean;
   /** Recorded in history but not shown in the popover or tooltip. */
