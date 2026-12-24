@@ -21,7 +21,9 @@
  *   `` `packages/a/foo.ts` ``. Fenced code blocks (`<pre>`) and text already
  *   inside an `<a>` are never touched, so source listings and author-written
  *   links are left alone. (Fenced code lives under `<pre>`, which is skipped,
- *   so any `<code>` the walker reaches is inline.)
+ *   so any `<code>` the walker reaches is inline.) Inline code that is
+ *   entirely one absolute path is linked whole, spaces included (see
+ *   `WHOLE_CODE_PATH_RE`).
  *
  * No external unist/hast deps — the runtime package does not ship them — so
  * the tree walk and node types are kept local and minimal.
@@ -72,12 +74,45 @@ const SKIP_TAGS = new Set(['a', 'pre']);
  * `.properties`, `.storyboard`, and the iOS `.xcworkspace` / `.entitlements`.
  * The bound is kept — the separator requirement is the main guard, this is
  * belt-and-braces against prose — but widened to cover real extensions.
+ *
+ * Segment characters were ASCII `\w`, so any path with a non-Latin folder or
+ * file name (`C:\Users\Егор\notes\a.md`, `docs/план.md`) was not linked at
+ * all. Letters and digits of any script are allowed now (`u` flag).
  */
 const FILE_PATH_RE =
   // eslint-disable-next-line no-useless-escape
-  /(?<![\w@:./\\-])(@?(?:[A-Za-z]:[\\/]|\\\\|~\/|\.\.?\/|\/)?(?:[\w.@-]+[\\/])+[\w.@-]+\.[A-Za-z0-9]{1,16})(:\d+(?::\d+)?)?/g;
+  /(?<![\p{L}\p{N}_@:./\\-])(@?(?:[A-Za-z]:[\\/]|\\\\|~\/|\.\.?\/|\/)?(?:[\p{L}\p{N}_.@-]+[\\/])+[\p{L}\p{N}_.@-]+\.[A-Za-z0-9]{1,16})(:\d+(?::\d+)?)?/gu;
 
-const WHOLE_FILE_PATH_RE = new RegExp(`^(?:${FILE_PATH_RE.source})$`);
+/**
+ * Inline code whose ENTIRE content is one absolute path, where segments may
+ * contain single spaces and parentheses (`Program Files (x86)`,
+ * `OneDrive - Contoso`).
+ *
+ * `FILE_PATH_RE` cannot allow spaces — in prose a space is the only boundary
+ * it has — so `` `C:\Users\Jane Doe\notes\a.md` `` was linked from `Doe\…`
+ * onward, a relative path that does not exist. The inline-code span gives a
+ * reliable boundary instead: when the whole span is a path, link all of it.
+ * Only absolute paths qualify (so `` `cat src/a.ts` `` is not swallowed), and
+ * a space may not be followed by a flag-like `-x` (so
+ * `` `/usr/bin/tool --out x.txt` `` is not either). `~/` is left out: the click
+ * resolver treats it as workspace-relative, so the link would not open.
+ * The first folder of a POSIX path may not contain a space, so a slash command
+ * (`` `/implement docs/plan.md` ``) keeps its link to `docs/plan.md`.
+ * Anything that does not match falls back to `FILE_PATH_RE`.
+ *
+ * Known trade-off: a command that starts with an absolute program path and
+ * ends in a file argument (`` `/usr/bin/git log src/a.ts` ``) is
+ * indistinguishable from a path with spaces and is linked whole. Absolute
+ * paths with spaces under a Windows profile are far more common in
+ * transcripts than that shape.
+ */
+const PATH_SEGMENT = String.raw`[\p{L}\p{N}_.@()\-]+(?: (?:- )?[\p{L}\p{N}_.@(][\p{L}\p{N}_.@()\-]*)*`;
+const WHOLE_CODE_PATH_RE = new RegExp(
+  String.raw`^@?(?:[A-Za-z]:[\\/]|\\\\${PATH_SEGMENT}[\\/]|\/[\p{L}\p{N}_.@()\-]+\/)(?:${PATH_SEGMENT}[\\/])*${PATH_SEGMENT}\.[A-Za-z0-9]{1,16}(?::\d+(?::\d+)?)?$`,
+  'u',
+);
+
+const WHOLE_FILE_PATH_RE = new RegExp(`^(?:${FILE_PATH_RE.source})$`, 'u');
 
 /**
  * True when all of `text` is one path this plugin would autolink. The
@@ -138,6 +173,17 @@ function splitTextNode(value: string): HastNode[] | null {
   return out;
 }
 
+/**
+ * The path an inline `<code>` element holds when its only child is text that
+ * is entirely one absolute path (see `WHOLE_CODE_PATH_RE`), else null.
+ */
+function wholeCodePath(el: HastElement): string | null {
+  const only = el.children.length === 1 ? el.children[0] : null;
+  if (!only || only.type !== 'text') return null;
+  const value = (only as HastText).value.trim();
+  return WHOLE_CODE_PATH_RE.test(value) ? value : null;
+}
+
 function processChildren(children: HastNode[]): HastNode[] {
   let mutated = false;
   const result: HastNode[] = [];
@@ -156,6 +202,12 @@ function processChildren(children: HastNode[]): HastNode[] {
 
     if (child.type === 'element') {
       const el = child as HastElement;
+      const wholePath = el.tagName === 'code' ? wholeCodePath(el) : null;
+      if (wholePath) {
+        result.push({ ...el, children: [makeAnchor(wholePath)] });
+        mutated = true;
+        continue;
+      }
       // Do not descend into code/pre/existing links — leave their subtree intact.
       if (!SKIP_TAGS.has(el.tagName) && el.children?.length) {
         const nextChildren = processChildren(el.children);
@@ -197,4 +249,4 @@ export function rehypeAutolinkFilePaths() {
 }
 
 // Exported for unit tests.
-export const __test = { splitTextNode, FILE_PATH_RE };
+export const __test = { splitTextNode, FILE_PATH_RE, WHOLE_CODE_PATH_RE };
