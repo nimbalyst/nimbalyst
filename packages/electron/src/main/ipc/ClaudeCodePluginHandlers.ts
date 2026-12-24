@@ -483,8 +483,16 @@ function downloadFile(url: string, destPath: string): Promise<void> {
   });
 }
 
+/** Far longer than a shallow plugin clone takes; only a stalled git reaches it. */
+const GIT_COMMAND_TIMEOUT_MS = 10 * 60_000;
+
 /**
- * Execute a git command safely using spawn
+ * Execute a git command safely using spawn.
+ *
+ * A command that outlives the timeout is killed. Installs of one plugin wait
+ * for each other, so a clone that never ended would block every later install
+ * of that plugin until the app restarted. The promise settles on `close`, not
+ * when the timer fires, so the caller's cleanup never runs beside a live git.
  */
 function execGit(args: string[], options?: { cwd?: string }): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -494,13 +502,22 @@ function execGit(args: string[], options?: { cwd?: string }): Promise<void> {
       stdio: 'pipe',
     });
 
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      proc.kill('SIGKILL');
+    }, GIT_COMMAND_TIMEOUT_MS);
+
     let stderr = '';
     proc.stderr?.on('data', (data) => {
       stderr += data.toString();
     });
 
     proc.on('close', (code) => {
-      if (code === 0) {
+      clearTimeout(timer);
+      if (timedOut) {
+        reject(new Error(`git ${args[0]} did not finish within ${GIT_COMMAND_TIMEOUT_MS / 60_000} minutes and was stopped`));
+      } else if (code === 0) {
         resolve();
       } else {
         reject(new Error(`git command failed: ${stderr}`));
@@ -508,6 +525,7 @@ function execGit(args: string[], options?: { cwd?: string }): Promise<void> {
     });
 
     proc.on('error', (err) => {
+      clearTimeout(timer);
       reject(err);
     });
   });

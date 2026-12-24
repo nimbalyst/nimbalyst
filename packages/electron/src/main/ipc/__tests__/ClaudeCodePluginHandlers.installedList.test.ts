@@ -23,7 +23,7 @@ vi.mock('../../file/safeFileWrite', async (importOriginal) => {
 
 const { handlers, dirs } = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => any>(),
-  dirs: { config: '', onClone: undefined as ((args: string[]) => number | void) | undefined },
+  dirs: { config: '', onClone: undefined as ((args: string[]) => number | 'stall' | void) | undefined },
 }));
 
 vi.mock('../../utils/ipcRegistry', () => ({
@@ -36,14 +36,22 @@ vi.mock('@nimbalyst/runtime/ai/server/providers/claudeCode/claudeConfigDir', () 
   resolveClaudeConfigDir: () => dirs.config,
 }));
 // Every `git` call succeeds at once, so install reaches its registry write.
+// 'stall' leaves the process open until it is killed.
 vi.mock('child_process', async () => {
   const actual = await vi.importActual<typeof import('child_process')>('child_process');
   return {
     ...actual,
     spawn: (_command: string, args: string[]) => {
-      const exitCode = dirs.onClone?.(args) ?? 0;
-      const proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
-      queueMicrotask(() => proc.emit('close', exitCode));
+      const outcome = dirs.onClone?.(args) ?? 0;
+      const proc = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        kill: () => {
+          queueMicrotask(() => proc.emit('close', null));
+          return true;
+        },
+      });
+      if (outcome !== 'stall') queueMicrotask(() => proc.emit('close', outcome));
       return proc;
     },
   };
@@ -216,6 +224,24 @@ describe('the installed-plugins registry on install', () => {
     expect(results[1]).toMatchObject({ success: false, error: expect.stringContaining('already installed') });
     expect(fs.existsSync(path.join(folder, 'plugin.json'))).toBe(true);
   });
+
+  it('stops a clone that never finishes, so the next install of that plugin can run', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let clones = 0;
+      dirs.onClone = args => (args[0] === 'clone' && ++clones === 1 ? 'stall' : 0);
+
+      const first = install('same');
+      const second = install('same');
+      await vi.waitFor(() => expect(clones).toBe(1));
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+
+      expect(await first).toMatchObject({ success: false, error: expect.stringContaining('did not finish') });
+      expect(await second).toEqual({ success: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 3000);
 
   it('waits for an uninstall to delete its folder before installing the plugin again', async () => {
     const folder = path.join(dirs.config, 'plugins', 'cache', 'acme-same', 'same', '1.0.0');
