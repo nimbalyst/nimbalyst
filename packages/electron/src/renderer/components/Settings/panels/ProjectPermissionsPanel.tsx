@@ -10,12 +10,14 @@ import { track } from '../../../analytics/track';
  */
 
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
-import { useAtom } from 'jotai';
+import { useAtom, useAtomValue } from 'jotai';
+import { permissionsChangedVersionAtom } from '../../../store/atoms/permissions';
 import {
   workspacePermissionsAtomFamily,
   loadWorkspacePermissions,
   type PermissionMode,
 } from '../../../store/atoms/appSettings';
+import { InboundProjectsSection } from './InboundProjectsSection';
 import {
   PROJECT_TRUST_CHOICE_DESCRIPTIONS,
   PROJECT_TRUST_CHOICE_LABELS,
@@ -62,9 +64,10 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
     }
   }, [workspacePath, setPermissionsState]);
 
+  const permissionsChangedVersion = useAtomValue(permissionsChangedVersionAtom);
   useEffect(() => {
     loadPermissions();
-  }, [loadPermissions]);
+  }, [loadPermissions, permissionsChangedVersion]);
 
   // Track screen open
   useEffect(() => {
@@ -188,6 +191,13 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
       console.error('Failed to remove directory:', err);
       setError(err instanceof Error ? err.message : 'Failed to remove directory');
     }
+  };
+
+  const handleInboundProjectsChanged = async (change: 'add' | 'remove' | 'select') => {
+    await loadPermissions();
+    setSuccess(change === 'select' ? 'Orchestration project updated' : change === 'add' ? 'Target project added' : 'Target project removed');
+    if (change !== 'select') track('permission_setting_changed', { action: `${change}_inbound_project` });
+    setTimeout(() => setSuccess(null), 3000);
   };
 
   const handleAddUrlPattern = async () => {
@@ -498,6 +508,16 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
         </div>
       )}
 
+      {/* Local orchestration configuration; target trust is checked when delegating. */}
+      {!loading && !permissions.error && (
+        <InboundProjectsSection
+          workspacePath={workspacePath}
+          orchestration={permissions.orchestration}
+          onChanged={handleInboundProjectsChanged}
+          onError={setError}
+        />
+      )}
+
       {/* Allowed URL Patterns Section - Only show when trusted */}
       {permissions?.permissionMode !== null && (
         <div className="permissions-section mb-6">
@@ -655,7 +675,8 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
       {permissions?.permissionMode !== null && (
         permissions?.allowedPatterns.length ||
         permissions?.allowedUrlPatterns?.length ||
-        permissions?.additionalDirectories?.length
+        permissions?.additionalDirectories?.length ||
+        permissions?.inboundProjects.length
       ) ? (
         <div className="permissions-footer pt-4 border-t border-[var(--nim-border)]">
           <button

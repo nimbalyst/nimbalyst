@@ -124,7 +124,7 @@ export const PromptsMenuButton: React.FC<PromptsMenuButtonProps> = ({
                     </div>
                   ) : kind === 'agentPrompt' || kind === 'widgetPrompt' ? (
                     <div className="prompts-item-text flex-1 min-w-0 text-[13px] leading-snug">
-                      <div className="text-[var(--nim-text-faint)] text-[11px]">{prompt.senderLabel ?? 'From another session'}</div>
+                      <div className="text-[var(--nim-text-faint)] text-[11px]">{prompt.senderLabel}</div>
                       <div className="text-[var(--nim-text-muted)] italic overflow-hidden text-ellipsis line-clamp-2">
                         {truncatePrompt(prompt.promptText)}
                       </div>

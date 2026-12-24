@@ -1,0 +1,31 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // The relay on its own, for one person in their own account. See README.md for the secrets it needs.
+  "name": "nimbalyst-relay",
+  "main": "src/standalone/worker.ts",
+  "compatibility_date": "2026-10-01",
+  "durable_objects": {
+    "bindings": [
+      { "name": "RELAY_ROOM", "class_name": "RelayRoom" },
+      { "name": "RELAY_HOST_ENROLLMENT", "class_name": "RelayHostEnrollment" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RelayRoom", "RelayHostEnrollment"] }],
+  // The endpoints answer 503 without these. A test compares them with the protocol's limits.
+  "ratelimits": [
+    { "name": "RELAY_HOST_ADDRESS_LIMITER", "namespace_id": "3101", "simple": { "limit": 5, "period": 10 } },
+    { "name": "RELAY_HOST_KEY_LIMITER", "namespace_id": "3102", "simple": { "limit": 30, "period": 60 } },
+    { "name": "RELAY_HOST_USER_LIMITER", "namespace_id": "3103", "simple": { "limit": 10, "period": 60 } }
+  ],
+  "vars": {
+    "RELAY_ORG_ID": "standalone",
+    "RELAY_USER_ID": "owner",
+    "RELAY_SIGNING_ACTIVE": "a"
+  },
+  "observability": {
+    "enabled": true,
+    // Invocation logs and traces record each request's URL, and a client that cannot set a header has its token there.
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": false }
+  }
+}

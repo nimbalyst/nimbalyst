@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "types": ["@cloudflare/workers-types"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true,
+    "noEmit": true
+  },
+  "include": ["src/**/*.ts"],
+  // These run in Node and are checked by tsconfig.test.json.
+  "exclude": [
+    "node_modules",
+    "src/__tests__/lab.ts",
+    "src/__tests__/hostKeys.ts",
+    "src/__tests__/relayRoom.test.ts",
+    "src/__tests__/service.test.ts",
+    "src/__tests__/standalone.test.ts"
+  ]
+}

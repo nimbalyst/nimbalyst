@@ -8,11 +8,22 @@ import type { RemoteSessionSnapshot } from '../../../shared/remoteSessions';
 import { isHostSessionKey } from '../../../shared/hostSessionKey';
 import { dispatchHostCards, resetHostCards } from '../atoms/hostCardsStore';
 import { publicationFromHostSnapshot, type HostCardsSnapshotPart } from '../../components/UnifiedAI/hostCards';
+import { preserveTranscriptMessageIdentity } from '../transcriptReconciliation';
 
 export const remoteSessionSnapshotAtom = atomFamily((_sessionId: string) => atom<RemoteSessionSnapshot | null>(null));
 export const remoteSessionErrorAtom = atomFamily((_sessionId: string) => atom<string | null>(null));
 const watches = new Map<string, { sessionId: string; refs: number }>();
 let unlisten: (() => void) | undefined;
+
+/**
+ * The publication with every message it does not change kept as the object
+ * already shown: IPC copies them all each time, and a transcript row draws
+ * again whenever its message is another object.
+ */
+function withShownMessages(shown: RemoteSessionSnapshot | null, next: RemoteSessionSnapshot): RemoteSessionSnapshot {
+  if (!shown?.session.messages || !next.session.messages) return next;
+  return { ...next, session: { ...next.session, messages: preserveTranscriptMessageIdentity(shown.session.messages, next.session.messages) } };
+}
 
 /** Installed once at app startup; mounted views own only their remote watches. */
 export function initRemoteSessionListeners(): () => void {
@@ -38,7 +49,8 @@ export function initRemoteSessionListeners(): () => void {
   const unsubscribe = window.electronAPI?.on?.('ai:remoteSessionSnapshot', (payload: { watchId: string; snapshot: RemoteSessionSnapshot }) => {
     const watch = watches.get(payload.watchId);
     if (!watch || watch.sessionId !== payload.snapshot.session.id) return;
-    store.set(remoteSessionSnapshotAtom(watch.sessionId), payload.snapshot);
+    const shown = remoteSessionSnapshotAtom(watch.sessionId);
+    store.set(shown, withShownMessages(store.get(shown), payload.snapshot));
     // A remote host session's question and plan cards follow the same snapshot, in the same turn.
     if (isHostSessionKey(watch.sessionId)) {
       const host = (payload.snapshot as RemoteSessionSnapshot & { host?: HostCardsSnapshotPart }).host;

@@ -437,7 +437,17 @@ describe('analyzeStorage on the analysis worker thread', () => {
   });
 
   it('reports a timed-out run as an error and lets the next run start after the worker stops', async () => {
-    const timedOut = await analyzeStorage(proxy(), { workerPath, timeoutMs: 1 });
+    // The real worker is loaded only once cancel has been asked for. Started directly, it could finish its scan
+    // before a one-millisecond time limit fired on a loaded machine, and the run was then reported as a success.
+    const late = path.join(tmp, 'late-worker.js');
+    fs.writeFileSync(late, [
+      "const { workerData } = require('worker_threads');",
+      'const cancel = new Int32Array(workerData.cancel);',
+      'while (!Atomics.load(cancel, 0)) Atomics.wait(cancel, 0, 0, 10);',
+      `require(${JSON.stringify(workerPath)});`,
+      '',
+    ].join('\n'));
+    const timedOut = await analyzeStorage(proxy(), { workerPath: late, timeoutMs: 1 });
     expect(timedOut).toMatchObject({ success: false });
     await expect.poll(() => storageAnalysisProgress(proxy())).toMatchObject({ stage: 'idle' });
     await expect(analyzeStorage(proxy(), { workerPath })).resolves.toMatchObject({ success: true });

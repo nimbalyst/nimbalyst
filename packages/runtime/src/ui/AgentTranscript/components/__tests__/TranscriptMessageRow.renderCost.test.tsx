@@ -88,6 +88,23 @@ it('attributes a widget prompt replayed from persisted history beside a typed pr
   unmount();
 });
 
+it('starts a new header where the sender changes from the user to another session', async () => {
+  const input = (id: number, prompt: string, promptProvenance: Record<string, unknown>) => ({
+    id, sessionId: 's1', source: 'claude-code', direction: 'input' as const,
+    content: JSON.stringify({ prompt }), createdAt: new Date(id), metadata: { promptProvenance },
+  });
+  const agent = { actor: 'agent', origin: 'session-orchestration', originSessionId: 'other', originSessionTitle: 'Reviewer' };
+  const messages = await projectRawMessagesToViewMessages([
+    input(1, 'My typed text', { actor: 'human', origin: 'composer' }),
+    input(2, 'Agent request', agent),
+    input(3, '[Child Session Update]\nSession: "Kid" (child-1)\nStatus: completed\nEvent: session:completed', { ...agent, origin: 'child-session-update' }),
+  ], 'claude-code');
+  const { container, unmount } = render(<JotaiProvider store={store}><RichTranscriptView messages={messages} sessionId="s1" /></JotaiProvider>);
+  expect([...container.querySelectorAll('.rich-transcript-message-sender')].map(el => el.textContent))
+    .toEqual(['You', 'From Reviewer', 'Child session update']);
+  unmount();
+});
+
 it('keeps the virtual list render stable during focus and footer changes as a waiting card scrolls', async () => {
   const sessionId = 'extension-footer-render-cost';
   const extensionId = 'example.footer';

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from 'jotai';
 import { answerFailure, createHostConnections, type HostConnections, type HostConnectionsDeps } from '../HostConnections';
-import { createMemoryHostList } from '../hostList';
+import { createMemoryHostList, hostOfRecord } from '../hostList';
 import { HostProjection } from '../hostProjection';
 import { createMemoryPipePair, type HostPipe } from '@nimbalyst/runtime/sync/hostSession/pipe';
 import { HOST_CLIENT_CONTROL_TIMEOUT_MS } from '@nimbalyst/collab-protocol';
@@ -16,6 +16,7 @@ import { createHostCardStatusAtom, dispatchHostCards, hostCardsAtom } from '../.
 import { EMPTY_HOST_INTENTS, deriveHostOutbox, hostOutboxPart, reduceHostIntents, type HostIntentEvent, type HostQueueOutcome } from '../../../../renderer/components/UnifiedAI/hostSessionOutbox';
 import type { HostSessionSnapshot } from '../HostConnections';
 import { hostSessionStatus } from '../../../../renderer/components/UnifiedAI/hostSessionStatus';
+import { startLocalHostLab, type LocalHostLab } from './localHostLab';
 import { wordProblems } from '../../../../renderer/components/UnifiedAI/__tests__/cardWords';
 
 /**
@@ -219,8 +220,10 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 function service(host: ReturnType<typeof scriptedHost>, extra: Partial<HostConnectionsDeps> = {}, given?: string): HostConnections {
   const root = given ?? mkdtempSync(join(tmpdir(), 'nimbalyst-host-card-exits-'));
   if (!given) cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  const hostList = createMemoryHostList([{ routeId: ROUTE, label: 'lab', sshAlias: 'lab-mac', remoteFolder: '/work', projectId: 'prj_s', createdAt: 1 }]);
-  const s = createHostConnections({ root, hostList, connectFor: () => host.connect, client: { name: 't', version: '0', instanceId: 't' }, log: () => {}, broadcastStatus: () => {}, snapshotDelayMs: 0, storeOptions: { fs: FAST_FS }, ...extra });
+  const hostList = createMemoryHostList([hostOfRecord({ routeId: ROUTE, label: 'lab', sshAlias: 'lab-mac', remoteFolder: '/work', projectId: 'prj_s', createdAt: 1 })]);
+  const s = createHostConnections({ root, hostList, connectFor: () => host.connect, client: { name: 't', version: '0', instanceId: 't' }, log: () => {}, broadcastStatus: () => {}, snapshotDelayMs: 0, storeOptions: { fs: FAST_FS },
+    // The scripted host takes an answer and never sends its result row, which a real host always does: no test here waits for it, except where it says so.
+    answerRowHoldMs: 0, ...extra });
   cleanups.push(() => s.shutdown());
   return Object.assign(s, { root });
 }
@@ -619,6 +622,143 @@ describe('G32: a ready connection is not a current observation of the session', 
   });
 });
 
+/**
+ * An answered question on the production local host, every card state a window
+ * shows from the click on, in order. The host built today sends a decision's
+ * rows ahead of the state that drops it. `olderHost`: one built before that
+ * (2026-12-23) sends the state on its own timer and the rows on theirs, up to
+ * 300 ms later; made here by holding today's host's rows back until the state
+ * without the decision has gone out and `rowDelayMs` more has passed.
+ */
+describe('from "Answer sent" to the result, against the real host', () => {
+  function olderHost(l: LocalHostLab, rowDelayMs: number | null) {
+    const pipe = l.pairs.at(-1)!.host;
+    const send = pipe.send.bind(pipe);
+    let held: Array<Parameters<typeof send>[0]> | null = null;
+    let stateGone = false;
+    const reordered = { rowsHeld: 0 };
+    pipe.send = (frame) => {
+      const f = frame as Frame;
+      if (f.type === 'live' && (held || JSON.stringify(f.messages).includes('nimbalyst_tool_result'))) { (held ??= []).push(frame); reordered.rowsHeld++; return 'ok'; }
+      const state = f.type === 'sessionState' ? f.state : f.type === 'reply' && typeof f.result?.rev === 'number' ? f.result : null;
+      const sent = send(frame);
+      if (held && !stateGone && state && state.decisions.length === 0) {
+        stateGone = true;
+        if (rowDelayMs !== null) setTimeout(() => { const out = held ?? []; held = null; for (const row of out) if (!pipe.closed) send(row); }, rowDelayMs);
+      }
+      return sent;
+    };
+    return reordered;
+  }
+
+  async function answered(options: { rowDelayMs?: number | null; answerRowHoldMs?: number; answer?: 'pick' | 'decline' } = {}) {
+    const directory = mkdtempSync(join(tmpdir(), 'nimbalyst-host-card-lab-'));
+    cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
+    const l = await startLocalHostLab({ directory });
+    cleanups.push(() => l.stop());
+    const hostList = createMemoryHostList();
+    const s = createHostConnections({ root: join(directory, 'desktop'), hostList, connectFor: () => l.connect, client: { name: 't', version: '0', instanceId: 't' }, log: () => {}, broadcastStatus: () => {}, snapshotDelayMs: 0, storeOptions: { fs: FAST_FS }, ...(options.answerRowHoldMs !== undefined ? { answerRowHoldMs: options.answerRowHoldMs } : {}) });
+    cleanups.push(() => s.shutdown());
+    const added = await s.add({ sshAlias: 'lab-mac', remoteFolder: l.projectDir });
+    const { sessionKey } = await s.createSession(added.routeId, { provider: 'claude-code' });
+    const store = createStore();
+    const card = createHostCardStatusAtom(sessionKey, 'toolu_1');
+    const states: string[] = [];
+    const texts: string[] = [];
+    const note = () => { const st = store.get(card); if (st.phase === 'held') texts.push(st.text); const word = st.phase === 'held' ? st.title : st.phase; if (states.at(-1) !== word) states.push(word); };
+    cleanups.push(store.sub(card, note));
+    s.watch(sessionKey, 'lab-w', (snapshot) => dispatchHostCards(sessionKey, { type: 'publication', pub: publicationFromHostSnapshot('lab-w', snapshot.host) }, store));
+    const until = async (what: string, done: () => boolean, ms = 8_000) => { for (const started = Date.now(); !done();) { if (Date.now() - started > ms) throw new Error(`timed out waiting for ${what}; card: ${states.join(' > ')}`); await new Promise((resolve) => setTimeout(resolve, 2)); } };
+    await s.submitPrompt(sessionKey, { text: 'ask me' });
+    await until('the open question', () => states.at(-1) === 'open');
+    const older = options.rowDelayMs !== undefined ? olderHost(l, options.rowDelayMs) : null;
+    states.length = 0;
+    const host = createHostWidgetHost({ sessionKey, workspacePath: '/w', store, stop: async () => {}, newId: () => 'a-1', invoke: (_channel, key, raw) => s.answerDecision(key as string, raw as never) });
+    await (options.answer === 'decline' ? host.askUserQuestionCancel('toolu_1') : host.askUserQuestionSubmit('toolu_1', { 'Red or blue?': 'Blue' }));
+    return { states, texts, older, until };
+  }
+
+  it('today\'s host: no "Closed" comes between the answer and its result', async () => {
+    const { states, until } = await answered();
+    await until('the result', () => states.at(-1) === 'answered');
+    expect(states).not.toContain('Closed');
+  });
+
+  it.each([[0], [250]])('an older host, its rows %i ms behind the state: "Answer sent" stays until the result', async (rowDelayMs) => {
+    const { states, older, until } = await answered({ rowDelayMs });
+    await until('the result', () => states.at(-1) === 'answered');
+    expect(older!.rowsHeld).toBeGreaterThan(0);
+    expect(states).toContain('Answer sent');
+    expect(states).not.toContain('Closed');
+  });
+
+  it('a declined question on an older host reads "Closed" only with its reason', async () => {
+    const { states, texts, until } = await answered({ rowDelayMs: 100, answer: 'decline' });
+    await until('the result', () => texts.at(-1) === 'Declined.');
+    expect(states.slice(-2)).toEqual(['Answer sent', 'Closed']);
+    expect(texts.filter((text) => /how it closed is not/.test(text))).toEqual([]);
+  });
+
+  it('a result row that never comes ends the hold at its bound, and the card says it is closed', async () => {
+    const { states, until } = await answered({ rowDelayMs: null, answerRowHoldMs: 150 });
+    await until('the end of the hold', () => states.at(-1) === 'Closed');
+    expect(states.at(-2)).toBe('Answer sent');
+  });
+});
+
+/** The wait for a result row, long enough that only the event under test can end it. */
+describe('the wait for a result row ends with what makes it pointless', () => {
+  const HOLD_MS = 45_000;
+
+  /** An answer the host took, whose row never comes: the card reads "Answer sent" and main's row timer runs. */
+  async function waiting() {
+    const host = scriptedHost((f, send, h) => { takeOnce(f, send, h); send({ type: 'sessionState', state: h.state() }); });
+    const holds = new Set<unknown>();
+    const s = service(host, {
+      answerRowHoldMs: HOLD_MS,
+      setTimer: (cb, ms) => { const handle = setTimeout(cb, ms); if (ms === HOLD_MS) holds.add(handle); return handle; },
+      clearTimer: (handle) => { holds.delete(handle); clearTimeout(handle as ReturnType<typeof setTimeout>); },
+    });
+    await ready(s);
+    const win = cardWindow(s);
+    await win.settle();
+    const sent = win.answer('Red');
+    const until = async (what: string, done: () => boolean) => { for (const started = Date.now(); !done();) { if (Date.now() - started > 8_000) throw new Error(`timed out waiting for ${what}; card: ${JSON.stringify(win.status())}`); await win.settle(); } };
+    await until('the wait', () => holds.size === 1);
+    await sent;
+    expect(win.status()).toMatchObject({ phase: 'held', title: 'Answer sent' });
+    return { host, s, win, holds, until };
+  }
+
+  it('the host opens the question again: the card can be answered', async () => {
+    const { host, win, holds, until } = await waiting();
+    host.decisions.set('toolu_q', 'open');
+    host.pipes.at(-1)!.send({ type: 'sessionState', state: host.state() } as never);
+    await until('the open question', () => win.status()?.phase === 'open');
+    expect(holds.size).toBe(0);
+  });
+
+  it('a reconnect to a reset database: nothing of the old epoch\'s answer is shown', async () => {
+    const { host, s, win, holds, until } = await waiting();
+    host.epoch = 'm:e2';
+    host.openRows = [{ seq: 1, createdAt: 2_001, source: 'claude-code', direction: 'input', content: JSON.stringify({ prompt: 'fresh' }), hidden: false }];
+    host.pipes.at(-1)!.close({ code: 'closed' } as never);
+    await reconnected(s, host, 2);
+    await until('the new epoch', () => win.shown()!.host.epoch === 'm:e2' && win.shown()!.host.state !== null);
+    expect(holds.size).toBe(0);
+    expect(win.shown()!.host.settling).toEqual([]);
+    expect(win.status()).not.toMatchObject({ title: 'Answer sent' });
+  });
+
+  it('the route is removed: its timer goes with it, and the card says no more than the removal', async () => {
+    const { s, win, holds } = await waiting();
+    await s.remove(ROUTE);
+    expect(holds.size).toBe(0);
+    await win.settle();
+    expect(win.status()).not.toMatchObject({ title: 'Answer sent' });
+  });
+});
+
 describe('a card hold ends with the host silent', () => {
   it('G13 terminal: a reply followed in the same read by the host\'s final open state ends, without another host event', async () => {
     // Another answer is being delivered; it then fails and the host reopens the question (decisionBroker notDelivered).
@@ -790,7 +930,7 @@ describe('a card hold ends with the host silent', () => {
     const root = (s as unknown as { root: string }).root;
     const onDisk = readdirSync(join(root), { recursive: true }).map(String).filter((p) => p.endsWith('client.json')).map((p) => readFileSync(join(root, p), 'utf8')).join('');
     expect(onDisk).toContain('"ans-1"');
-    expect(win.status()).toEqual({ phase: 'open', note: 'lab could not take your answer just now. Answering again resends the same answer.' });
+    expect(win.status()).toEqual({ phase: 'open', note: 'lab could not take your answer just now. You can answer again.' });
   });
 
   it('saved: an answer the restarted host has no record of is followed by a publication of the outbox, which then speaks for the card', async () => {
@@ -1791,6 +1931,23 @@ describe('round 6: an entry this client settled is only ever removed', () => {
     expect(host.reads - readsBefore).toBe(1);
   });
 
+  it('G37: answering again under the settled id with a save that does not land leaves the leftover settled: no reconnect or host restart sends or reads it', async () => {
+    const { s, host, a, b, shim } = await settledLeftover(takeOnce);
+    // The same body, so the same id; the write of its new life fails cleanly.
+    shim.arm({ op: 'renameSync', kind: 'throw' });
+    const again = a.answer('Red');
+    await quiet(a);
+    await again;
+    await quiet(a);
+    expect(a.status()).toMatchObject({ phase: 'open', note: expect.stringContaining('could not be saved') });
+    await reconnect(s, host, [a, b]);
+    host.restart();
+    await reconnect(s, host, [a, b]);
+    expect(answersSent(host)).toEqual([ANSWER_RED]);
+    expect(host.frames.filter((f) => f.type === 'getOperationStatus')).toEqual([]);
+    for (const w of [a, b]) expect(w.strip()).toEqual([]);
+  });
+
   it('reconnect race: the settled Red answer is never sent ahead of the new Blue one', async () => {
     const { s, host, a, b } = await settledLeftover(takeOnce);
     host.pipes.at(-1)!.close({ code: 'closed' } as never);
@@ -1998,11 +2155,11 @@ describe('round 4, seeded: the real service, client and store, two windows, a ho
    *   lists (`outbox`, which asks the client), every window's publication
    *   lists exactly those of the session, and every entry on disk that main
    *   does not list is one the client reported settled (its event) and was
-   *   not asked for again since, or is byte for byte the leftover it left
+   *   not given a new life since, or is byte for byte the leftover it left
    *   on disk when it reported that (a new call under the id whose save
    *   failed leaves that leftover in place).
    * - L6: at every send, the client never sends or status-reads an answer
-   *   id it reported settled unless main was asked to answer under it since.
+   *   id it reported settled unless a new answer under it was saved since.
    * - L7: at the same quiet point, on odd seeds, whose session also holds a
    *   plan call the host let through with no decision and its own result
    *   (live check, 2026-12-22), that card shows the transcript in both
@@ -2045,11 +2202,20 @@ describe('round 4, seeded: the real service, client and store, two windows, a ho
     // Answer ids the host took or refused for good in their current life, with the last publication main had made by then (L2's model of the host).
     const hostFinished = new Map<string, number>();
     const finish = (id: string) => hostFinished.set(id, Math.max(a.heard(), b.heard()));
-    // Answer ids the client reported settled (its outboxResolved / outboxFailed, through main's log), until main is asked to answer under one again.
+    // Answer ids the client reported settled (its outboxResolved / outboxFailed, through main's log). Asking main again
+    // under one (`asked`) does not start a new life by itself: only a save that landed does, seen as other bytes on
+    // disk under the id, or as a call that ended any way but "not saved". Until then the id stays settled (G37).
     const settledIds = new Set<string>();
+    const asked = new Map<string, number>();
+    let calls = 0;
     // The bytes of each entry the client reported settled, as left on disk when its removal failed: still that settled
     // leftover (not a new life) while they are unchanged, even after main was asked to answer under the id again.
     const settledLeftover = new Map<string, string>();
+    const relived = (id: string) => {
+      const e = asked.has(id) && svc ? outboxOnDisk(svc).find((x) => x.id === id) : undefined;
+      return !!e && JSON.stringify(e) !== settledLeftover.get(id);
+    };
+    const isSettled = (id: string) => settledIds.has(id) && !relived(id);
     let svc: HostConnections | null = null;
     // Host replies held across steps (and the publications in between), released later.
     const heldReplies: Array<() => void> = [];
@@ -2137,7 +2303,7 @@ describe('round 4, seeded: the real service, client and store, two windows, a ho
     // L6, at the moment the client sends.
     host.observe = (f) => {
       const about = f.type === 'answerDecision' ? [f.answerId as string] : f.type === 'getOperationStatus' ? (f.ops as Frame[]).map((op) => op.answerId as string) : [];
-      for (const id of about) if (settledIds.has(id)) failures.push(`L6 seed ${seed}: ${f.type} for ${id}, which the client settled (${(said.get(id) ?? []).join(', ')})`);
+      for (const id of about) if (isSettled(id)) failures.push(`L6 seed ${seed}: ${f.type} for ${id}, which the client settled (${(said.get(id) ?? []).join(', ')})`);
     };
     host.unasked = seed % 2 === 1;
     let gaveUp = 0;
@@ -2150,6 +2316,7 @@ describe('round 4, seeded: the real service, client and store, two windows, a ho
       if (name === 'remote-hosts:state-read-gave-up') gaveUp++;
       if ((name === 'remote-hosts:outbox-resolved' || name === 'remote-hosts:outbox-failed') && typeof data?.id === 'string') {
         settledIds.add(data.id);
+        asked.delete(data.id);
         const left = svc ? outboxOnDisk(svc).find((e) => e.id === data.id) : undefined;
         if (left) settledLeftover.set(data.id, JSON.stringify(left)); else settledLeftover.delete(data.id);
         say(data.id, 'client settled');
@@ -2159,13 +2326,28 @@ describe('round 4, seeded: the real service, client and store, two windows, a ho
     // The client's removal retry runs on a real timer; at an hour it never fires inside a seed, so a seed replays the
     // same under load. Owed removals still ride along with the next write the seed makes.
     const s = service(host, { storeOptions: { fs: { ...FAST_FS, ...shim.fs } }, stateReadRetryMs: 0, removalRetryMs: 3_600_000, log, ...zeroDelayTimers() } as Partial<HostConnectionsDeps>);
-    // A new call to main under an answer id is that id's new life (main forgets what it retained for it).
     svc = s;
     const answerDecision = s.answerDecision.bind(s);
     s.answerDecision = (key, input) => {
-      if (input.answerId && hostFinished.delete(input.answerId)) { counts.newLives++; say(input.answerId, 'new life'); }
-      if (input.answerId) settledIds.delete(input.answerId);
-      return answerDecision(key, input);
+      const id = input.answerId;
+      if (!id) return answerDecision(key, input);
+      // What the host finished in the earlier life is set aside while the call decides whether there is a new one.
+      const before = hostFinished.get(id);
+      const token = ++calls;
+      asked.set(id, token);
+      if (hostFinished.delete(id)) { counts.newLives++; say(id, 'new life'); }
+      // The save and the send can both happen within this call.
+      return answerDecision(key, input).then((reply) => {
+        const kept = reply.outcome === 'storeFailed' && reply.disposition === 'notSaved';
+        if (kept && !relived(id)) {
+          counts.notSavedAgain += settledIds.has(id) ? 1 : 0;
+          say(id, 'new life not saved');
+          if (before !== undefined && !hostFinished.has(id)) hostFinished.set(id, before);
+        } else if (asked.get(id) === token) settledIds.delete(id);
+        // A newer call under the id may be out already: what it comes to is its own.
+        if (asked.get(id) === token) asked.delete(id);
+        return reply;
+      });
     };
     // Timeouts are fake (the test drives them): time passes only when a step lets it.
     const passTime = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await fastTick(); };
@@ -2340,7 +2522,7 @@ describe('round 4, seeded: the real service, client and store, two windows, a ho
       for (const e of outboxOnDisk(s)) {
         if (listed.some((x) => x.id === e.id)) continue;
         counts.owedOnDisk++;
-        if (!settledIds.has(e.id) && settledLeftover.get(e.id) !== JSON.stringify(e)) failures.push(`L5 ${where}: ${e.id} (${e.state}) is on disk, not listed, and the client never reported it settled (${(said.get(e.id) ?? []).join(', ')})`);
+        if (!isSettled(e.id) && settledLeftover.get(e.id) !== JSON.stringify(e)) failures.push(`L5 ${where}: ${e.id} (${e.state}) is on disk, not listed, and the client never reported it settled (${(said.get(e.id) ?? []).join(', ')})`);
       }
       const open = host.decisions.get('toolu_q') === 'open';
       for (const [name, w] of [['A', a], ['B', b]] as const) {
@@ -2371,7 +2553,7 @@ describe('round 4, seeded: the real service, client and store, two windows, a ho
         // What the store holds, read from disk: an answer for this decision that the client has not reported settled is live, and the publication lists it.
         for (const e of outboxOnDisk(s)) {
           const decision = (e.request as { decisionId?: string } | undefined)?.decisionId;
-          if (e.op !== 'answerDecision' || decision !== 'toolu_q' || settledIds.has(e.id)) continue;
+          if (e.op !== 'answerDecision' || decision !== 'toolu_q' || isSettled(e.id)) continue;
           if (!(shown.host.outbox ?? []).some((x) => x.id === e.id)) failures.push(`L1 ${where}: ${name}: answer ${e.id} (${e.state}) is on disk and live, and the publication does not list it (${(said.get(e.id) ?? []).join(', ')})`);
         }
         // A live answer main lists for this decision holds the card: it is never open above it.
@@ -2396,7 +2578,7 @@ describe('round 4, seeded: the real service, client and store, two windows, a ho
   }
 
   it('L1 to L7 hold for many seeds', async () => {
-    const counts: Record<string, number> = { faults: 0, reopened: 0, refusedForGood: 0, storageFailed: 0, newLives: 0, refusedUntilState: 0, acts: 0, lateSteps: 0, unreadActs: 0, drops: 0, rewatches: 0, quiet: 0, quietOpen: 0, quietControl: 0, quietNeedsPerson: 0, quietLiveSecondLife: 0, unverifiedSecondSave: 0, notBeingSent: 0, failedShown: 0, agreed: 0, gaveUp: 0, hostRestarts: 0, heldReplies: 0, liveChecks: 0, owedOnDisk: 0, unaskedQuiet: 0, openReleases: 0, heldOpenSteps: 0, pausedSteps: 0, unavailableSteps: 0, quietReopens: 0, t1Checks: 0, t2Checks: 0, notJudged: 0, deadlines: 0 };
+    const counts: Record<string, number> = { faults: 0, reopened: 0, refusedForGood: 0, storageFailed: 0, newLives: 0, notSavedAgain: 0, refusedUntilState: 0, acts: 0, lateSteps: 0, unreadActs: 0, drops: 0, rewatches: 0, quiet: 0, quietOpen: 0, quietControl: 0, quietNeedsPerson: 0, quietLiveSecondLife: 0, unverifiedSecondSave: 0, notBeingSent: 0, failedShown: 0, agreed: 0, gaveUp: 0, hostRestarts: 0, heldReplies: 0, liveChecks: 0, owedOnDisk: 0, unaskedQuiet: 0, openReleases: 0, heldOpenSteps: 0, pausedSteps: 0, unavailableSteps: 0, quietReopens: 0, t1Checks: 0, t2Checks: 0, notJudged: 0, deadlines: 0 };
     for (let seed = 1; seed <= 40; seed++) {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       let failures: string[];

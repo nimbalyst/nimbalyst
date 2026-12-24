@@ -50,8 +50,17 @@ export function claudeCliUserEnteredSince(sessionId: string, since: number): boo
 }
 
 /** The PID watcher reported a turn-state change for the session. */
-export function noteClaudeCliTurnState(sessionId: string, state: ClaudeTurnState): void {
+export function noteClaudeCliTurnState(sessionId: string, state: ClaudeTurnState, idleObservedAt?: number): void {
   watcherStates.set(sessionId, state);
+  if (state === 'idle' && idleObservedAt !== undefined) {
+    const enteredAt = Math.max(lastEnterAt.get(sessionId) ?? -Infinity, lastUserEnterAt.get(sessionId) ?? -Infinity);
+    if (enteredAt >= idleObservedAt) {
+      // Publish idle but retain the normal settle window for an Enter newer
+      // than this delayed observation. Empty Enter needs no later PID event.
+      unconfirmedEnterAt.set(sessionId, enteredAt);
+      return;
+    }
+  }
   unconfirmedEnterAt.delete(sessionId);
 }
 

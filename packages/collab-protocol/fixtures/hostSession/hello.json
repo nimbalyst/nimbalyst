@@ -14,5 +14,8 @@
     "decisionKinds": [
       "askUserQuestion"
     ]
-  }
+  },
+  "accepts": [
+    "devices.v1"
+  ]
 }

@@ -303,7 +303,7 @@ function renderMessage(msg: TranscriptViewMessage, workspacePath: string): strin
   const isUser = msg.type === 'user_message';
   const roleClass = isUser ? 'user' : 'assistant';
   const sender = transcriptPromptSenderLabel(msg);
-  const avatarLabel = sender ? (msg.mcpApp ? 'M' : 'W') : isUser ? 'U' : 'A';
+  const avatarLabel = sender ? (msg.promptActor === 'agent' ? 'S' : msg.mcpApp ? 'M' : 'W') : isUser ? 'U' : 'A';
   const senderLabel = sender
     ? `<span class="message-sender">${escapeHtml(sender)}</span>`
     : '';

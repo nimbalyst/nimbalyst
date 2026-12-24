@@ -142,6 +142,7 @@ describe('buildClaudeCodeSystemPrompt', () => {
     expect(prompt).toContain('[Label](relative/path/file.ext "width=1000 height=650")');
     expect(prompt).toContain('Never use the legacy `{mockup:...}` image-attribute syntax');
     expect(prompt).not.toContain('](screenshot.png){mockup:');
+    expect(prompt).toContain('"preview=embed")');
   });
 
   // Context-size regression gate (NIM-1988): the addendum is injected into every

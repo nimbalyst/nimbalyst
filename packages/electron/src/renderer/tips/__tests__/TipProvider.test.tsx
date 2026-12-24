@@ -197,6 +197,36 @@ describe('TipProvider', () => {
     expect(second).not.toBe(first);
   });
 
+  it('retires the GitHub star tip on decline and keeps it out of Next browsing', async () => {
+    store.set(walkthroughStateAtom, { enabled: true, completed: [], dismissed: [], history: {} });
+    store.set(activeTipIdAtom, 'tip-github-star');
+
+    render(
+      <JotaiProvider store={store as any}>
+        <InlineTipDisplay />
+      </JotaiProvider>
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'No thanks' }));
+    });
+
+    expect((window as any).electronAPI.invoke).toHaveBeenCalledWith('walkthroughs:mark-completed', 'tip-github-star', 1);
+    expect(store.get(walkthroughStateAtom)?.completed).toContain('tip-github-star');
+    expect(store.get(activeTipIdAtom)).toBeNull();
+
+    // Walk the whole Next cycle: a tip for loyal users is never browsed to.
+    await act(async () => {
+      store.set(activeTipIdAtom, 'tip-quick-open');
+    });
+    for (let i = 0; i < 60; i++) {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Next tip' }));
+      });
+      expect(store.get(activeTipIdAtom)).not.toBe('tip-github-star');
+    }
+  });
+
   it('keeps a plain-prompt tip button in a session without slash commands and drops a slash-command one', async () => {
     const onInsertPrompt = vi.fn();
     store.set(activeTipIdAtom, 'tip-mockup-discover');

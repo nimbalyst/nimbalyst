@@ -1,0 +1,21 @@
+{
+  "type": "reply",
+  "reqId": "r40",
+  "ok": true,
+  "result": {
+    "hostId": "host_1",
+    "hostName": "devbox",
+    "noisePublicKey": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY",
+    "fingerprint": "AAAA-AAAA-AAAA-AAA6",
+    "signingPublicKey": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+    "signingFingerprint": "AAAA-AAAA-AAAA-AAA7",
+    "keyId": "08080808080808080808080808080808",
+    "bindingSignature": "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQ",
+    "relay": {
+      "on": true,
+      "origin": "https://relay.example.test",
+      "state": "stopped",
+      "detail": "relay-key.json is missing."
+    }
+  }
+}

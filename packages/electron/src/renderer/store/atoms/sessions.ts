@@ -1065,6 +1065,14 @@ export const sessionCurrentTodosAtom = atomFamily((sessionId: string) =>
   })
 );
 
+/** For a session another project's agent started with ask_project: that project's name. */
+export const sessionAskedByProjectAtom = atomFamily((sessionId: string) =>
+  atom((get) => {
+    const ask = get(sessionStoreAtom(sessionId))?.metadata?.projectAsk as { sourceProjectName?: unknown } | undefined;
+    return typeof ask?.sourceProjectName === 'string' ? ask.sourceProjectName : null;
+  })
+);
+
 export const sessionWorktreePathAtom = atomFamily((sessionId: string) =>
   atom((get) => get(sessionStoreAtom(sessionId))?.worktreePath ?? null)
 );

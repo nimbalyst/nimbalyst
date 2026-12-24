@@ -14,17 +14,33 @@
 
 import { app, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { safeHandle } from '../../utils/ipcRegistry';
-import { getHostConnections } from './service';
-import { setDevSshProgram } from './devSshProgram';
+import { getHostConnections, getHostSetup, hostListProblem } from './service';
+import { setDevSetupPackage, setDevSshProgram } from './devSshProgram';
 import { hostListExists } from './lifecycle';
 import type { HostPromptOptions } from '@nimbalyst/collab-protocol';
 import { answerFailure, HostConnectionsError, requestFailure, type AddHostInput, type HostSessionSnapshot, type HostView } from './HostConnections';
 import type { AddHostField } from './addHostInput';
+import type { HostSetupAction, HostSetupReply } from '../../../shared/remoteHostSetup';
 
 /** What the add form gets back: the saved host, or main's reason and the field it is about (nothing saved). */
 export type AddHostReply = { ok: true; view: HostView } | { ok: false; field?: AddHostField; message: string };
 
+/** Main's reason for the form, when it is about what was typed; any other error is thrown again. */
+function addRefusal(error: unknown): AddHostReply {
+  if (error instanceof HostConnectionsError && (error.code === 'invalidInput' || error.code === 'shutDown')) {
+    return { ok: false, ...(error.field ? { field: error.field } : {}), message: error.message };
+  }
+  throw error;
+}
+
 const EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+
+const SETUP_CHANNELS: ReadonlyArray<readonly [string, Exclude<HostSetupAction, 'start'>]> = [
+  ['remote-hosts:setup-look', 'look'],
+  ['remote-hosts:setup', 'setup'],
+  ['remote-hosts:setup-update', 'update'],
+  ['remote-hosts:setup-uninstall', 'uninstall'],
+];
 
 const connections = () => getHostConnections();
 
@@ -78,6 +94,40 @@ export async function watchHostSession(event: IpcMainInvokeEvent, sessionKey: st
   hostWatches.set(key, cleanup);
   sender.once('destroyed', cleanup);
   return { success: true };
+}
+
+/** Windows that have shown some host's session list group, each with its three page-is-gone listeners on until it closes. */
+const listWindows = new Set<number>();
+
+/**
+ * `remote-hosts:show-list`: whether this window shows a folder's group in the
+ * session list. While one does, main keeps the list fresh and sends it on
+ * `remote-hosts:sessions-changed`. A window says it once per folder however
+ * many groups it draws for it.
+ */
+export function showHostList(event: IpcMainInvokeEvent, routeId: string, folderId: string, shown: boolean): void {
+  const sender: WebContents = event.sender;
+  const watcher = String(sender.id);
+  if (!shown) { connections().hideList(routeId, watcher, folderId); return; }
+  if (sender.isDestroyed()) return;
+  connections().showList(routeId, watcher, folderId);
+  if (listWindows.has(sender.id)) return;
+  listWindows.add(sender.id);
+  // A page that crashed or was left for another one draws no group any more, and cannot say so itself.
+  const pageGone = () => connections().hideList(null, watcher);
+  sender.on('render-process-gone', pageGone);
+  sender.on('did-navigate', pageGone);
+  sender.once('destroyed', () => {
+    sender.removeListener('render-process-gone', pageGone);
+    sender.removeListener('did-navigate', pageGone);
+    listWindows.delete(sender.id);
+    pageGone();
+  });
+}
+
+/** A window asks for the host list once, when its page starts: what an earlier page in it showed is no longer shown. */
+function resetShownLists(sender: WebContents | undefined): void {
+  if (sender && listWindows.has(sender.id)) connections().hideList(null, String(sender.id));
 }
 
 /** Ends this window's host watch with this id, if there is one (pending or running). Never loads the service. */
@@ -141,27 +191,62 @@ export function registerRemoteHostHandlers(isPackaged: boolean = app.isPackaged)
       });
       return { ok: true, view };
     } catch (error) {
-      if (error instanceof HostConnectionsError && (error.code === 'invalidInput' || error.code === 'shutDown')) {
-        return { ok: false, ...(error.field ? { field: error.field } : {}), message: error.message };
-      }
-      throw error;
+      return addRefusal(error);
     }
   });
+  safeHandle('remote-hosts:add-folder', async (_event, routeId: string, input?: { path?: unknown }): Promise<AddHostReply> => {
+    try {
+      return { ok: true, view: await connections().addFolder(requireString(routeId, 'routeId'), { path: input?.path }) };
+    } catch (error) {
+      return addRefusal(error);
+    }
+  });
+  safeHandle('remote-hosts:remove-folder', async (_event, routeId: string, folderId: string) => connections().removeFolder(requireString(routeId, 'routeId'), requireString(folderId, 'folderId')));
+  safeHandle('remote-hosts:list-problem', async () => (hostListExists() ? hostListProblem() : null));
   // Every window's session list asks this once at start. With no host list
   // file it answers without creating the service, a store or a client.
-  safeHandle('remote-hosts:list', async () => (hostListExists() ? connections().list() : []));
+  safeHandle('remote-hosts:list', async (event) => {
+    resetShownLists(event?.sender);
+    return hostListExists() ? connections().list() : [];
+  });
+  safeHandle('remote-hosts:show-list', async (event, routeId: string, folderId: string, shown: unknown) => showHostList(event, requireString(routeId, 'routeId'), requireString(folderId, 'folderId'), shown === true));
   safeHandle('remote-hosts:status', async (_event, routeId: string) => connections().status(requireString(routeId, 'routeId')));
-  safeHandle('remote-hosts:remove', async (_event, routeId: string) => connections().remove(requireString(routeId, 'routeId')));
-  safeHandle('remote-hosts:retry', async (_event, routeId: string) => connections().retry(requireString(routeId, 'routeId')));
+  // `uninstall`: the program setup put on that machine goes first, and the host stays in the list when that does not work.
+  safeHandle('remote-hosts:remove', async (_event, routeId: string, input?: { uninstall?: unknown; node?: unknown }) => {
+    const id = requireString(routeId, 'routeId');
+    if (input?.uninstall === true) {
+      const kept = await getHostSetup().uninstallFirst(id, input.node === undefined ? {} : { node: requireString(input.node, 'node') });
+      if (kept) return kept;
+    }
+    return connections().remove(id);
+  });
+  safeHandle('remote-hosts:retry', async (_event, routeId: string) => {
+    const id = requireString(routeId, 'routeId');
+    // Asking to connect also asks for an installed host to be started, if the next attempt finds none running.
+    getHostSetup().onRetry(id);
+    return connections().retry(id);
+  });
+  // Setting up the machine a route names (hostSetup.ts). Each answers as soon as the action has started
+  // (`HostSetupReply`); progress and outcome come on `remote-hosts:setup-changed` and from `setup-state`.
+  safeHandle('remote-hosts:setup-state', async (_event, routeId: string) => getHostSetup().state(requireString(routeId, 'routeId')));
+  for (const [channel, action] of SETUP_CHANNELS) {
+    safeHandle(channel, async (_event, routeId: string, input?: { node?: unknown }): Promise<HostSetupReply> => {
+      const node = input?.node === undefined ? undefined : requireString(input.node, 'node');
+      return getHostSetup().act(requireString(routeId, 'routeId'), action, node === undefined ? {} : { node });
+    });
+  }
+  // The page's own look, which nobody pressed for: main says whether one is due.
+  safeHandle('remote-hosts:setup-look-by-itself', async (_event, routeId: string): Promise<boolean> => getHostSetup().lookByItself(requireString(routeId, 'routeId')));
   // The confirmation names the host the card showed; main refuses (a typed reply) if the route reaches another now.
   safeHandle('remote-hosts:confirm-replaced-host', async (_event, routeId: string, hostId: string) => connections().confirmReplacedHost(requireString(routeId, 'routeId'), requireString(hostId, 'hostId')));
-  safeHandle('remote-hosts:list-sessions', async (_event, routeId: string) => connections().listSessions(requireString(routeId, 'routeId')));
+  safeHandle('remote-hosts:list-sessions', async (_event, routeId: string, folderId: string) => connections().listSessions(requireString(routeId, 'routeId'), requireString(folderId, 'folderId')));
   safeHandle('remote-hosts:list-providers', async (_event, routeId: string) => connections().listProviders(requireString(routeId, 'routeId')));
-  safeHandle('remote-hosts:create-session', async (_event, routeId: string, input: { provider?: unknown; model?: unknown; mode?: unknown; initialPrompt?: unknown; requestId?: unknown }) => {
+  safeHandle('remote-hosts:create-session', async (_event, routeId: string, input: { folderId?: unknown; provider?: unknown; model?: unknown; mode?: unknown; initialPrompt?: unknown; requestId?: unknown }) => {
     const prompt = input?.initialPrompt as { text?: unknown } | undefined;
     const requestId = typeof input?.requestId === 'string' ? input.requestId : '';
     // Failures arrive as outcomes, like a prompt's, so a later screen can tell not saved from queued.
     return connections().createSession(requireString(routeId, 'routeId'), {
+      folderId: requireString(input?.folderId, 'folderId'),
       provider: requireString(input?.provider, 'provider'),
       ...(typeof input?.model === 'string' ? { model: input.model } : {}),
       ...(input?.mode === 'planning' || input?.mode === 'agent' || input?.mode === 'auto' ? { mode: input.mode } : {}),
@@ -205,6 +290,11 @@ export function registerRemoteHostHandlers(isPackaged: boolean = app.isPackaged)
   if (!isPackaged) {
     safeHandle('remote-hosts:dev-set-ssh-program', async (_event, file: unknown) => {
       setDevSshProgram(file === null ? null : requireString(file, 'file'), app.isPackaged);
+      return { ok: true };
+    });
+    // Another package for setup to install, such as a tarball already on the remote machine. Null: the published one.
+    safeHandle('remote-hosts:dev-set-setup-package', async (_event, spec: unknown) => {
+      setDevSetupPackage(spec === null ? null : requireString(spec, 'spec'), app.isPackaged);
       return { ok: true };
     });
   }

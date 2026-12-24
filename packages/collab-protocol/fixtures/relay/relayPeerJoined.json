@@ -1,0 +1,13 @@
+{
+  "type": "relayPeerJoined",
+  "peer": {
+    "endpoint": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+    "device": "host_1",
+    "kind": "host",
+    "name": "devbox",
+    "auth": "host",
+    "keyId": "f52ebb737bfd213dfe8f379af59e0856",
+    "noiseKey": "MeAwP9ZBjS-MDni5HyLoyu0Pvkhlbc9HZ-SDT3Abj2I",
+    "connectedAt": 1797800000000
+  }
+}

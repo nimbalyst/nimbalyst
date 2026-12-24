@@ -8,7 +8,8 @@ import { useMenuTypeahead } from '../../hooks/useMenuTypeahead';
 interface EffortLevelSelectorProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
-  level: EffortLevel;
+  /** Null: nothing chosen, so the level is whatever runs the turn uses by default; shown as "Default". */
+  level: EffortLevel | null;
   onLevelChange: (level: EffortLevel) => void;
   disabled?: boolean;
   disabledTitle?: string;
@@ -34,12 +35,12 @@ export function EffortLevelSelector({ open, onOpenChange, level, onLevelChange, 
   // Show what will actually run: a session carrying a level the current model
   // cannot accept displays its clamped value rather than the stored one.
   const availableLevels = getAvailableEffortLevels(modelId);
-  const effectiveLevel = clampEffortLevel(level, modelId);
-  const currentLevel = availableLevels.find((l) => l.key === effectiveLevel) ?? EFFORT_LEVELS.find((l) => l.key === DEFAULT_EFFORT_LEVEL)!;
+  const effectiveLevel = level === null ? null : clampEffortLevel(level, modelId);
+  const currentLevel = effectiveLevel === null ? { label: 'Default' } : availableLevels.find((l) => l.key === effectiveLevel) ?? EFFORT_LEVELS.find((l) => l.key === DEFAULT_EFFORT_LEVEL)!;
 
   const setMenuRef = React.useCallback((node: HTMLDivElement | null) => {
     menu.refs.setFloating(node);
-    node?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus();
+    (node?.querySelector<HTMLButtonElement>('[aria-checked="true"]') ?? node?.querySelector<HTMLButtonElement>('button'))?.focus();
   }, [menu.refs.setFloating]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {

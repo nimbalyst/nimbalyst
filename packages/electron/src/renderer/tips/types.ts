@@ -60,6 +60,8 @@ export interface TipAction {
    * insertion handler; the button is hidden otherwise. Runs before `onClick`.
    */
   insertPrompt?: string;
+  /** Secondary action only: clicking it retires the tip, like the primary action. */
+  completesTip?: boolean;
   /** Style variant */
   variant?: 'primary' | 'secondary' | 'link';
 }
@@ -90,6 +92,11 @@ export interface TipDefinition {
   name: string;
   /** Version number - bump to re-show to users who dismissed an older version */
   version?: number;
+  /**
+   * Leaves the tip out of "Next" and "All tips", so it is only seen when its
+   * condition picks it. For requests aimed at a specific group of users.
+   */
+  excludeFromBrowsing?: boolean;
   /** Trigger conditions */
   trigger: TipTrigger;
   /** Tip content */

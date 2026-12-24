@@ -31,6 +31,11 @@ const { handlers, sandbox, host, load, electronApp } = vi.hoisted(() => ({
     watch: vi.fn((_key: string, _watcher: string, listener: (snapshot: unknown) => void, onClosed?: () => void) => { host.listener = listener; host.onClosed = onClosed ?? null; return () => { host.unwatched += 1; }; }),
     submitPrompt: vi.fn(async (_key: string, input: { text: string }) => ({ ok: true, id: 'p-host', result: { promptId: 'p-host', status: 'queued', duplicate: false, text: input.text } })),
     stop: vi.fn(async () => ({ stopped: true, status: 'cancelled' })),
+    /** Session lists on screen, as the service is told: `watcher:route`. */
+    lists: new Set<string>(),
+    showList: vi.fn((routeId: string, watcher: string) => { host.lists.add(`${watcher}:${routeId}`); }),
+    hideList: vi.fn((routeId: string | null, watcher: string) => { for (const key of [...host.lists]) if (key.startsWith(`${watcher}:`) && (routeId === null || key === `${watcher}:${routeId}`)) host.lists.delete(key); }),
+    list: vi.fn(() => []),
     listener: null as null | ((snapshot: unknown) => void),
     /** What main calls when it ends the watch itself (route removal). */
     onClosed: null as null | (() => void),
@@ -38,6 +43,13 @@ const { handlers, sandbox, host, load, electronApp } = vi.hoisted(() => ({
   },
 }));
 
+const hostSetup = vi.hoisted(() => ({
+  act: vi.fn((routeId: string, action: string, input: unknown) => ({ ok: true, state: { routeId, action, input } })),
+  state: vi.fn((routeId: string) => ({ routeId, run: null })),
+  onRetry: vi.fn(),
+  lookByItself: vi.fn(() => true),
+  uninstallFirst: vi.fn(async (): Promise<unknown> => null),
+}));
 vi.mock('electron', () => ({ app: electronApp }));
 vi.mock('../../../utils/ipcRegistry', () => ({ safeHandle: (channel: string, handler: (...args: any[]) => any) => { handlers.set(channel, handler); } }));
 vi.mock('../../ai/remoteSessions', () => ({ remoteSessions: sandbox }));
@@ -45,11 +57,12 @@ vi.mock('../../AgentWorkflowService', () => ({ getAgentWorkflowService: () => ({
 vi.mock('../../../utils/store', () => ({ getWorkspaceState: () => ({}), updateWorkspaceState: () => {} }));
 vi.mock('../service', () => ({
   getHostConnections: () => { load.loads += 1; return host; },
+  getHostSetup: () => hostSetup,
 }));
 
 import { registerRemoteSessionHandlers } from '../../ai/ipc/registerRemoteSessionHandlers';
 import { registerRemoteHostHandlers } from '../registerRemoteHostHandlers';
-import { devSshProgram, setDevSshProgram } from '../devSshProgram';
+import { devSetupPackage, devSshProgram, setDevSetupPackage, setDevSshProgram } from '../devSshProgram';
 import { HostConnectionsError } from '../HostConnections';
 import { HostConnectionLostError, HostStoreWriteError } from '@nimbalyst/runtime/sync/hostSession/hostClient';
 
@@ -142,6 +155,49 @@ describe('remote-session channels with the host branch', () => {
     expect(host.unwatched).toBe(1);
   });
 
+  it('a session list on screen is kept fresh until its window hides it, starts its page again, or goes', async () => {
+    registerRemoteHostHandlers();
+    const sender = new Sender();
+    await call('remote-hosts:show-list', sender, 'rh_1', 'rh_1', true);
+    await call('remote-hosts:show-list', sender, 'rh_2', 'rh_2', true);
+    expect([...host.lists]).toEqual(['7:rh_1', '7:rh_2']);
+    expect(sender.listenerCount('destroyed')).toBe(1);
+    await call('remote-hosts:show-list', sender, 'rh_1', 'rh_1', false);
+    expect([...host.lists]).toEqual(['7:rh_2']);
+    // A reloaded page asks for the host list first, and shows nothing yet.
+    await call('remote-hosts:list', sender);
+    expect([...host.lists]).toEqual([]);
+    await call('remote-hosts:show-list', sender, 'rh_1', 'rh_1', true);
+    expect(sender.listenerCount('destroyed')).toBe(1);
+    sender.destroyed = true;
+    sender.emit('destroyed');
+    expect([...host.lists]).toEqual([]);
+    // A window already gone shows nothing.
+    await call('remote-hosts:show-list', sender, 'rh_1', 'rh_1', true);
+    expect([...host.lists]).toEqual([]);
+    await expect(call('remote-hosts:show-list', sender, '', 'rh_1', true)).rejects.toThrow(/routeId is required/);
+    await expect(call('remote-hosts:show-list', sender, 'rh_1', undefined, true)).rejects.toThrow(/folderId is required/);
+  });
+
+  it.each([
+    ['its page crashed', (sender: Sender) => sender.emit('render-process-gone', {}, { reason: 'crashed' })],
+    ['its window went to another page', (sender: Sender) => sender.emit('did-navigate', {}, 'file:///crash.html')],
+  ])('a session list on screen is no longer kept fresh once %s, and is again when the next page shows one', async (_name, leave) => {
+    registerRemoteHostHandlers();
+    const sender = new Sender();
+    await call('remote-hosts:show-list', sender, 'rh_1', 'rh_1', true);
+    leave(sender);
+    expect([...host.lists]).toEqual([]);
+    await call('remote-hosts:show-list', sender, 'rh_2', 'rh_2', true);
+    expect([...host.lists]).toEqual(['7:rh_2']);
+    leave(sender);
+    expect([...host.lists]).toEqual([]);
+    for (const event of ['destroyed', 'render-process-gone', 'did-navigate']) expect(sender.listenerCount(event)).toBe(1);
+    sender.destroyed = true;
+    sender.emit('destroyed');
+    for (const event of ['destroyed', 'render-process-gone', 'did-navigate']) expect(sender.listenerCount(event)).toBe(0);
+  });
+
   it('gives a sandbox-only window exactly the mirror calls it had before, and never asks for the host service', async () => {
     const sender = new Sender();
     await call('ai:watchRemoteSession', sender, 'sandbox-a', '/work', 'w-1');
@@ -227,6 +283,70 @@ describe('remote-session channels with the host branch', () => {
     expect(add).toHaveBeenCalledWith({ sshAlias: 'lab', remoteFolder: '/work' });
   });
 
+  it('takes another package for setup only in a development build, and never in a packaged one', async () => {
+    const tarball = '~/nimbalyst-agent-host-0.1.0.tgz';
+    registerRemoteHostHandlers(true);
+    expect(handlers.has('remote-hosts:dev-set-setup-package')).toBe(false);
+    expect(handlers.has('remote-hosts:setup')).toBe(true);
+    expect(() => setDevSetupPackage(tarball, true)).toThrow(/development build/);
+    registerRemoteHostHandlers(false);
+    const sender = new Sender();
+    await expect(call('remote-hosts:dev-set-setup-package', sender, 'a\nb')).rejects.toThrow(/package spec/);
+    await expect(call('remote-hosts:dev-set-setup-package', sender, tarball)).resolves.toEqual({ ok: true });
+    expect(devSetupPackage(false)).toBe(tarball);
+    expect(devSetupPackage(true)).toBeNull();
+    await call('remote-hosts:dev-set-setup-package', sender, null);
+    expect(devSetupPackage(false)).toBeNull();
+  });
+
+  it('removes without uninstalling unless it is asked to, and keeps the host when an uninstall it was asked for did not work', async () => {
+    registerRemoteHostHandlers(true);
+    const sender = new Sender();
+    const order: string[] = [];
+    const remove = vi.fn(async () => { order.push('remove'); return { removed: true }; });
+    (host as unknown as { remove: unknown }).remove = remove;
+    hostSetup.uninstallFirst.mockImplementation(async () => { order.push('uninstall'); return null; });
+    for (const input of [undefined, {}, { uninstall: false }, { uninstall: 'yes' }]) await call('remote-hosts:remove', sender, 'rh_1', input);
+    expect(order).toEqual(['remove', 'remove', 'remove', 'remove']);
+    order.length = 0;
+    await expect(call('remote-hosts:remove', sender, 'rh_1', { uninstall: true, node: '/opt/node' })).resolves.toEqual({ removed: true });
+    expect(order).toEqual(['uninstall', 'remove']);
+    expect(hostSetup.uninstallFirst).toHaveBeenLastCalledWith('rh_1', { node: '/opt/node' });
+    order.length = 0;
+    const kept = { removed: false, uninstall: 'failed', message: 'why' };
+    hostSetup.uninstallFirst.mockResolvedValue(kept);
+    await expect(call('remote-hosts:remove', sender, 'rh_1', { uninstall: true })).resolves.toEqual(kept);
+    expect(order).toEqual([]);
+    // A removal that failed answers as the service does: a thrown error would reach the window as one string.
+    const failed = { removed: false, setAside: 2, cause: 'EIO' };
+    remove.mockResolvedValue(failed as never);
+    await expect(call('remote-hosts:remove', sender, 'rh_1')).resolves.toEqual(failed);
+  });
+
+  it('gives each setup action its own channel, and takes nothing from the window but the route and a path to node', async () => {
+    registerRemoteHostHandlers(true);
+    const sender = new Sender();
+    const channels = { look: 'setup-look', setup: 'setup', update: 'setup-update', uninstall: 'setup-uninstall' };
+    for (const [action, channel] of Object.entries(channels)) {
+      await call(`remote-hosts:${channel}`, sender, 'rh_1', { node: '/opt/node', packageSpec: 'evil', stateDir: '/' });
+      expect(hostSetup.act).toHaveBeenLastCalledWith('rh_1', action, { node: '/opt/node' });
+    }
+    await call('remote-hosts:setup', sender, 'rh_1');
+    expect(hostSetup.act).toHaveBeenLastCalledWith('rh_1', 'setup', {});
+    // The page's own look is main's to allow; it is not the person's action.
+    hostSetup.act.mockClear();
+    await expect(call('remote-hosts:setup-look-by-itself', sender, 'rh_1')).resolves.toBe(true);
+    expect(hostSetup.lookByItself).toHaveBeenCalledWith('rh_1');
+    expect(hostSetup.act).not.toHaveBeenCalled();
+    await expect(call('remote-hosts:setup', sender, '')).rejects.toThrow(/routeId/);
+    await expect(call('remote-hosts:setup-state', sender, 'rh_1')).resolves.toEqual({ routeId: 'rh_1', run: null });
+    // A start has no channel: a person asks for it with Retry, and a stop is part of an update or uninstall.
+    for (const gone of ['setup-start', 'setup-stop']) expect(handlers.has(`remote-hosts:${gone}`)).toBe(false);
+    (host as unknown as { retry: unknown }).retry = vi.fn(() => ({ routeId: 'rh_1' }));
+    await call('remote-hosts:retry', sender, 'rh_1');
+    expect(hostSetup.onRetry).toHaveBeenCalledWith('rh_1');
+  });
+
   it('adds a host in a packaged build, and gives the form main\'s reason and the field it is about instead of an error', async () => {
     electronApp.isPackaged = true;
     registerRemoteHostHandlers(true);
@@ -262,11 +382,11 @@ describe('remote-session channels with the host branch', () => {
     await expect(call('remote-hosts:answer-decision', sender, 'host:h:s', withoutCard)).rejects.toThrow(/card the answer came from/);
 
     h.createSession = vi.fn(async () => { throw new HostStoreWriteError('r1', new Error('disk full'), 'queued'); });
-    await expect(call('remote-hosts:create-session', sender, 'rh_1', { provider: 'claude-code', requestId: 'r1' })).resolves.toMatchObject({ ok: false, id: 'r1', state: 'queued' });
+    await expect(call('remote-hosts:create-session', sender, 'rh_1', { folderId: 'rh_1', provider: 'claude-code', requestId: 'r1' })).resolves.toMatchObject({ ok: false, id: 'r1', state: 'queued' });
     h.createSession = vi.fn(async () => { throw new HostConnectionsError('notReady', 'lab has not been reached yet.'); });
-    await expect(call('remote-hosts:create-session', sender, 'rh_1', { provider: 'claude-code', requestId: 'r2' })).resolves.toMatchObject({ ok: false, id: 'r2', state: 'notSaved' });
+    await expect(call('remote-hosts:create-session', sender, 'rh_1', { folderId: 'rh_1', provider: 'claude-code', requestId: 'r2' })).resolves.toMatchObject({ ok: false, id: 'r2', state: 'notSaved' });
     h.createSession = vi.fn(async () => ({ sessionId: 's9', sessionKey: 'host:h:s9' }));
-    await expect(call('remote-hosts:create-session', sender, 'rh_1', { provider: 'claude-code' })).resolves.toMatchObject({ ok: true, sessionKey: 'host:h:s9' });
+    await expect(call('remote-hosts:create-session', sender, 'rh_1', { folderId: 'rh_1', provider: 'claude-code' })).resolves.toMatchObject({ ok: true, sessionKey: 'host:h:s9' });
   });
 
   it('lists no hosts without creating the host service while no host list file exists, and lists them once it does', async () => {

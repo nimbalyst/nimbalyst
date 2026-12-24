@@ -1,0 +1,30 @@
+{
+  "type": "relayReady",
+  "v": 1,
+  "endpoint": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+  "peers": [
+    {
+      "endpoint": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "device": "host_1",
+      "kind": "host",
+      "name": "devbox",
+      "auth": "host",
+      "keyId": "f52ebb737bfd213dfe8f379af59e0856",
+      "noiseKey": "MeAwP9ZBjS-MDni5HyLoyu0Pvkhlbc9HZ-SDT3Abj2I",
+      "connectedAt": 1797800000000
+    },
+    {
+      "endpoint": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+      "device": "phone-1",
+      "kind": "mobile",
+      "name": "",
+      "auth": "user",
+      "connectedAt": 1797800000500
+    }
+  ],
+  "limits": {
+    "maxFrameBytes": 65571,
+    "messagesPerMinute": 6000,
+    "bytesPerMinute": 419430400
+  }
+}

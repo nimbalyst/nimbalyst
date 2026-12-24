@@ -36,11 +36,13 @@
   "dependencies": {
     "@nimbalyst/runtime": "workspace:*",
     "better-sqlite3": "13.0.3",
-    "uuid": "^14.0.0"
+    "uuid": "^14.0.0",
+    "ws": "^8.19.0"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^20.0.0",
+    "@types/ws": "^8.18.1",
     "typescript": "^6.0.3"
   }
 }

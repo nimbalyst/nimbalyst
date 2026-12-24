@@ -28,7 +28,8 @@ describe('buildPromptMarkers', () => {
       }, JSON.stringify({ answers: { 'Which layout?': 'Grid' } })),
       msg({ type: 'assistant_message', text: 'Going with grid' }),
       msg({ type: 'user_message', text: '[Resuming after answering a question] go', promptActor: 'human' }),
-      msg({ type: 'user_message', text: 'Child finished', promptActor: 'agent' }),
+      msg({ type: 'user_message', text: 'Child finished', promptActor: 'agent',
+        agentSession: { sessionId: 'child-1', title: 'Fix the menu' } }),
       msg({ type: 'user_message', text: 'Selected blue', promptActor: 'extension',
         extensionWidget: { extensionId: 'com.test.colors', toolCallId: 'call-1' } }),
       msg({ type: 'user_message', text: 'system nudge', promptActor: 'system' }),
@@ -53,6 +54,7 @@ describe('buildPromptMarkers', () => {
       ['prompt', 2, 'Thanks', undefined, 10],
     ]);
     expect(markers.find(marker => marker.kind === 'widgetPrompt')?.senderLabel).toBe('From com.test.colors widget');
+    expect(markers.find(marker => marker.kind === 'agentPrompt')?.senderLabel).toBe('From Fix the menu');
     expect(new Set(markers.map(m => m.id)).size).toBe(markers.length);
   });
 

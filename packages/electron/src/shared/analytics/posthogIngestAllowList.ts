@@ -241,6 +241,9 @@ export const SDK_DISABLED_AT_CLIENT = [
  * here burning client CPU to produce something nobody receives.
  */
 export const INTENTIONALLY_DROPPED = [
+  // Read in UserCurrent.
+  'remote_host_list_migration',
+  'remote_host_list_opened',
   'account_deletion_completed',
   'account_deletion_confirmed',
   'account_deletion_failed',

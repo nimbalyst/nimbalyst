@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
+import { laterPromises, wordProblems } from './cardWords';
 import {
   deriveHostOutbox,
   EMPTY_HOST_INTENTS,
@@ -9,7 +10,11 @@ import {
   type HostOutboxEntryView,
   type HostOutboxSnapshotPart,
   type HostQueueOutcome,
+  type HostStripAction,
+  hostActionOutcomeText,
 } from '../hostSessionOutbox';
+import { hostFailureSentence, type HostRequestFailure } from '../hostRequestWords';
+import { HOST_CONTROLS, reasonGiven } from '../../../../shared/remoteHostSentences';
 
 /**
  * The composer's outbox model for a host session. Deterministic cases for
@@ -23,14 +28,14 @@ const fail = (id: string, state: Extract<HostQueueOutcome, { ok: false }>['state
 function run(events: HostIntentEvent[], from: HostIntentsState = EMPTY_HOST_INTENTS) {
   let state = from;
   const cleared: string[] = [];
-  let composerError: string | undefined;
+  let composerFailure: HostRequestFailure | undefined;
   for (const event of events) {
     const result = reduceHostIntents(state, event);
     state = result.state;
     cleared.push(...result.clearComposer);
-    if (result.composerError) composerError = result.composerError;
+    if (result.composerFailure) composerFailure = result.composerFailure;
   }
-  return { state, cleared, composerError };
+  return { state, cleared, composerFailure };
 }
 
 describe('host session outbox: rules', () => {
@@ -61,13 +66,13 @@ describe('host session outbox: rules', () => {
     // Recorded by the host (in its queue) counts as done too.
     const recorded = run([{ type: 'submit', id: 'p2', text: 'two' }, { type: 'snapshot', view: snap([], { recordedIds: ['p2'] }) }, { type: 'outcome', via: 'send', outcome: fail('p2', 'notSaved') }]);
     expect(recorded.cleared).toEqual(['p2']);
-    expect(recorded.composerError).toBeUndefined();
+    expect(recorded.composerFailure).toBeUndefined();
     expect(deriveHostOutbox(recorded.state, snap([]), 'lab').items).toEqual([]);
   });
 
   it('3: not saved keeps the text in the composer; queued clears it and shows it waiting; unverified clears it and is never a fresh send', () => {
     const notSaved = run([{ type: 'submit', id: 'p1', text: 'one' }, { type: 'outcome', via: 'send', outcome: fail('p1', 'notSaved') }]);
-    expect(notSaved).toMatchObject({ cleared: [], composerError: 'notSaved for p1' });
+    expect(notSaved).toMatchObject({ cleared: [], composerFailure: { state: 'notSaved', cause: 'notSaved for p1' } });
     expect(notSaved.state.intents).toEqual([]);
 
     const queued = run([{ type: 'submit', id: 'p1', text: 'one' }, { type: 'outcome', via: 'send', outcome: fail('p1', 'queued') }]);
@@ -90,12 +95,126 @@ describe('host session outbox: rules', () => {
     expect(deriveHostOutbox(out.state, snap([]), 'lab').sending).toBe(true);
     const saved = run([{ type: 'snapshot', view: snap([entry('p1')]) }, { type: 'outcome', via: 'send', outcome: fail('p1', 'notSaved') }], out.state);
     expect(saved.cleared).toEqual(['p1']);
-    expect(saved.composerError).toBeUndefined();
+    expect(saved.composerFailure).toBeUndefined();
   });
 
   it('shows outbox entries this window did not send, with actions only when they wait for the person', () => {
     const shown = deriveHostOutbox(EMPTY_HOST_INTENTS, snap([entry('a'), { ...entry('b', 'refused'), op: 'answerDecision' }]), 'lab');
     expect(shown.items.map((i) => [i.id, i.status, i.actions])).toEqual([['a', 'waiting', []], ['b', 'needsPerson', ['sendAgain', 'checkStatus']]]);
+  });
+
+  it('an action in flight says so in place of its own button, the other one stays offered, and both wait from the reply until main\'s publication after it', () => {
+    const waiting = entry('b', 'needsUser');
+    const view = (e: HostOutboxEntryView, pubSeq: number) => snap([e], { pubSeq, connectionReady: true });
+    const shown = (state: HostIntentsState, e: HostOutboxEntryView, pubSeq: number) => deriveHostOutbox(state, view(e, pubSeq), 'lab').items.map((i) => [(i.busy ?? []).map((b) => b.label), i.actions]);
+    for (const from of [run([{ type: 'snapshot', view: view(waiting, 4) }]).state, run([{ type: 'submit', id: 'b', text: 'mine' }, { type: 'snapshot', view: view(waiting, 4) }]).state]) {
+      const sending = run([{ type: 'act', id: 'b', action: 'sendAgain' }], from).state;
+      expect(shown(sending, waiting, 4)).toEqual([[['Sending again…'], ['checkStatus']]]);
+      expect(shown(run([{ type: 'act', id: 'b', action: 'checkStatus' }], from).state, waiting, 4)).toEqual([[['Checking…'], ['sendAgain']]]);
+      // Both out: each ends with its own reply.
+      const both = run([{ type: 'act', id: 'b', action: 'checkStatus' }], sending).state;
+      expect(shown(both, waiting, 4)).toEqual([[['Sending again…', 'Checking…'], []]]);
+      expect(shown(run([{ type: 'rejected', id: 'b', via: 'action', action: 'checkStatus', message: 'x' }], both).state, waiting, 4)).toEqual([[['Sending again…'], ['checkStatus']]]);
+      // The client is sending it: still in flight. It gave up, or the connection went: what the entry says now, with what can be done.
+      const pending = { ...entry('b'), active: true, wasSent: true };
+      expect(shown(run([{ type: 'snapshot', view: view(pending, 5) }], sending).state, pending, 5)).toEqual([[['Sending again…'], []]]);
+      const idle = { ...pending, active: false };
+      for (const action of ['sendAgain', 'checkStatus'] as const) {
+        expect(shown(run([{ type: 'act', id: 'b', action }, { type: 'snapshot', view: view(idle, 6) }], from).state, idle, 6), action).toEqual([[[], ['sendAgain', 'checkStatus']]]);
+      }
+      // A call that throws ends it.
+      expect(shown(run([{ type: 'rejected', id: 'b', via: 'action', message: 'x' }], sending).state, waiting, 4)).toEqual([[[], ['sendAgain', 'checkStatus']]]);
+      // An unwatched view starts from main's next publication.
+      expect(run([{ type: 'unwatch' }], sending).state.running).toEqual([]);
+    }
+    // Between the reply and the publication built after it the action is still what is happening.
+    const replied = run([{ type: 'snapshot', view: view(waiting, 4) }, { type: 'act', id: 'b', action: 'checkStatus' }, { type: 'outcome', via: 'action', outcome: { ok: true, id: 'b', afterPubSeq: 4 } }]).state;
+    expect(shown(replied, waiting, 4)).toEqual([[['Checking…'], []]]);
+    expect(shown(run([{ type: 'snapshot', view: view(waiting, 5) }], replied).state, waiting, 5)).toEqual([[[], ['sendAgain', 'checkStatus']]]);
+  });
+
+  it('what a finished action came to stays while its entry is as it was then, and goes once a later publication shows the entry changed or gone', () => {
+    const view = (outbox: HostOutboxEntryView[] | null, pubSeq: number) => ({ type: 'snapshot' as const, view: snap(outbox, { pubSeq, connectionReady: true }) });
+    const waiting = entry('b', 'needsUser');
+    const pending = { ...entry('b'), active: false, wasSent: true };
+    const act = { type: 'act' as const, id: 'b', action: 'sendAgain' as HostStripAction };
+    const came = (state: Extract<HostQueueOutcome, { ok: false }>['state']) => ({ type: 'outcome' as const, via: 'action' as const, action: act.action, outcome: { ...fail('b', state), afterPubSeq: 4 } });
+    const text = (events: HostIntentEvent[]) => hostActionOutcomeText(run([view([waiting], 4), act, ...events]).state, 'lab');
+
+    expect(text([came('queued')])).toContain('not sent');
+    // The publication after the reply shows what the call left; the same again changes nothing.
+    expect(text([came('queued'), view([pending], 5), view([pending], 6)])).toContain('not sent');
+    // One main cannot read says nothing about the entry.
+    expect(text([came('queued'), view([pending], 5), view(null, 6)])).toContain('not sent');
+    // Now it is being sent, waits for the person, or is gone: the strip speaks.
+    for (const later of [[{ ...pending, active: true }], [waiting], []]) expect(text([came('queued'), view([pending], 5), view(later, 6)])).toBeNull();
+    expect(text([came('queued'), view([], 5)])).toBeNull();
+    // That publication came first.
+    expect(text([view([], 5), came('queued')])).toBeNull();
+    expect(text([view([pending], 5), came('queued'), view([{ ...pending, active: true }], 6)])).toBeNull();
+    // A refusal for good is why the entry went: it stays until the person does something else.
+    expect(text([came('failed'), view([], 5), view([], 6)])).toContain('not accepted');
+    expect(text([came('failed'), view([], 5), { type: 'submit', id: 'n', text: 'next' }])).toBeNull();
+    // A call that threw: what the person saw when it did is the baseline.
+    const threw = { type: 'rejected' as const, id: 'b', via: 'action' as const, action: act.action, message: 'gone' };
+    expect(text([threw, view([waiting], 5)])).toContain('could not tell');
+    expect(text([threw, view([pending], 5)])).toBeNull();
+    // Another action, and one that worked, start over.
+    expect(text([threw, act])).toBeNull();
+    expect(text([threw, { type: 'outcome', via: 'action', action: act.action, outcome: { ok: true, id: 'b', afterPubSeq: 4 } }])).toBeNull();
+    // Why a prompt's own send failed goes too once its entry is listed: the entry says what it is.
+    const sent = run([{ type: 'submit', id: 'p', text: 'one' }, { type: 'outcome', via: 'send', outcome: { ...fail('p', 'queued'), afterPubSeq: 4 } }, view([entry('p')], 5)]).state;
+    expect(sent.intents[0].failure).toBeUndefined();
+  });
+
+  it('no sentence about a finished call promises anything about later, and one that threw never says it did not happen', () => {
+    const states = ['needsUser', 'notConfirmed', 'refused', 'hostReplaced', 'notSaved', 'queued', 'unchanged', 'unverified', 'outboxFull', 'closed', 'failed', 'threw'] as const;
+    for (const state of states) {
+      const said = hostFailureSentence({ state }, 'This prompt', 'lab');
+      expect(laterPromises(said, null), state).toEqual([]);
+      expect(said, state).not.toMatch(/your decision|again|\b(?:is|are|has)\b/);
+    }
+    expect(hostFailureSentence({ state: 'threw' }, 'This prompt', 'lab')).toMatch(/could not tell whether/);
+    const unverified = deriveHostOutbox(run([{ type: 'submit', id: 'p1', text: 'one' }, { type: 'outcome', via: 'send', outcome: fail('p1', 'unverified') }]).state, snap([]), 'lab').items[0];
+    expect(unverified.label).not.toMatch(/again|by itself/);
+  });
+
+  it('a cause that names any control of the host screens is not quoted; one that only uses the word is', () => {
+    for (const label of Object.values(HOST_CONTROLS)) for (const text of [`Press ${label} on the card.`, `press ${label.toLowerCase()} first`, `${label} may help.`]) expect(reasonGiven(text), text).toBe('');
+    for (const text of ['connect ECONNREFUSED 10.0.0.2:22', 'the agent could not start a new session', 'EACCES: cannot remove /srv/x', 'spawn stopped by signal 9']) expect(reasonGiven(text)).toBe(` The reason given was: “${text}”`);
+    // A quote inside a quote stays readable as one.
+    expect(reasonGiven('it said “no”')).toBe(' The reason given was: “it said ‘no’”');
+  });
+
+  it('G22: no words of the host, the saved files or an error reach the screen as the app\'s own, and a quote naming a control is left out', () => {
+    const states = ['needsUser', 'notConfirmed', 'refused', 'hostReplaced', 'notSaved', 'queued', 'unchanged', 'unverified', 'outboxFull', 'closed', 'failed', 'threw'] as const;
+    const texts = (outcome: Extract<HostQueueOutcome, { ok: false }>, message: string) => {
+      const sent = run([{ type: 'submit', id: 'p1', text: 'one' }, { type: 'outcome', via: 'send', outcome }]);
+      const listed: HostOutboxEntryView = { ...entry('p2', 'refused'), message, refusal: { code: 'internal', message } };
+      const shown = [
+        deriveHostOutbox(sent.state, snap([listed]), 'lab'),
+        deriveHostOutbox(sent.state, snap(null, { outboxError: message }), 'lab'),
+        deriveHostOutbox(run([{ type: 'submit', id: 'p1', text: 'one' }, { type: 'rejected', id: 'p1', via: 'send', message }]).state, snap([]), 'lab'),
+      ];
+      return [
+        ...shown.flatMap((d) => [d.cannotTell ?? '', ...d.items.flatMap((i) => [i.label, i.message ?? ''])]),
+        ...(sent.composerFailure ? [hostFailureSentence(sent.composerFailure, 'This prompt', 'lab')] : []),
+        hostFailureSentence({ state: outcome.state, refusal: outcome.refusal, cause: outcome.cause }, 'This prompt', 'lab'),
+      ];
+    };
+    for (const state of states.filter((s) => s !== 'threw')) {
+      const with_ = (message: string) => texts({ ok: false, id: 'p1', state, message, cause: message, refusal: { code: 'internal', message } }, message);
+      for (const text of with_('Press Retry on the card, then Send again.')) {
+        expect(text, state).not.toMatch(/Retry|Send again|Press/);
+        expect(wordProblems({ text }, true), state).toEqual([]);
+      }
+      // Anything else is quoted, never said.
+      for (const text of with_('disk ENOSPC')) if (text.includes('ENOSPC')) expect(text, state).toMatch(/(?:lab said|The reason given was): “disk ENOSPC”/);
+    }
+    // A cause worth reading is there: a refusal with no sentence of its own, and a save that failed.
+    expect(hostFailureSentence({ state: 'refused', refusal: { code: 'internal', message: 'backend exploded' } }, 'This prompt', 'lab')).toContain('lab said: “backend exploded”');
+    expect(hostFailureSentence({ state: 'threw', cause: "Error invoking remote method 'x': HostConnectionsError: gone" }, 'This prompt', 'lab')).toContain('The reason given was: “gone”');
+    expect(hostFailureSentence({ state: 'refused', refusal: { code: 'providerNotSignedIn', message: 'whatever' } }, 'This prompt', 'lab')).not.toContain('whatever');
   });
 
   it('two actions on one entry: an older reply or a thrown call never ends the handoff the newer reply holds', () => {
@@ -244,7 +363,7 @@ describe('host session outbox: seeded sequences', () => {
       state = result.state;
       for (const id of result.clearComposer) left.add(id);
       if (composer.id && result.clearComposer.includes(composer.id)) composer = { text: '', id: null };
-      if (result.composerError && composer.id) composer = { text: composer.text, id: null };
+      if (result.composerFailure && composer.id) composer = { text: composer.text, id: null };
     };
     const show = (view: HostOutboxSnapshotPart) => {
       apply({ type: 'snapshot', view });
@@ -427,24 +546,32 @@ describe('host session status (a host that is not ready)', () => {
   it('names the reason in plain words, never reads as idle, and enables only what works in that state', async () => {
     const { hostSessionStatus } = await import('../hostSessionStatus');
     const at = (connection: Parameters<typeof hostSessionStatus>[0]['connection'], sessionStatus: 'idle' | 'running' | null = 'idle') => hostSessionStatus({ connection, label: 'devbox', sessionStatus });
-    const cases: Array<[ReturnType<typeof at>, RegExp, boolean, boolean]> = [
-      // [view, text, canSend, canStop]
-      [at({ state: 'ready' }), /^Ready on devbox$/, true, false],
-      [at({ state: 'ready' }, 'running'), /^Working on devbox$/, true, true],
-      [at({ state: 'connecting', attempt: 3, lastFailure: { code: 'hostNotRunning', message: 'Nimbalyst is not running on devbox.' } }, 'running'), /^Reconnecting to devbox: Nimbalyst is not running on devbox\. Prompts you send now wait/, true, false],
-      [at({ state: 'connecting', attempt: 1 }), /^Connecting to devbox/, true, false],
-      [at({ state: 'connecting', attempt: 2, lastFailure: { code: 'storeUnreadable', message: 'client.json could not be read' } }), /saved for devbox cannot be read, so nothing is sent until it can \(client\.json could not be read\)/, false, false],
-      [at({ state: 'unreachable', since: 0, lastFailure: { code: 'authRefused', message: 'devbox refused the key.' } }, 'running'), /^Could not reach devbox since .*devbox refused the key\./, false, false],
-      [at({ state: 'replacedHost', previousHostId: 'a', hostId: 'b' }), /now reaches a different Nimbalyst host/, false, false],
-      [at({ state: 'storeUnavailable', message: 'Another Nimbalyst window or process is using this host\'s saved state.' }), /Another Nimbalyst window/, false, false],
-      [at({ state: 'incompatible', action: 'updateHost', message: 'Update Nimbalyst on devbox.' }), /^Update Nimbalyst on devbox\.$/, false, false],
-      [at(null), /^Opening this session on devbox/, false, false],
+    const cases: Array<[Parameters<typeof at>, RegExp, boolean, boolean]> = [
+      // [connection and session status, text, canSend, canStop]
+      [[{ state: 'ready' }], /^Ready on devbox$/, true, false],
+      [[{ state: 'ready' }, 'running'], /^Working on devbox$/, true, true],
+      [[{ state: 'connecting', attempt: 3, lastFailure: { code: 'hostNotRunning', message: 'Nimbalyst is not running on devbox.' } }, 'running'], /^Reconnecting to devbox: Nimbalyst is not running on devbox\. Prompts you send now wait/, true, false],
+      [[{ state: 'connecting', attempt: 1 }], /^Connecting to devbox/, true, false],
+      [[{ state: 'connecting', attempt: 2, lastFailure: { code: 'storeUnreadable', message: 'client.json could not be read' } }], /saved for devbox could not be read.* The reason given was: “client\.json could not be read”$/, false, false],
+      [[{ state: 'unreachable', since: 0, lastFailure: { code: 'authRefused', message: 'devbox refused the key.', action: 'Run "ssh devbox" in a terminal.' } }, 'running'], /^Could not reach devbox since .*devbox refused the key\. Run "ssh devbox" in a terminal\. Showing/, false, false],
+      [[{ state: 'replacedHost', previousHostId: 'a', hostId: 'b' }], /now reaches a different Nimbalyst host/, false, false],
+      [[{ state: 'storeUnavailable', message: 'Another Nimbalyst window or process is using this host\'s saved state.' }], /Another Nimbalyst window/, false, false],
+      [[{ state: 'incompatible', action: 'updateHost', message: 'Update Nimbalyst on devbox.' }], /^Update Nimbalyst on devbox\.$/, false, false],
+      [[null], /^Opening this session on devbox/, false, false],
     ];
-    for (const [view, text, canSend, canStop] of cases) {
+    const down = { code: 'hostNotRunning', message: 'No host runs on devbox.', action: 'Start it there. Nimbalyst keeps trying.' };
+    cases.push(
+      [[{ state: 'connecting', attempt: 2, lastFailure: down }], /Nimbalyst keeps trying\./, true, false],
+      [[{ state: 'unreachable', since: 0, lastFailure: down }], /Start it there\. Showing/, false, false],
+    );
+    for (const [input, text, canSend, canStop] of cases) {
+      const [connection] = input;
+      const view = at(...input);
       expect(view.text).toMatch(text);
+      expect(laterPromises(view.text, connection?.state ?? null)).toEqual([]);
       expect([view.canSend, view.canStop], view.text).toEqual([canSend, canStop]);
       if (!/^(Ready|Working)/.test(view.text)) expect(view.tone, view.text).not.toBe('ready');
     }
-    expect(hostSessionStatus({ connection: { state: 'ready' }, label: 'devbox', sessionStatus: 'idle', unavailable: 'unknownSession' })).toMatchObject({ tone: 'problem', canSend: false, text: 'devbox does not have this session (unknownSession).' });
+    expect(hostSessionStatus({ connection: { state: 'ready' }, label: 'devbox', sessionStatus: 'idle', unavailable: 'unknownSession' })).toMatchObject({ tone: 'problem', canSend: false, text: 'devbox does not have this session.' });
   });
 });
