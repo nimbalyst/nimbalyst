@@ -191,6 +191,29 @@ describe('the installed-plugins registry on install', () => {
     expect(Object.keys(written.plugins).sort()).toEqual(['keep@market', 'newplugin@acme-newplugin']);
   });
 
+  it('keeps both records when two installs run at the same time', async () => {
+    const results = await Promise.all([install('alpha'), install('beta')]);
+
+    expect(results).toEqual([{ success: true }, { success: true }]);
+    const written = JSON.parse(fs.readFileSync(registryPath(), 'utf-8'));
+    expect(Object.keys(written.plugins).sort()).toEqual(['alpha@acme-alpha', 'beta@acme-beta']);
+  });
+
+  it('keeps an uninstall that finishes while an install is still cloning', async () => {
+    const existing = { version: 2, plugins: { 'keep@market': [{ scope: 'user', installPath: path.join(dirs.config, 'k'), version: '1.0.0' }] } };
+    fs.writeFileSync(registryPath(), JSON.stringify(existing));
+
+    const [installed, removed] = await Promise.all([
+      install('newplugin'),
+      handlers.get('claude-plugin:uninstall')!({}, { name: 'keep', source: 'market' }),
+    ]);
+
+    expect(installed).toEqual({ success: true });
+    expect(removed).toEqual({ success: true });
+    const written = JSON.parse(fs.readFileSync(registryPath(), 'utf-8'));
+    expect(Object.keys(written.plugins)).toEqual(['newplugin@acme-newplugin']);
+  });
+
   it('starts an empty registry when none exists yet', async () => {
     expect(await install('newplugin')).toEqual({ success: true });
 

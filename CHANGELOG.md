@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Installing two Claude Code plugins at once no longer leaves one of them missing from the installed list
 - A copy of a shared plan or decision file keeps its own text instead of being replaced by the "Moved to the team tracker" pointer
 - Dragging a file onto a folder that already holds a file with the same name no longer replaces that file
 - "Start Fresh" after a failed database start now removes the database the app opened when a custom data folder is set
