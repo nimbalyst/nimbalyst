@@ -8,7 +8,7 @@
  * and the parse error.
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { isDarkThemeAtom } from '../../../store/atoms/theme';
 import { renderMermaid, mermaidErrorMessage } from '../../../editor/plugins/MermaidPlugin/mermaidRender';
@@ -23,10 +23,14 @@ interface TranscriptMermaidBlockProps {
 type RenderState =
   | { status: 'idle' }
   | { status: 'rendering' }
-  | { status: 'rendered'; svg: string }
+  | { status: 'rendered'; svg: string; source: string; dark: boolean }
   | { status: 'error'; message: string };
 
 let renderCounter = 0;
+
+// Virtualized rows remount with source text until Mermaid finishes. Keep the
+// previous box stable without reusing SVG ids across concurrent diagrams.
+const diagramSizes = new Map<string, { width: number; height: number; dark: boolean }>();
 
 const BUTTON_CLASS =
   'rounded border border-[var(--nim-border)] bg-[var(--nim-bg)] px-2 py-0.5 text-xs text-[var(--nim-text-muted)] cursor-pointer hover:bg-[var(--nim-bg-hover)] hover:text-[var(--nim-text)] disabled:opacity-50 disabled:cursor-not-allowed';
@@ -37,6 +41,25 @@ export const TranscriptMermaidBlock: React.FC<TranscriptMermaidBlockProps> = ({ 
   const [showSource, setShowSource] = useState(false);
   const [isLargeOpen, setIsLargeOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const blockRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const block = blockRef.current;
+    if (!block || !closed || showSource || state.status === 'error') return;
+    const { width, height } = block.getBoundingClientRect();
+    if (!width) return;
+    if (state.status === 'rendered') {
+      if (state.source !== source || state.dark !== isDark) return;
+      diagramSizes.delete(source);
+      if (diagramSizes.size >= 64) diagramSizes.delete(diagramSizes.keys().next().value!);
+      diagramSizes.set(source, { width, height, dark: isDark });
+      return;
+    }
+    const size = diagramSizes.get(source);
+    if (!size || size.width !== width || size.dark !== isDark) return;
+    block.style.height = `${size.height}px`;
+    return () => { block.style.height = ''; };
+  }, [source, closed, isDark, showSource, state]);
 
   useEffect(() => {
     if (!closed) {
@@ -48,7 +71,7 @@ export const TranscriptMermaidBlock: React.FC<TranscriptMermaidBlockProps> = ({ 
     const elementId = `transcript_mermaid_${++renderCounter}`;
     renderMermaid(elementId, source, isDark, containerRef.current)
       .then(({ svg }) => {
-        if (!cancelled) setState({ status: 'rendered', svg });
+        if (!cancelled) setState({ status: 'rendered', svg, source, dark: isDark });
       })
       .catch((err) => {
         if (!cancelled) setState({ status: 'error', message: mermaidErrorMessage(err) });
@@ -63,6 +86,7 @@ export const TranscriptMermaidBlock: React.FC<TranscriptMermaidBlockProps> = ({ 
 
   return (
     <div
+      ref={blockRef}
       className="transcript-mermaid-block my-2 overflow-hidden rounded-md border border-[var(--nim-border)] bg-[var(--nim-bg)]"
       data-testid="transcript-mermaid-block"
       data-state={closed ? state.status : 'streaming'}

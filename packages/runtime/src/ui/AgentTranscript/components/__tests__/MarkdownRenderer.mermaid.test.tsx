@@ -28,6 +28,32 @@ describe('MarkdownRenderer mermaid fences (#1904)', () => {
     expect(screen.getByTestId('transcript-mermaid-source').textContent).toBe('graph TD\nA-->B');
   });
 
+  it('holds the last height on remount only for the same diagram width until the new render finishes', async () => {
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect');
+    const diagram = CLOSED.replace('A-->B', 'Remount-->Test');
+    const block = () => screen.getByTestId('transcript-mermaid-block');
+    try {
+      measure.mockReturnValue(new DOMRect(0, 0, 400, 123.5));
+      renderMermaid.mockResolvedValue({ svg: '<svg></svg>' });
+      const first = render(<MarkdownRenderer content={diagram} />);
+      await act(async () => {});
+      first.unmount();
+
+      const second = render(<MarkdownRenderer content={diagram} />);
+      expect(block().style.height).toBe('123.5px');
+      await act(async () => {});
+      expect(block().style.height).toBe('');
+      second.unmount();
+
+      measure.mockReturnValue(new DOMRect(0, 0, 480, 100));
+      render(<MarkdownRenderer content={diagram} />);
+      expect(block().style.height).toBe('');
+      await act(async () => {});
+    } finally {
+      measure.mockRestore();
+    }
+  });
+
   it('opens the drawn diagram larger', async () => {
     renderMermaid.mockResolvedValue({ svg: '<svg data-testid="drawn"></svg>' });
     render(<MarkdownRenderer content={CLOSED} />);
