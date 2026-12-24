@@ -1,5 +1,6 @@
 package com.nimbalyst.app.documents
 
+import android.util.Log
 import android.view.View
 import android.webkit.WebView
 import androidx.compose.foundation.background
@@ -59,7 +60,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nimbalyst.app.R
 import com.nimbalyst.app.ui.theme.NimbalystColors
 import com.nimbalyst.app.wiki.WikiDocuments
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private sealed interface EditorLoad {
     data object Loading : EditorLoad
@@ -108,7 +115,11 @@ internal class TeardownSaveGuard {
  *
  * [DocumentEditorScreen] decides what wraps it: a wiki page's [title] and
  * [header], [readOnly] for pages the phone must not rewrite, and [onLink] for
- * links tapped in the document.
+ * links tapped in the document. [answerOnly] opens a run sheet from the
+ * session's Overview entry: nothing in it saves except a decision block's
+ * answer, which the bundle sends as its own message and which is saved
+ * like an ordinary edit ([saveAnswer]). What it shows comes only from the
+ * stored row ([AnswerOnlyEditor]).
  *
  * An `.html` file shows as an embed of itself, never as editable markdown: it
  * is read-only, ignores remote updates and never saves. Embeds in any document
@@ -123,6 +134,7 @@ internal fun DocumentEditorContent(
     onBack: (() -> Unit)? = null,
     title: String? = null,
     readOnly: Boolean = false,
+    answerOnly: Boolean = false,
     header: (@Composable () -> Unit)? = null,
     onLink: ((href: String, title: String?) -> Unit)? = null,
 ) {
@@ -147,9 +159,18 @@ internal fun DocumentEditorContent(
     // registered once: the permission and link handler can change while the
     // editor stays open (wiki config arriving, a page turning malformed).
     val embedOnly = WikiDocuments.isEmbedOnlyFile(relativePath)
-    val canWrite by rememberUpdatedState(!readOnly && !embedOnly)
+    // Read-only wins over answer-only; an `.html` file shown as its own embed is never written.
+    val mode by rememberUpdatedState(
+        when {
+            readOnly || embedOnly -> DocumentEditMode.READ_ONLY
+            answerOnly -> DocumentEditMode.ANSWER_ONLY
+            else -> DocumentEditMode.EDITABLE
+        }
+    )
+    val canWrite by rememberUpdatedState(mode == DocumentEditMode.EDITABLE)
     val currentOnLink by rememberUpdatedState(onLink)
     val teardown = remember(projectId, relativePath) { TeardownSaveGuard() }
+    val answers = remember(projectId, relativePath) { AnswerOnlyEditor() }
 
     /** What the editor shows for this file: its text, or for an `.html` file an embed of itself. */
     suspend fun editorMarkdown(): String? =
@@ -171,12 +192,14 @@ internal fun DocumentEditorContent(
 
     fun loadIntoEditor(view: WebView, markdown: String) {
         teardown.onLoaded(markdown)
+        answers.loaded(markdown)
         view.evaluateJavascript(EditorCommands.loadMarkdown(markdown), null)
     }
 
     /** Persists one bundle save and answers it; only Sent or Queued (in the outbox) count as persisted. */
     fun save(markdown: String, revision: Long) {
-        if (!canWrite) {
+        // Answer-only mode saves nothing but `decisionAnswered`.
+        if (mode != DocumentEditMode.EDITABLE) {
             webView?.evaluateJavascript(EditorCommands.saveResult(revision, ok = false), null)
             return
         }
@@ -246,7 +269,7 @@ internal fun DocumentEditorContent(
         val view = webView ?: return@LaunchedEffect
         if (editorReady && !contentPushed) {
             contentPushed = true
-            if (!canWrite) view.evaluateJavascript(EditorCommands.setReadOnly(true), null)
+            if (mode != DocumentEditMode.EDITABLE) view.evaluateJavascript(EditorCommands.setMode(mode), null)
             loadIntoEditor(view, loaded.markdown)
         }
     }
@@ -254,10 +277,10 @@ internal fun DocumentEditorContent(
     // Editability follows the current permission, not the one at mount. A page
     // that turns read-only with unsaved typing shows the file again: those
     // edits can never be saved from the phone.
-    LaunchedEffect(readOnly, editorReady, webView) {
+    LaunchedEffect(readOnly, answerOnly, editorReady, webView) {
         val view = webView ?: return@LaunchedEffect
         if (!editorReady) return@LaunchedEffect
-        view.evaluateJavascript(EditorCommands.setReadOnly(!canWrite), null)
+        view.evaluateJavascript(EditorCommands.setMode(mode), null)
         if (!canWrite && dirty && contentPushed) {
             // Loading resets the bundle's confirmed body, so it reports clean.
             editorMarkdown()?.let { loadIntoEditor(view, it) }
@@ -270,7 +293,9 @@ internal fun DocumentEditorContent(
     // body (last write wins), and undoing the edits shows the remote body.
     LaunchedEffect(load) {
         // The editor shows an `.html` file as an embed of itself, not its text.
-        if (embedOnly) return@LaunchedEffect
+        // Answer-only mode loads only from the stored row (below), which every
+        // live broadcast writes first.
+        if (embedOnly || mode == DocumentEditMode.ANSWER_ONLY) return@LaunchedEffect
         val syncId = (load as? EditorLoad.Loaded)?.syncId ?: return@LaunchedEffect
         manager.remoteUpdates.collect { update ->
             if (update.projectId != projectId || update.syncId != syncId || !contentPushed) return@collect
@@ -283,13 +308,54 @@ internal fun DocumentEditorContent(
         }
     }
 
+    // Answer-only mode: the stored row is the only thing that loads the editor
+    // after the first load. It catches a newer sheet from a live broadcast or
+    // from the sync response when the room connects, and this phone's own saved
+    // answer, through one path. Started once the first content is in the
+    // editor, so its first value delivers anything stored during startup
+    // (review P2). Text equal to what was last loaded is skipped.
+    LaunchedEffect(contentPushed, mode, projectId, relativePath) {
+        if (!contentPushed || mode != DocumentEditMode.ANSWER_ONLY) return@LaunchedEffect
+        manager.observeDocument(projectId, relativePath)
+            .map { it?.contentHash }
+            .distinctUntilChanged()
+            .collect {
+                val view = webView ?: return@collect
+                val stored = manager.documentContent(projectId, relativePath)
+                if (answers.shouldLoad(stored) && stored != null) loadIntoEditor(view, stored)
+            }
+    }
+
+    /**
+     * A decision answer: saved with the same function as an ordinary edit. A
+     * replayed revision is ignored. Nothing is loaded here: on success the
+     * stored-row observer sees the saved text and loads it; on failure the
+     * block stays open with the choice intact.
+     */
+    fun answer(markdown: String, revision: Long) {
+        if (mode != DocumentEditMode.ANSWER_ONLY) {
+            webView?.evaluateJavascript(EditorCommands.answerResult(revision, ok = false, error = "Answers cannot be saved from here."), null)
+            return
+        }
+        if (!answers.admit(revision)) return
+        scope.launch {
+            val ok = saveAnswer(manager, projectId, relativePath, markdown) { errorMessage = it }
+            Log.i("DocumentEditor", "Decision answer revision $revision ${if (ok) "saved" else "not saved"}")
+            webView?.evaluateJavascript(EditorCommands.answerResult(revision, ok), null)
+        }
+    }
+
     DisposableEffect(relay) {
         relay.handler = { message ->
             when (message) {
-                EditorBridgeMessage.EditorReady -> editorReady = true
+                EditorBridgeMessage.EditorReady -> {
+                    answers.ready()
+                    editorReady = true
+                }
                 is EditorBridgeMessage.Dirty -> dirty = message.isDirty
                 // A read-only page is never written: save() answers it as failed.
                 is EditorBridgeMessage.ContentChanged -> save(message.content, message.revision)
+                is EditorBridgeMessage.DecisionAnswered -> answer(message.content, message.revision)
                 is EditorBridgeMessage.Error -> errorMessage = message.message
                 is EditorBridgeMessage.LinkClicked -> currentOnLink?.invoke(message.href, message.title)
                 is EditorBridgeMessage.ReadEmbedFile -> answerEmbedFile(message.requestId, message.src)
@@ -466,5 +532,28 @@ private fun EditorErrorCard(message: String, onCopy: () -> Unit, onDismiss: () -
             TextButton(onClick = onCopy) { Text(stringResource(R.string.document_editor_copy)) }
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.document_editor_dismiss)) }
         }
+    }
+}
+
+/**
+ * Saves a decision answer as an ordinary edit is saved ([DocumentSyncManager.saveDocument]),
+ * for a caller on the screen's scope. A save that has started finishes even
+ * if the sheet closes meanwhile (review P3); afterwards nothing touches the
+ * closed screen, because the caller's cancellation is rethrown before
+ * [onFailure] or a reply. True only when the row is written and the push
+ * sent or queued.
+ */
+internal suspend fun saveAnswer(
+    manager: DocumentSyncManager,
+    projectId: String,
+    relativePath: String,
+    markdown: String,
+    onFailure: (String) -> Unit,
+): Boolean {
+    val outcome = withContext(NonCancellable) { manager.saveDocument(projectId, relativePath, markdown) }
+    currentCoroutineContext().ensureActive()
+    return when (outcome) {
+        SaveOutcome.Sent, SaveOutcome.Queued -> true
+        is SaveOutcome.Failed -> false.also { onFailure(outcome.message) }
     }
 }

@@ -79,7 +79,9 @@ export function CanvasCardPickerDialog({
 
   useEffect(() => {
     if (!isOpen) return;
-    void search({ workspacePath, query });
+    const controller = new AbortController();
+    void search({ workspacePath, query, signal: controller.signal });
+    return () => controller.abort();
   }, [isOpen, query, search, workspacePath]);
 
   useEffect(() => {

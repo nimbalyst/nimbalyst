@@ -13,36 +13,16 @@ vi.mock('../../SettingsService', () => ({
   }),
 }));
 
-import { GeminiAntigravityProvider } from '@nimbalyst/runtime/ai/server/providers/GeminiAntigravityProvider';
 import { ModelRegistry } from '@nimbalyst/runtime/ai/server/ModelRegistry';
 import { OpenAICodexACPProvider } from '@nimbalyst/runtime/ai/server/providers/OpenAICodexACPProvider';
 import {
   MODEL_CATALOG_CHANGED_CHANNEL,
   installModelCatalogBroadcast,
-  startServersForModelMenu,
 } from '../modelMenuDiscovery';
 
 afterEach(() => {
   vi.restoreAllMocks();
   windows.length = 0;
-});
-
-// D14 (#1895): only opening the model menu or the Gemini settings page may
-// start the Gemini language server. Every other catalog read passes nothing.
-describe('startServersForModelMenu', () => {
-  it('starts the Gemini server only for an explicit request with Gemini enabled', () => {
-    const start = vi.spyOn(GeminiAntigravityProvider, 'startServerForModelMenu').mockImplementation(() => {});
-    const enabled = { 'antigravity-gemini-agent': { enabled: true } };
-
-    startServersForModelMenu(undefined, enabled);
-    startServersForModelMenu({}, enabled);
-    startServersForModelMenu({ startGeminiServer: 'yes' }, enabled);
-    startServersForModelMenu({ startGeminiServer: true }, { 'antigravity-gemini-agent': { enabled: false } });
-    expect(start).not.toHaveBeenCalled();
-
-    startServersForModelMenu({ startGeminiServer: true }, enabled);
-    expect(start).toHaveBeenCalledTimes(1);
-  });
 });
 
 describe('installModelCatalogBroadcast', () => {

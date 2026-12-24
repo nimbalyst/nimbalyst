@@ -28,12 +28,6 @@ interface FileTreeItem {
   omittedChildCountIsMinimum?: boolean;
 }
 
-interface ClaudeForWindowsInstallation {
-  isPlatformWindows: boolean;
-  gitVersion?: string;
-  claudeCodeVersion?: string;
-}
-
 interface StytchAuthFlowOptions {
   intent: 'sign-in' | 'add-account' | 'reauth';
   targetPersonalOrgId?: string;
@@ -381,12 +375,20 @@ interface ElectronAPI {
     filePath: string,
     lastKnownContent?: string,
     saveSource?: 'auto' | 'manual',
+    /**
+     * `preserveOnConflict`: when the conflict check refuses the write, save
+     * `content` beside the file as a `.nimbalyst-discarded-*` copy and return
+     * its path as `preservedContentPath`. For embedded editors that may be
+     * unmounting and cannot keep the edits themselves.
+     */
+    options?: { preserveOnConflict?: boolean },
   ) => Promise<{
     success: boolean;
     filePath: string;
     conflict?: boolean;
     deleted?: boolean;
     diskContent?: string;
+    preservedContentPath?: string;
     errorType?: string;
     errorCode?: string;
   } | null>;
@@ -429,6 +431,12 @@ interface ElectronAPI {
     workspaceName?: string;
     activeWorkspacePath?: string | null;
     openProjectPaths?: string[];
+    /** Empty window only: the first-run setup shows until the first project opens. */
+    setupPending?: boolean;
+    /** Empty window only: launched with --safe-mode. */
+    safeMode?: boolean;
+    /** Empty window only: opened from Developer > Show Dialogs as a first-run preview. */
+    firstRunPreview?: boolean;
   } | null>;
 
   // Workspace operations
@@ -488,10 +496,11 @@ interface ElectronAPI {
     getPendingCount: (workspacePath: string) => Promise<number>;
     getPendingCountForSession: (workspacePath: string, sessionId: string) => Promise<number>;
     getPendingFilesForSession: (workspacePath: string, sessionId: string) => Promise<string[]>;
-    clearAllPending: (workspacePath: string) => Promise<void>;
-    clearPendingForSession: (workspacePath: string, sessionId: string) => Promise<void>;
+    clearAllPending: (workspacePath: string) => Promise<import('../shared/ipc/bulkReview').BulkReviewResult>;
+    clearPendingForSession: (workspacePath: string, sessionId: string) => Promise<import('../shared/ipc/bulkReview').BulkReviewResult>;
+    onBulkReview: (callback: (request: import('../shared/ipc/bulkReview').ReviewRequest) => Promise<import('../shared/ipc/bulkReview').ReviewResponse>) => () => void;
     onPendingCountChanged: (callback: (data: { workspacePath: string; count: number }) => void) => () => void;
-    onPendingCleared: (callback: (data: { workspacePath: string; sessionId?: string; clearedFiles: string[] }) => void) => () => void;
+    onPendingCleared: (callback: (data: import('../shared/ipc/bulkReview').PendingCleared) => void) => () => void;
   };
 
   // Session operations
@@ -559,8 +568,8 @@ interface ElectronAPI {
   }>>;
   aiSaveSettings: (settings: any) => Promise<void>;
   aiTestConnection: (provider: string, workspacePath?: string) => Promise<any>;
-  aiGetModels: (options?: { startGeminiServer?: boolean }) => Promise<{ success: boolean; models: any[]; grouped: Record<string, any[]> }>;
-  aiGetAllModels: (options?: { startGeminiServer?: boolean }) => Promise<any>;
+  aiGetModels: () => Promise<{ success: boolean; models: any[]; grouped: Record<string, any[]> }>;
+  aiGetAllModels: () => Promise<any>;
   aiClearModelCache: () => Promise<void>;
   aiRefreshSessionProvider: (sessionId: string) => Promise<void>;
   openCodeModelCatalogGet: (
@@ -604,7 +613,6 @@ interface ElectronAPI {
   cliUpgrade: (tool: string) => Promise<{ success: boolean; error?: string }>;
   cliCheckNpmAvailable: () => Promise<{ available: boolean; version?: string }>;
   cliInstallNodeJs: () => Promise<{ success: boolean; error?: string }>;
-  cliCheckClaudeCodeWindowsInstallation: () => Promise<ClaudeForWindowsInstallation>;
 
   // MCP Server operations
   onMcpApplyDiff: (callback: (data: { replacements: any[], resultChannel: string, targetFilePath?: string, workspacePath?: string, agent?: { sessionId: string; sessionName: string } }) => void) => () => void;
@@ -697,18 +705,22 @@ interface ElectronAPI {
     getFtsIndexStatus: (workspaceId: string) => Promise<{ indexExists: boolean; messageCount: number; error?: string }>;
     buildFtsIndex: () => Promise<{ success: boolean; error?: string }>;
     // Canonical transcript queries
+    setTranscriptHeld: (workspacePath: string, sessionId: string, held: boolean) => void;
     listUserPrompts: (workspacePath: string, limit?: number) => Promise<{ success: boolean; prompts: any[] }>;
     // Transcript peek (lazy-loaded tail messages for preview)
     getTailMessages: (sessionId: string, count?: number) => Promise<any[]>;
   };
 
-  // Workspace Manager operations
+  // Start page (the empty window) and project opening
   workspaceManager: {
     getRecentWorkspaces: () => Promise<any[]>;
     getWorkspaceStats: (workspacePath: string) => Promise<any>;
     openFolderDialog: () => Promise<{ success: true; path: string } | { success: false }>;
     createWorkspaceDialog: () => Promise<{ success: true; path: string } | { success: false; error?: string }>;
-    openWorkspace: (workspacePath: string) => Promise<{ success: boolean }>;
+    openWorkspace: (
+      workspacePath: string,
+      options?: { forceNewWindow?: boolean; method?: 'open_folder' | 'new_project' | 'recent' | 'drag_drop' },
+    ) => Promise<{ success: boolean; action?: 'focused' | 'switched' | 'adopted' | 'created'; error?: string }>;
     removeRecent: (workspacePath: string) => Promise<{ success: boolean }>;
     getOpenWorkspaces: () => Promise<string[]>;
   };
@@ -722,6 +734,7 @@ interface ElectronAPI {
       entryPoint?:
         | 'onboarding'
         | 'welcome_pane'
+        | 'start_page'
         | 'project_manager_sidebar'
         | 'help_menu'
     ) => Promise<

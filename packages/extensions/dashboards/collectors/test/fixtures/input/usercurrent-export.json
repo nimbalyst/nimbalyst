@@ -1,0 +1,24 @@
+{
+  "format": "nimbalyst-dashboards/usercurrent-export@1",
+  "exportedAt": "2026-12-18T07:02:00Z",
+  "project": "demo-app",
+  "timezone": "UTC",
+  "queries": [
+    {"name": "active_installs", "tool": "run_query", "status": "ok", "partialLast": true},
+    {"name": "agent_senders", "tool": "run_query", "status": "ok", "partialLast": true},
+    {"name": "release_adoption", "tool": "run_query", "status": "ok", "partialLast": false}
+  ],
+  "daily": [
+    {"date": "2026-12-15", "activeInstalls": 3390, "agentSenders": 1930, "previousActiveInstalls": 3201, "previousAgentSenders": 1700},
+    {"date": "2026-12-16", "activeInstalls": 3402, "agentSenders": 1950, "previousActiveInstalls": 3210, "previousAgentSenders": 1712},
+    {"date": "2026-12-17", "activeInstalls": 3418, "agentSenders": 1962, "previousActiveInstalls": 3222, "previousAgentSenders": 1730, "userEmail": "PRIVATE@example.com"},
+    {"date": "2026-12-18", "activeInstalls": 1200, "agentSenders": 600}
+  ],
+  "versions": [
+    {"date": "2026-12-10", "version": "0.86.0", "installs": 2200},
+    {"date": "2026-12-10", "version": "0.86.1", "installs": 1700},
+    {"date": "2026-12-17", "version": "0.86.1", "installs": 2085},
+    {"date": "2026-12-17", "version": "0.86.0", "installs": 1100},
+    {"date": "2026-12-17", "version": "<b>other</b>", "installs": 233}
+  ]
+}

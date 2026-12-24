@@ -1,0 +1,11 @@
+{
+  "type": "reply",
+  "reqId": "r6",
+  "ok": false,
+  "error": {
+    "code": "epochChanged",
+    "message": "The database behind this host changed. Reconnect before sending.",
+    "retry": "never",
+    "epoch": "m:2026-12-21 08:00:00"
+  }
+}

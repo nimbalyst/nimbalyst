@@ -12,18 +12,22 @@ import {
 } from '../mobilePairingState';
 
 describe('derivePairingStepStates', () => {
-  it('keeps projects and scan pending until the user signs in', () => {
-    expect(derivePairingStepStates({ signedIn: false, selectedProjectCount: 3, phoneConnected: false }))
-      .toEqual({ signIn: 'active', projects: 'pending', scan: 'pending' });
+  it('has two steps; connect stays pending until the user signs in', () => {
+    expect(derivePairingStepStates({ signedIn: false, syncOn: true, phoneConnected: false }))
+      .toEqual({ signIn: 'active', connect: 'pending', connectBody: 'install-hint' });
   });
 
-  it('asks for a project before showing the code, then waits on the scan', () => {
-    expect(derivePairingStepStates({ signedIn: true, selectedProjectCount: 0, phoneConnected: false }))
-      .toEqual({ signIn: 'done', projects: 'active', scan: 'pending' });
-    expect(derivePairingStepStates({ signedIn: true, selectedProjectCount: 1, phoneConnected: false }))
-      .toEqual({ signIn: 'done', projects: 'done', scan: 'active' });
-    expect(derivePairingStepStates({ signedIn: true, selectedProjectCount: 1, phoneConnected: true }))
-      .toEqual({ signIn: 'done', projects: 'done', scan: 'done' });
+  it('shows the code as soon as the user is signed in and sync is on, with no project step', () => {
+    expect(derivePairingStepStates({ signedIn: true, syncOn: true, phoneConnected: false }))
+      .toEqual({ signIn: 'done', connect: 'active', connectBody: 'code' });
+    expect(derivePairingStepStates({ signedIn: true, syncOn: true, phoneConnected: true }))
+      .toEqual({ signIn: 'done', connect: 'done', connectBody: 'none' });
+  });
+
+  it('asks for projects instead of a code that could never detect the phone while sync is off', () => {
+    // Selected mode with nothing selected: the device list cannot be read.
+    expect(derivePairingStepStates({ signedIn: true, syncOn: false, phoneConnected: false }))
+      .toEqual({ signIn: 'done', connect: 'active', connectBody: 'needs-projects' });
   });
 });
 

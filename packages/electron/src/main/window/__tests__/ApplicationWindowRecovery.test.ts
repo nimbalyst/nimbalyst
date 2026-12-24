@@ -20,7 +20,7 @@ import { windows } from '../windowState';
 import { beginStartupActivation, finishStartupWindowCreation, resetStartupActivationForTests } from '../StartupActivation';
 import {
     initializeApplicationWindowRecovery,
-    recoverAfterProjectWindowClosed,
+    recoverAfterWindowClosed,
 } from '../ApplicationWindowRecovery';
 import { handleSecondInstance } from '../secondInstanceActivation';
 
@@ -42,8 +42,7 @@ describe('application window recovery (#1609)', () => {
         manager = windowStub() as unknown as BrowserWindow;
         return manager;
     });
-    const wasManuallyClosed = vi.fn(() => false);
-
+    
     beforeEach(() => {
         vi.useFakeTimers();
         vi.clearAllMocks();
@@ -54,13 +53,11 @@ describe('application window recovery (#1609)', () => {
         quitting = false;
         preferred = manager = null;
         vi.mocked(app.isReady).mockReturnValue(true);
-        wasManuallyClosed.mockReturnValue(false);
         dispose = initializeApplicationWindowRecovery({
             isQuitting: () => quitting,
             getPreferredProjectWindow: () => preferred,
-            getWorkspaceManagerWindow: () => manager,
-            createWorkspaceManagerWindow: createManager,
-            wasWorkspaceManagerManuallyClosed: wasManuallyClosed,
+            getEmptyWindow: () => manager,
+            createEmptyWindow: createManager,
         });
     });
     afterEach(() => {
@@ -112,20 +109,20 @@ describe('application window recovery (#1609)', () => {
     });
 
     it('recovers on the last project close without needing window-all-closed', async () => {
-        recoverAfterProjectWindowClosed();
+        recoverAfterWindowClosed('project');
         await vi.runAllTimersAsync();
         expect(createManager).toHaveBeenCalledOnce();
     });
 
     it('coalesces project-closed and window-all-closed into one recovery', async () => {
-        recoverAfterProjectWindowClosed();
+        recoverAfterWindowClosed('project');
         app.emit('window-all-closed');
         await vi.runAllTimersAsync();
         expect(createManager).toHaveBeenCalledOnce();
     });
 
     it('does not recover if a replacement project registers before the close settles', async () => {
-        recoverAfterProjectWindowClosed();
+        recoverAfterWindowClosed('project');
         windows.set(2, windowStub() as unknown as BrowserWindow);
         await vi.runAllTimersAsync();
         expect(createManager).not.toHaveBeenCalled();
@@ -133,14 +130,14 @@ describe('application window recovery (#1609)', () => {
 
     it('does not refocus an existing manager as a side effect of project closure', async () => {
         manager = windowStub() as unknown as BrowserWindow;
-        recoverAfterProjectWindowClosed();
+        recoverAfterWindowClosed('project');
         await vi.runAllTimersAsync();
         expect(manager.show).not.toHaveBeenCalled();
         expect(createManager).not.toHaveBeenCalled();
     });
 
     it('does not resurrect windows when quit begins with recovery queued', async () => {
-        recoverAfterProjectWindowClosed();
+        recoverAfterWindowClosed('project');
         quitting = true;
         app.emit('activate');
         await vi.runAllTimersAsync();
@@ -164,13 +161,13 @@ describe('application window recovery (#1609)', () => {
 
     it('reveals the manager without activating when the last project closes in the background', async () => {
         app.emit('did-resign-active');
-        recoverAfterProjectWindowClosed();
+        recoverAfterWindowClosed('project');
         await vi.runAllTimersAsync();
         expect(createManager).toHaveBeenCalledWith({ revealInactive: true });
 
         manager = null;
         app.emit('did-become-active');
-        recoverAfterProjectWindowClosed();
+        recoverAfterWindowClosed('project');
         await vi.runAllTimersAsync();
         expect(createManager).toHaveBeenLastCalledWith({ revealInactive: false });
     });
@@ -178,24 +175,54 @@ describe('application window recovery (#1609)', () => {
     it.each([
         ['darwin', false],
         ['win32', true],
-    ] as const)('honors a manually closed manager on %s in real close order', async (platform, quits) => {
+        ['linux', true],
+    ] as const)('closing the start page with nothing else open on %s never reopens it; quits: %s', async (platform, quits) => {
         const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
         Object.defineProperty(process, 'platform', { value: platform });
         try {
-            wasManuallyClosed.mockReturnValue(true);
-            // The project's closed event precedes window-all-closed.
-            recoverAfterProjectWindowClosed();
+            // The start page's closed event precedes window-all-closed.
+            recoverAfterWindowClosed('empty');
             app.emit('window-all-closed');
             await vi.runAllTimersAsync();
             expect(createManager).not.toHaveBeenCalled();
             expect(vi.mocked(app.quit).mock.calls.length > 0).toBe(quits);
             if (!quits) {
+                // macOS stays alive with no window; the Dock brings the start page back.
                 app.emit('activate');
                 expect(createManager).toHaveBeenCalledOnce();
             }
         } finally {
             Object.defineProperty(process, 'platform', original);
         }
+    });
+
+    it.each(['win32', 'linux'] as const)('on %s a start page closed while another window is visible quits when that window closes', async (platform) => {
+        const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+        Object.defineProperty(process, 'platform', { value: platform });
+        const about = { ...windowStub(), isVisible: () => true };
+        allWindows.list = [about];
+        try {
+            recoverAfterWindowClosed('empty');
+            await vi.runAllTimersAsync();
+            expect(app.quit).not.toHaveBeenCalled();
+            // About closes: nothing reopens the dismissed start page.
+            allWindows.list = [];
+            app.emit('window-all-closed');
+            await vi.runAllTimersAsync();
+            expect(app.quit).toHaveBeenCalledOnce();
+            expect(createManager).not.toHaveBeenCalled();
+        } finally {
+            allWindows.list = [];
+            Object.defineProperty(process, 'platform', original);
+        }
+    });
+
+    it('a project closed after the start page was dismissed brings the start page back', async () => {
+        recoverAfterWindowClosed('empty');
+        await vi.runAllTimersAsync();
+        recoverAfterWindowClosed('project');
+        await vi.runAllTimersAsync();
+        expect(createManager).toHaveBeenCalledOnce();
     });
 
     describe('relaunch while running (second-instance, #1189)', () => {
@@ -279,9 +306,8 @@ describe('application window recovery (#1609)', () => {
             dispose = initializeApplicationWindowRecovery({
                 isQuitting: () => quitting,
                 getPreferredProjectWindow: () => preferred,
-                getWorkspaceManagerWindow: () => manager,
-                createWorkspaceManagerWindow: createManager,
-                wasWorkspaceManagerManuallyClosed: wasManuallyClosed,
+                getEmptyWindow: () => manager,
+                createEmptyWindow: createManager,
                 isMenuBarIslandVisible: () => true,
                 isMenuBarIslandInteracting: islandInteracting,
                 temporarilyHideMenuBarIsland: hideIsland,
@@ -319,9 +345,8 @@ describe('application window recovery (#1609)', () => {
             dispose = initializeApplicationWindowRecovery({
                 isQuitting: () => quitting,
                 getPreferredProjectWindow: () => preferred,
-                getWorkspaceManagerWindow: () => manager,
-                createWorkspaceManagerWindow: createManager,
-                wasWorkspaceManagerManuallyClosed: wasManuallyClosed,
+                getEmptyWindow: () => manager,
+                createEmptyWindow: createManager,
                 isMenuBarIslandVisible: () => true,
                 isMenuBarIslandInteracting: () => false,
                 temporarilyHideMenuBarIsland: hideIsland,

@@ -7,7 +7,8 @@ import { safeSend } from '.././aiServiceUtils';
 import { claudeCliSessionSupportsPlugins } from '.././claudeCliLauncherSingleton';
 import { resolveProviderEnabled } from '.././modelEnablementFilter';
 import { listEnabledModels } from '../enabledModelCatalog';
-import { installModelCatalogBroadcast, startServersForModelMenu } from '../modelMenuDiscovery';
+import { installModelCatalogBroadcast } from '../modelMenuDiscovery';
+import { refreshClaudeAgentModelCatalog } from '../claudeAgentModelCatalogLoader';
 import { type AIServiceContext } from './AIServiceContext';
 import { ModelRegistry, ProviderFactory } from '@nimbalyst/runtime/ai/server';
 import { type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
@@ -22,12 +23,10 @@ import { BrowserWindow } from 'electron';
 export function registerModelHandlers(ctx: AIServiceContext): void {
   installModelCatalogBroadcast();
 
-  // Get ALL available models for configuration UI. `options.startGeminiServer`
-  // is passed only when the Gemini settings page opens (D14, #1895).
-  safeHandle('ai:getAllModels', async (event, options?: unknown) => {
+  // Get ALL available models for configuration UI.
+  safeHandle('ai:getAllModels', async (event) => {
     // Clear cache to get fresh models
     ModelRegistry.clearCache();
-    startServersForModelMenu(options, ctx.getNormalizedProviderSettings() as Record<string, any>);
 
     // Settings lists OpenCode's discovered models as checkboxes, so this read
     // is scoped to the sending window's project too -- see ai:getModels.
@@ -44,6 +43,12 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
     // The terminal-CLI provider is off until the user opts in, so its variants
     // only need fetching once the settings toggle is on.
     if (resolveProviderEnabled('claude-code-cli', providerSettings['claude-code-cli'])) enabledSet.add('claude-code-cli');
+    // Re-read the bundled SDK's Claude model list in the background (hourly
+    // cache) instead of holding this response on a CLI process. A changed list
+    // re-reconciles and broadcasts a catalog change, so open menus re-read it.
+    if (enabledSet.has('claude-code') || enabledSet.has('claude-code-cli')) {
+      void refreshClaudeAgentModelCatalog();
+    }
     if (providerSettings['openai']?.enabled === true && !!apiKeys['openai']) enabledSet.add('openai');
     if (providerSettings['openai-codex']?.enabled === true) enabledSet.add('openai-codex');
     if (providerSettings['opencode']?.enabled === true) enabledSet.add('opencode');
@@ -177,10 +182,7 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
   });
 
   // Get ENABLED models for actual use
-  // `options.startGeminiServer` is passed only when the model menu opens
-  // (D14, #1895); mounting a picker, mobile sync and refreshes pass nothing.
-  safeHandle('ai:getModels', async (event, options?: unknown) => {
-    startServersForModelMenu(options, ctx.getNormalizedProviderSettings() as Record<string, any>);
+  safeHandle('ai:getModels', async (event) => {
     // console.log('[AIService] ai:getModels called - fetching enabled models');
     // OpenCode resolves its provider set from project config, so this listing
     // is workspace-scoped even though every other provider is global. Resolve

@@ -18,7 +18,7 @@
 import { BrowserWindow, screen } from 'electron';
 import { safeHandle } from '../utils/ipcRegistry';
 import { getWindowIdForWindow, windows } from '../window/windowState';
-import { openWorkspaceWindow } from '../window/WorkspaceManagerWindow';
+import { openProjectWindow } from '../window/EmptyWindow';
 import { logger } from '../utils/logger';
 
 interface Rect { x: number; y: number; width: number; height: number }
@@ -104,7 +104,7 @@ export function registerRailProjectDragHandlers(): void {
 
     pendingDrag = null;
     try {
-      await openWorkspaceWindow(workspacePath, { forceNewWindow: true, position: cursor });
+      openProjectWindow(workspacePath, { forceNewWindow: true, position: cursor, analytics: { source: 'dialog' } });
     } catch (error) {
       logger.main.error('[RailDrag] Tear-off failed to open window:', error);
       return { success: false, error: String(error) };

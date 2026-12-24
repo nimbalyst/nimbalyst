@@ -22,6 +22,39 @@ function makeDeps(
 }
 
 describe('resolveSaveAttempt', () => {
+  const incoming = { success: false, conflict: true, filePath: PARAMS.filePath, diskContent: 'incoming' };
+
+  it('refuses a previously confirmed draft after typing or a new review arrived during the prompt', async () => {
+    const deps = makeDeps([incoming, { success: true, filePath: PARAMS.filePath }]);
+    const result = await resolveSaveAttempt(PARAMS, {
+      ...deps, preserveConflict: async () => {}, canOverwrite: async () => false,
+    });
+    expect(deps.saveFile).toHaveBeenCalledTimes(1);
+    expect(result.kind).toBe('autosave-conflict');
+  });
+
+  it('retains an unsaved draft when cancelling a shared document save', async () => {
+    const deps = makeDeps([incoming], false);
+    const preserveConflict = vi.fn(async () => {});
+    const result = await resolveSaveAttempt(PARAMS, { ...deps, preserveConflict });
+    expect(preserveConflict).toHaveBeenCalledWith(PARAMS.contentToSave, incoming.diskContent);
+    expect(result).toMatchObject({ kind: 'autosave-conflict', baseline: PARAMS.expectedDiskContent });
+    expect(deps.saveFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to overwrite a newer edit while the prompt was open', async () => {
+    const deps = makeDeps([incoming, { ...incoming, diskContent: 'newer' }]);
+    const result = await resolveSaveAttempt(PARAMS, { ...deps, preserveConflict: async () => {} });
+    expect(deps.saveFile).toHaveBeenLastCalledWith(PARAMS.contentToSave, PARAMS.filePath, 'incoming', 'manual');
+    expect(result).toMatchObject({ kind: 'autosave-conflict', diskContent: 'newer' });
+  });
+
+  it('keeps both versions in place when preserving a draft fails', async () => {
+    const deps = makeDeps([incoming]);
+    await expect(resolveSaveAttempt(PARAMS, { ...deps, preserveConflict: async () => { throw new Error('history unavailable'); } })).rejects.toThrow('history unavailable');
+    expect(deps.saveFile).toHaveBeenCalledTimes(1);
+  });
+
   it('saves a custom editor after an acknowledged external reload without using the stale tab baseline', async () => {
     const disk = 'externally updated board';
     const saveFile = vi.fn(async (_content: string, filePath: string, baseline: string | undefined) =>

@@ -35,6 +35,36 @@ y: Low -> High
 future: kept
 \`\`\``;
 
+// Keys and comments this version does not read must survive.
+const STEPS = `\`\`\`steps
+stages: [built, reviewed, gated, committed]
+acceptedAt: gated
+items:
+  - id: 3
+    title: Contract and desktop sync
+    owner: 4ff08375-6edc-4a21-9a26-4be7bb13d805
+    stage: built
+    future: kept
+    steps:
+      - { title: Mark-only batch send and ack, done: true }
+      - { title: "R8: explicit mark requests survive a trailing mirror" }
+\`\`\``;
+
+const FINDINGS = `\`\`\`findings
+reviewer: 7e2a5963-a833-4bed-a352-9d61c367ee2d
+items:
+  # round 3
+  - { id: R8, round: 3, step: 3, severity: blocker, state: open, text: Explicit mark request pruned }
+\`\`\``;
+
+const SHIP = `\`\`\`ship
+repos:
+  - repo: nimbalyst-collab
+    gate: { result: green, at: 2026-12-13T19:58, summary: "175 files, 1,577 tests" }
+    commit: 34015fe
+    deploy: waiting
+\`\`\``;
+
 /** Top-level blocks, without the empty paragraphs blank separator lines import as. */
 function blocks(trip: ReturnType<typeof fenceRoundTrip>): Array<[string, string]> {
   return trip.blockTypes
@@ -46,6 +76,9 @@ describe('fenced blocks', () => {
   it.each([
     ['chart', CHART],
     ['quadrant', QUADRANT],
+    ['steps', STEPS],
+    ['findings', FINDINGS],
+    ['ship', SHIP],
   ])('%s survives a headless round trip byte-for-byte', (type, markdown) => {
     const trip = fenceRoundTrip(markdown);
     expect(trip.errors).toEqual([]);

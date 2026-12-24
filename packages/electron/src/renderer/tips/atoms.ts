@@ -28,3 +28,14 @@ export const tipCreateWorktreeSessionRequestAtom = atom<number>(0);
  * see TipProvider for the rendering policy.
  */
 export const emptyTranscriptVisibleCountAtom = atom<number>(0);
+
+/**
+ * The empty session the active tip was chosen for.
+ *
+ * Nothing clears `activeTipIdAtom` when an empty transcript unmounts, so
+ * without this one tip stayed up for every new session until the app was
+ * restarted and the rotation never advanced. A surface that mounts for a
+ * different session clears the active tip, which makes TipProvider choose
+ * again. Remounting the same session keeps its tip.
+ */
+export const activeTipSurfaceKeyAtom = atom<string | null>(null);

@@ -75,6 +75,71 @@ describe('CopilotACPProtocol', () => {
     }
   }, 15000);
 
+  it('sends initialize again to the new process after the CLI exits', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'copilot-acp-restart-'));
+    const methodLog = path.join(tempDir, 'methods.log');
+    const protocol = new CopilotACPProtocol();
+    protocol.setCommand(process.execPath, [mockAgentPath()]);
+    protocol.setProcessEnv({ COPILOT_ACP_TEST_METHOD_LOG: methodLog });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await protocol.createSession({ workspacePath: tempDir });
+
+      // The CLI exits between turns (crash, update, idle shutdown).
+      const child = (protocol as unknown as { process: ChildProcess }).process;
+      await new Promise<void>((resolve) => { child.once('exit', () => resolve()); child.kill(); });
+
+      await protocol.createSession({ workspacePath: tempDir });
+
+      const byProcess = new Map<string, string[]>();
+      for (const line of fs.readFileSync(methodLog, 'utf8').split('\n').filter(Boolean)) {
+        const [pid, method] = line.split(' ');
+        byProcess.set(pid, [...(byProcess.get(pid) ?? []), method]);
+      }
+      const [, secondProcess] = [...byProcess.values()];
+      expect(secondProcess?.[0]).toBe('initialize');
+    } finally {
+      protocol.destroy();
+      log.mockRestore();
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  }, 15000);
+
+  it('rejects pending sessions on a mid-request exit and initializes the replacement once for concurrent callers', async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'copilot-acp-pending-'));
+    const methodLog = path.join(tempDir, 'methods.log');
+    const protocol = new CopilotACPProtocol();
+    protocol.setCommand(process.execPath, [mockAgentPath()]);
+    const create = () => protocol.createSession({ workspacePath: tempDir });
+    try {
+      protocol.setProcessEnv({ COPILOT_ACP_TEST_EXIT_ON: 'session/new' });
+      await expect(create()).rejects.toThrow('Copilot process exited');
+
+      protocol.setProcessEnv({ COPILOT_ACP_TEST_METHOD_LOG: methodLog });
+      await Promise.all([create(), create()]);
+      await create();
+      const methods = fs.readFileSync(methodLog, 'utf8').trim().split('\n').map(line => line.split(' ')[1]);
+      expect(methods).toEqual(['initialize', 'session/new', 'session/new', 'session/new']);
+    } finally {
+      protocol.destroy();
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  }, 15000);
+
+  it('ends the prompt stream with an error when the child exits before replying', async () => {
+    const protocol = new CopilotACPProtocol();
+    protocol.setCommand(process.execPath, [mockAgentPath()]);
+    protocol.setProcessEnv({ COPILOT_ACP_TEST_EXIT_ON: 'session/prompt' });
+    try {
+      const session = await protocol.createSession({ workspacePath: os.tmpdir() });
+      const events = [];
+      for await (const event of protocol.sendMessage(session, { content: 'hello' })) events.push(event);
+      expect(events).toEqual([{ type: 'error', error: expect.stringContaining('Copilot process exited') }]);
+    } finally {
+      protocol.destroy();
+    }
+  }, 15000);
+
   it('stops logging about the child once destroy() has killed it', async () => {
     const protocol = new CopilotACPProtocol();
     protocol.setCommand(process.execPath, [mockAgentPath()]);

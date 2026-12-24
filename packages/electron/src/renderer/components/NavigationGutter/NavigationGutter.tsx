@@ -10,9 +10,7 @@ import { KeyboardShortcuts, getShortcutDisplay } from '../../../shared/KeyboardS
 import { ThemeToggleButton } from '../ThemeToggleButton/ThemeToggleButton';
 import { TrustIndicator } from '../TrustIndicator';
 import { ExtensionDevIndicator } from '../ExtensionDevIndicator';
-import { ClaudeUsageIndicator } from '../ClaudeUsageIndicator';
-import { CodexUsageIndicator } from '../CodexUsageIndicator';
-import { GeminiUsageIndicator } from '../GeminiUsageIndicator';
+import { UsageIndicator } from '../UsageIndicator';
 import { VoiceModeButton } from '../UnifiedAI/VoiceModeButton';
 import { useExtensionGutterButtons, useExtensionBottomPanelButtons } from '../../extensions/panels/usePanels';
 import { PanelGutterBadgeBubble } from '../../extensions/panels/PanelGutterBadgeBubble';
@@ -34,7 +32,7 @@ import {
 import { pagesAvailableAtom } from '../../store/atoms/collabDocuments';
 import { projectRailGlobalSlotAtom } from '../../store/atoms/openProjects';
 import { stytchIsSignedInAtom } from '../../store/atoms/stytchAuth';
-import { personalAccountsAtom } from '../../store/atoms/settingsDomains';
+import { organizationDirectoryAtom, personalAccountsAtom } from '../../store/atoms/settingsDomains';
 import { orgInboxUnreadCountAtomFamily } from '../../store/atoms/teamInbox';
 import { formatUnreadCount } from '../../store/projectWindowUnreadViewModel';
 import { useProjectOrg } from '../../hooks/useProjectOrg';
@@ -148,6 +146,7 @@ export const NavigationGutter: React.FC<NavigationGutterProps> = ({
   // we don't flash the logged-out look during startup.
   const isSignedIn = useAtomValue(stytchIsSignedInAtom);
   const accounts = useAtomValue(personalAccountsAtom);
+  const belongsToAnOrganization = useAtomValue(organizationDirectoryAtom).length > 0;
 
   // Organization for the active project — feeds the popover's Organization and
   // Messages rows.
@@ -491,15 +490,15 @@ export const NavigationGutter: React.FC<NavigationGutterProps> = ({
     },
     {
       id: 'claude-usage', section: 'indicators', icon: 'speed', label: 'Claude Usage', hideable: true, scope: 'app',
-      render: () => <ClaudeUsageIndicator />,
+      render: () => <UsageIndicator provider="claude" />,
     },
     {
       id: 'codex-usage', section: 'indicators', icon: 'speed', label: 'Codex Usage', hideable: true, scope: 'app',
-      render: () => <CodexUsageIndicator />,
+      render: () => <UsageIndicator provider="codex" />,
     },
     {
       id: 'gemini-usage', section: 'indicators', icon: 'gemini', label: 'Gemini Usage', hideable: true, scope: 'app',
-      render: () => <GeminiUsageIndicator />,
+      render: () => <UsageIndicator provider="gemini" />,
     },
     {
       id: 'extension-dev', section: 'indicators', icon: 'extension', label: 'Extension Dev', hideable: true, scope: 'app',
@@ -591,10 +590,10 @@ export const NavigationGutter: React.FC<NavigationGutterProps> = ({
           accounts={accounts}
           projectOrg={projectOrg}
           projectOrgLoading={projectOrgLoading}
-          onAddProjectToOrganization={() => {
+          onAddProjectToOrganization={belongsToAnOrganization ? () => {
             setUserMenuOpen(false);
             handleNavigateSettings('project', 'project-sharing');
-          }}
+          } : undefined}
           anchorEl={userMenuButtonRef.current}
           onClose={() => setUserMenuOpen(false)}
           onOpenAccount={() => {
@@ -624,7 +623,7 @@ export const NavigationGutter: React.FC<NavigationGutterProps> = ({
           onOpenSyncSettings={() => {
             setUserMenuOpen(false);
             // Per-project sync selection lives in the Mobile App panel.
-            handleNavigateSettings('account', 'account-mobile');
+            handleNavigateSettings('application', 'mobile-app');
           }}
           mobileAppTarget={mobileAppEntry.target}
           onOpenMobilePairing={() => {

@@ -349,6 +349,52 @@ describe("CollaborativeDocumentTypeCatalog", () => {
     catalog.dispose();
   });
 
+  it("shares a dashboard as the dashboard page type, never as an html page, with or without the Dashboards extension", () => {
+    const dashboards = extension({
+      id: "com.nimbalyst.dashboards",
+      editors: [customEditor([".dashboard.html"], "DashboardEditor", undefined)],
+      components: ["DashboardEditor"],
+    });
+    const browser = extension({
+      id: "com.nimbalyst.browser",
+      editors: [customEditor([".html", ".htm"], "BrowserEditor", undefined)],
+      components: ["BrowserEditor"],
+    });
+    const extensions = new MutableExtensionSource([browser, dashboards]);
+    // The dashboard codec is the host's own; a codec list without it changes nothing.
+    const codecs = new MutableCodecSource([
+      codec("code", [".html", ".htm", ".ts"]),
+      codec("html", [".html"]),
+    ]);
+    const catalog = makeCatalog(extensions, codecs);
+
+    // Shared and personal dashboard pages render in a reader that shows
+    // source, not the html page sandbox, which allows remote assets and popups.
+    const dashboard = {
+      state: "ready",
+      descriptor: {
+        documentType: "dashboard",
+        defaultExtension: ".dashboard.html",
+        editor: { kind: "extension", extensionId: "builtin.dashboard" },
+        content: { strategy: "text", codecId: "dashboard" },
+        capabilities: { shareToTeam: true },
+      },
+    };
+    for (const name of ["Queue.dashboard.html", "reports/Queue.DASHBOARD.HTML"]) {
+      expect(catalog.resolveShareability(name)).toMatchObject(dashboard);
+    }
+    expect(catalog.resolveMetadata("dashboard", ".dashboard.html")).toMatchObject(dashboard);
+    expect(catalog.resolveMetadata("dashboard", ".dashboard.html", "builtin.dashboard")).toMatchObject(dashboard);
+    // The html page type never claims the dashboard suffix.
+    expect(catalog.resolveMetadata("html", ".dashboard.html")).toMatchObject({ state: "unsupported" });
+    expect(catalog.resolveShareability("Product map.html")).toMatchObject({ descriptor: { documentType: "html" } });
+
+    // With the extension off, a dashboard is still a dashboard page.
+    extensions.set([browser]);
+    expect(catalog.resolveShareability("Queue.dashboard.html")).toMatchObject(dashboard);
+    catalog.dispose();
+  });
+
   it("projects the Monaco suffix/language map without treating markdown as code", () => {
     const catalog = makeCatalog(
       new MutableExtensionSource(),

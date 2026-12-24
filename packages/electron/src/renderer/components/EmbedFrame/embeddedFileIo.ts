@@ -48,10 +48,32 @@ export async function readFileFromDisk(absolutePath: string): Promise<string> {
   return result.content;
 }
 
+export type EmbeddedWriteOutcome =
+  | { kind: 'saved' }
+  | {
+      /**
+       * Disk changed since the editor loaded it. Disk won; the refused content
+       * is in `preservedContentPath` beside the file. The caller should reload
+       * `diskContent` rather than retry.
+       */
+      kind: 'conflict-preserved';
+      diskContent: string;
+      preservedContentPath: string;
+    };
+
+/**
+ * `lastKnownContent` is the disk content the caller's editor descends from.
+ * With it, the main process refuses a write over a newer external version and
+ * keeps the refused content as a `.nimbalyst-discarded-*` copy -- an embed may
+ * be unmounting and have nowhere else to keep it. Without it, the write is
+ * unconditional and the main process can only set the overwritten disk bytes
+ * aside instead (#2131). Every other failure throws.
+ */
 export async function writeFileToDisk(
   absolutePath: string,
   content: string | ArrayBuffer,
-): Promise<void> {
+  lastKnownContent?: string,
+): Promise<EmbeddedWriteOutcome> {
   const api = (window as unknown as {
     electronAPI?: {
       saveFile?: (
@@ -59,10 +81,13 @@ export async function writeFileToDisk(
         filePath: string,
         lastKnownContent?: string,
         saveSource?: 'auto' | 'manual',
+        options?: { preserveOnConflict?: boolean },
       ) => Promise<{
         success: boolean;
         conflict?: boolean;
         deleted?: boolean;
+        diskContent?: string;
+        preservedContentPath?: string;
         errorType?: string;
         errorCode?: string;
       } | null>;
@@ -73,8 +98,22 @@ export async function writeFileToDisk(
     typeof content === 'string'
       ? content
       : new TextDecoder().decode(content);
-  const result = await api.saveFile(text, absolutePath, undefined, 'auto');
+  const result = await api.saveFile(text, absolutePath, lastKnownContent, 'auto', {
+    preserveOnConflict: lastKnownContent !== undefined,
+  });
+  if (
+    result?.conflict &&
+    typeof result.preservedContentPath === 'string' &&
+    typeof result.diskContent === 'string'
+  ) {
+    return {
+      kind: 'conflict-preserved',
+      diskContent: result.diskContent,
+      preservedContentPath: result.preservedContentPath,
+    };
+  }
   assertFileSaveSucceeded(result);
+  return { kind: 'saved' };
 }
 
 export function workspaceRelativePath(absolutePath: string): string {

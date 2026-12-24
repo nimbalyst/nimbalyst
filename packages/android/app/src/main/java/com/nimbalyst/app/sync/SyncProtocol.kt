@@ -61,6 +61,9 @@ data class IndexUpdateEntry(
     val branchedAt: Long? = null,
     val pendingExecution: PendingExecution? = null,
     val hasPendingPrompt: Boolean? = null,
+    // Desktop-owned. Declared so the wire shape matches the contract; the phone
+    // never sets it, so the server keeps the host desktop's value.
+    val transcriptSyncDisabled: Boolean? = null,
 )
 
 /**
@@ -80,6 +83,8 @@ data class IndexClientMetadataPatch(
     val isExecuting: Boolean? = null,
     /** The server only ever advances this (max). */
     val lastReadAt: Long? = null,
+    /** Desktop-owned; the phone never sends a patch carrying it. */
+    val transcriptSyncDisabled: Boolean? = null,
 )
 
 data class DeviceAnnounceMessage(
@@ -349,6 +354,12 @@ data class ServerSessionEntry(
     val encryptedClientMetadata: String? = null,
     val clientMetadataIv: String? = null,
     val lastReadAt: Long? = null,
+    /**
+     * The desktop lists the session but withholds its transcript. Authoritative
+     * when present, true or false; absent falls back to the blob's legacy key,
+     * then to the stored value.
+     */
+    val transcriptSyncDisabled: Boolean? = null,
 ) {
     // Local decode metadata, never serialized as wire fields. Declared in the
     // body so it stays out of equals/hashCode/copy.

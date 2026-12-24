@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
     getBounds(): { x: number; y: number; width: number; height: number };
     isMaximized(): boolean;
   }>(),
-  windowStates: new Map<number, { mode: 'workspace'; workspacePath: string }>(),
+  windowStates: new Map<number, { mode: 'workspace' | 'empty'; workspacePath: string | null }>(),
 }));
 
 vi.mock('electron', () => ({
@@ -92,6 +92,7 @@ vi.mock('../../window/StartupActivation', () => ({
   onStartupActivated: mocks.onStartupActivated,
 }));
 
+import { existsSync } from 'fs';
 import { restoreSessionState, saveSessionState } from '../SessionState';
 import { createRestartShutdown } from '../restartShutdown';
 
@@ -179,6 +180,35 @@ describe('restoreSessionState window activation', () => {
     expect(stopCommandTerminals).toHaveBeenCalledOnce();
     expect(mocks.saveSessionState).toHaveBeenCalledOnce();
     expect(quit).toHaveBeenCalledTimes(3); // Two requests and the final permitted quit.
+  });
+
+  it('never saves the start page window', async () => {
+    const stub = { isDestroyed: () => false, getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }), isMaximized: () => false };
+    mocks.windowStates.set(1, { mode: 'empty', workspacePath: null });
+    mocks.windows.set(1, stub);
+    mocks.windowStates.set(2, { mode: 'workspace', workspacePath: '/workspace/kept' });
+    mocks.windows.set(2, stub);
+
+    await saveSessionState();
+
+    expect(mocks.saveSessionState).toHaveBeenCalledOnce();
+    expect(mocks.saveSessionState.mock.calls[0][0].windows.map((w: { workspacePath?: string }) => w.workspacePath))
+      .toEqual(['/workspace/kept']);
+  });
+
+  it('reports nothing restored when every saved project has gone, so launch shows the start page', async () => {
+    mocks.getSessionState.mockReturnValue({
+      windows: [{ mode: 'workspace', workspacePath: '/workspace/deleted', bounds: { x: 0, y: 0, width: 800, height: 600 } }],
+    });
+    vi.mocked(existsSync).mockReturnValue(false);
+    try {
+      const restore = restoreSessionState();
+      await vi.runAllTimersAsync();
+      await expect(restore).resolves.toBe(false);
+      expect(mocks.createWindow).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(existsSync).mockReturnValue(true);
+    }
   });
 
   it.each(['saveSessionState', 'stopExternalSessions', 'stopCommandTerminals', 'flushPendingBackups'] as const)(

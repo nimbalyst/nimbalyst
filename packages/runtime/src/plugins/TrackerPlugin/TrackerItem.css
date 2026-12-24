@@ -109,7 +109,8 @@
 
 .tracker-priority-icon[data-priority="critical"] {
   color: var(--nim-error);
-  animation: pulse-priority 1.5s ease-in-out infinite;
+  /* Stepped to ~10 fps: a smooth loop presents a frame every vsync (#2191). */
+  animation: pulse-priority 1.6s steps(8) infinite;
 }
 
 @keyframes pulse-priority {

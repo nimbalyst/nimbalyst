@@ -125,9 +125,10 @@ The only always-loaded internal surface — universal agent↔host glue.
 ### `mcp__nimbalyst-host` — settings, cross-session context, and orchestration (deferred)
 
 - Settings: AI defaults, theme, completion sound, spellcheck, sync, extension enabled state, workspace trust — all settable via MCP.
-- Cross-session context: `list_recent_sessions`, `get_session_summary` (read what another session did), `get_session_coaching_signals` (bounded structured evidence for one session — tool usage, the user's own prompts, tracker links; workspace-scoped and capped for many-session sweeps), `get_workstream_overview` / `get_workstream_edited_files`, `update_session_board` (change phase/tags on *another* session by ID), `schedule_wakeup`.
+- Cross-session context: `list_recent_sessions`, `get_session_summary` (read what another session did), `get_session_coaching_signals` (bounded structured evidence for one session — tool usage, the user's own prompts, tracker links; workspace-scoped and capped for many-session sweeps), `get_workstream_overview` / `get_workstream_edited_files`, `update_session_board` (change phase/tags on *another* session by ID) and `update_session_boards` (the same for many sessions in one call), `schedule_wakeup`.
 - Extensions: `extensions_list` (installed + enabled state, plus what the marketplace registry offers), `extension_set_enabled`.
-- Orchestrate other sessions: `spawn_session` / `create_session`, `send_prompt`, `get_session_status` / `get_session_result` / `list_spawned_sessions`, `respond_to_prompt`, `list_worktrees`. Used by any "spawn N parallel reviewers" pattern.
+- Orchestrate other sessions: `spawn_session` / `create_session`, `send_prompt`, `get_session_status` / `get_session_result` / `list_spawned_sessions`, `respond_to_prompt`, `list_worktrees`, and `ai_list_models` to find the id of a model the user named. Used by any "spawn N parallel reviewers" pattern.
+- Delegate a task from the user-selected orchestration project: `list_delegation_projects`, then `delegate_to_project`, for its selected targets. Other projects cannot initiate cross-project conversations.
 
 ### `mcp__nimbalyst-trackers` — tracker tools (deferred, per-project opt-out)
 

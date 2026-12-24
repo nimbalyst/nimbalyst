@@ -51,6 +51,7 @@ import type { RawDocumentContext } from '@nimbalyst/runtime/ai/services/types';
 import type { DocumentContextService } from '@nimbalyst/runtime/ai/services/DocumentContextService';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { resolveClaudeCodeParentContextWindow } from '@nimbalyst/runtime/ai/modelConstants';
+import { resolveModelForRun } from './resolveModelForRun';
 import { ApiRetryTracker } from '@nimbalyst/runtime/ai/server/providers/claudeCode/apiRetry';
 import { accumulateClaudeCodeTurnUsage, accumulateProviderTurnUsage } from './tokenUsageAccumulation';
 import { provisionalTitleForFirstMessage } from './provisionalSessionTitle';
@@ -84,6 +85,7 @@ import { extractFilePath } from './tools/extractFilePath';
 import { geminiUsageService } from '../GeminiUsageService';
 import { SoundNotificationService } from '../SoundNotificationService';
 import { notificationService } from '../NotificationService';
+import { TrayManager } from '../../tray/TrayManager';
 import { composeNotificationTitle } from '../../../shared/notificationTitle';
 import { logger } from '../../utils/logger';
 import { windowStates, findWindowByWorkspace } from '../../window/WindowManager';
@@ -216,6 +218,7 @@ interface AIServiceInternal {
 
   // Helper methods
   getSettingsStore(): Store<Record<string, unknown>>;
+  getNormalizedProviderSettings(): Record<string, any>;
   getApiKeyForProvider(provider: string, workspacePath?: string): string | undefined;
   buildClaudeCodeRuntimeConfig(session: SessionData, workspacePath?: string): Promise<ProviderConfig>;
   continueQueuedPromptChain(
@@ -596,26 +599,33 @@ export class MessageStreamingHandler {
     }
 
     const loadStartTime = Date.now();
-    const session = await this.svc.sessionManager.loadSession(sessionId, workspacePath);
+    const storedSession = await this.svc.sessionManager.loadSession(sessionId, workspacePath);
     perfLog.sessionLoadTime = Date.now() - loadStartTime;
 
-    if (!session) {
+    if (!storedSession) {
       trackSendBlocked('session_not_found');
       throw new Error(sessionNotFoundMessage(sessionId, workspacePath, await AISessionsRepository.get(sessionId).catch(() => null)));
     }
 
-
     // Verify we got the right session
-    if (session.id !== sessionId) {
-      console.error(`[AIService] CRITICAL ERROR: Requested session ${sessionId} but got session ${session.id}!`);
-      trackSendBlocked('session_mismatch', session.provider);
-      throw new Error(`Session mismatch: requested ${sessionId} but got ${session.id}`);
+    if (storedSession.id !== sessionId) {
+      console.error(`[AIService] CRITICAL ERROR: Requested session ${sessionId} but got session ${storedSession.id}!`);
+      trackSendBlocked('session_mismatch', storedSession.provider);
+      throw new Error(`Session mismatch: requested ${sessionId} but got ${storedSession.id}`);
     }
 
     // A workstream container only groups sessions; it has no agent of its own.
-    if (session.sessionType === 'workstream') {
+    if (storedSession.sessionType === 'workstream') {
       throw new Error(`Cannot send a message to workstream ${sessionId}; start a session inside it instead`);
     }
+
+    // Actions can switch models on an existing session. Resolve once for this
+    // turn without replacing the stored choice or mutating the session cache.
+    const selection = storedSession.model || storedSession.providerConfig?.model;
+    const resolved = selection && await resolveModelForRun(
+      this.svc, storedSession.provider as AIProviderType, selection, storedSession.worktreePath || workspacePath,
+    );
+    const session = resolved && resolved !== selection ? { ...storedSession, model: resolved } : storedSession;
 
     if (session.providerConfig && 'imported' in session.providerConfig && session.providerConfig.imported === true) {
       await claimExternalSessionForLocalExecution(session.id);
@@ -705,6 +715,7 @@ export class MessageStreamingHandler {
         force: true,
         markAsNamed: false,
       });
+      TrayManager.getInstance().onSessionTitleChanged(session.id, title);
 
       // Keep session-history UI in sync with provisional title updates without forcing a full refresh.
       for (const window of BrowserWindow.getAllWindows()) {
@@ -999,13 +1010,21 @@ export class MessageStreamingHandler {
     // because it contains entries for both the parent model AND subagent models (e.g., Haiku 200k),
     // and iteration order is not guaranteed, so we'd intermittently pick up a subagent's smaller window.
     let selectedModelContextWindow: number | undefined;
+    let codexServiceTier: DocumentContext['codexServiceTier'];
     const sessionModelId = session.model || session.providerConfig?.model;
     if (sessionModelId) {
       const models = await ModelRegistry.getModelsForProvider(
         session.provider as AIProviderType,
         effectiveWorkspacePath,
       );
-      selectedModelContextWindow = models.find(m => m.id === sessionModelId)?.contextWindow;
+      const selectedModel = models.find(m => m.id === sessionModelId);
+      selectedModelContextWindow = selectedModel?.contextWindow;
+      // The session preference can outlive a model switch or a catalog refresh.
+      const tier = session.metadata?.codexServiceTier;
+      if (session.provider === 'openai-codex' && selectedModel?.supportsCodexFast &&
+          (tier === 'priority' || tier === 'default')) {
+        codexServiceTier = tier;
+      }
     }
 
     // Re-register tool handler with the CURRENT document context from this message
@@ -1190,18 +1209,20 @@ export class MessageStreamingHandler {
     this.installListener(provider, 'askUserQuestion:cancelled', askUserQuestionListeners.onCancelled);
 
     // Listen for tool permission requests and forward to renderer
-    const onToolPermissionPending = async (data: { requestId: string; sessionId: string; workspacePath: string; request: any; timestamp: number }) => {
+    const onToolPermissionPending = async (data: { requestId: string; sessionId: string; workspacePath: string; request: any; timestamp: number; controlOnly?: boolean }) => {
       logger.main.info('[AIService] Tool permission requested:', data.requestId);
       safeSend(event, 'ai:toolPermission', data);
       openPrompt(data.sessionId, data.requestId, 'approval');
 
       // Update session status so all windows show the pending indicator
-      getSessionStateManager().updateActivity({
-        sessionId: data.sessionId,
-        status: 'waiting_for_input',
-      }).catch((err) => {
-        logger.main.error('[AIService] Failed to update session status to waiting_for_input:', err);
-      });
+      if (!data.controlOnly) {
+        getSessionStateManager().updateActivity({
+          sessionId: data.sessionId,
+          status: 'waiting_for_input',
+        }).catch((err) => {
+          logger.main.error('[AIService] Failed to update session status to waiting_for_input:', err);
+        });
+      }
 
       // Play permission request sound (don't block on async title lookup)
       const soundService = SoundNotificationService.getInstance();
@@ -1219,11 +1240,13 @@ export class MessageStreamingHandler {
     this.installListener(provider, 'toolPermission:pending', onToolPermissionPending);
 
     // Listen for tool permission resolved and forward to renderer
-    const onToolPermissionResolved = (data: { requestId: string; sessionId: string; response: any; timestamp: number }) => {
+    const onToolPermissionResolved = (data: { requestId: string; sessionId: string; response: any; timestamp: number; controlOnly?: boolean }) => {
       logger.main.info('[AIService] Tool permission resolved:', data.requestId);
       safeSend(event, 'ai:toolPermissionResolved', { ...data, workspacePath: effectiveWorkspacePath });
       resolvePrompt(data.sessionId, data.requestId);
-      if (hasOpenPrompts(data.sessionId)) return;
+      // A permission response for a control-only query must not create a
+      // streaming turn or keep queued prompts waiting for a completion event.
+      if (data.controlOnly || hasOpenPrompts(data.sessionId)) return;
 
       // Update session status back to running so all windows clear the pending indicator
       getSessionStateManager().updateActivity({
@@ -1578,6 +1601,7 @@ export class MessageStreamingHandler {
       const effectiveMode = documentContext?.mode ?? session.mode;
 
       const contextWithSession: DocumentContext = {
+        ...(codexServiceTier && { codexServiceTier }),
         agentToolScope: session.metadata?.toolScope === 'read' || session.metadata?.toolScope === 'write' ? session.metadata.toolScope : undefined,
         // Document fields from prepared context
         filePath: preparedContext.filePath,
@@ -2448,10 +2472,13 @@ export class MessageStreamingHandler {
             safeSend(event, 'ai:error', {
               sessionId: session.id,
               message: errorMsg,
-              isAuthError: chunk.isAuthError || false,
+              // An agy sign-in error is Gemini's, not Claude's login.
+              isAuthError: (chunk.isAuthError && !chunk.isAgyLoginRequired) || false,
               isBedrockToolError,
               isServerError,
               isCodexAuthRequired: chunk.isCodexAuthRequired || false,
+              isAgyInstallRequired: chunk.isAgyInstallRequired || false,
+              isAgyLoginRequired: chunk.isAgyLoginRequired || false,
               isUsageLimit: chunk.usageLimitType !== undefined,
             });
             if (chunk.usageLimitResetsAtMs !== undefined) {
@@ -2459,8 +2486,8 @@ export class MessageStreamingHandler {
                 .catch(error => logger.main.error('[AIService] Failed to schedule usage-limit resume:', error));
             }
 
-            // An in-band 'error' chunk from a tool-loop agent (Gemini's only
-            // failure-settle path) does NOT throw, so the outer catch never runs
+            // An in-band 'error' chunk from a tool-loop agent (an extension
+            // agent's only failure-settle path) does NOT throw, so the outer catch never runs
             // and the session would never move off 'running'. Without a terminal
             // transition no session:error fires, a spawned child stays 'running'
             // forever and a meta-agent waits on it indefinitely while it holds a
@@ -2471,7 +2498,7 @@ export class MessageStreamingHandler {
             // meta-agent child is already settled by the queued-prompt chain
             // (onChainSettled -> endSession); adding our own terminal transition
             // on top would emit a second, contradictory notification to the
-            // parent. A direct Gemini chat that errors in-band has no other
+            // parent. A direct tool-loop chat that errors in-band has no other
             // settle path, so without this it stays 'running'.
             if (
               isToolLoopSession
@@ -2973,10 +3000,9 @@ export class MessageStreamingHandler {
 
       await codexQuestionTurns.end(questionTurn);
 
-      // A Gemini turn ran, so the Antigravity language server is up. Wake the
-      // usage poller, which deliberately never starts the server itself and so
-      // otherwise shows a muted chip forever. Fire-and-forget: a usage refresh
-      // must never delay or fail a turn.
+      // A Gemini turn completed: refresh the usage meter from `agy usage`
+      // (throttled to one read a minute inside the service). Fire-and-forget:
+      // a usage refresh must never delay or fail a turn.
       if (session?.provider === 'antigravity-gemini-agent') {
         void geminiUsageService.recordActivity().catch(() => {
           /* usage display only */

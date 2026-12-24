@@ -23,6 +23,7 @@
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -234,6 +235,10 @@ export const EmbedFrame: React.FC<EmbedFrameProps> = (props) => {
   // reinstates itself.
   const [nodeSelected, setSelected, clearSelection] = useLexicalNodeSelection(nodeKey);
   const isSelected = detached || nodeSelected;
+  // A video's controls work on the first click: no shield, and it eats no
+  // wheel or drag gestures the host editor needs.
+  const isVideo = /\.(mp4|webm|mov|m4v|ogv)$/i.test(src.split(/[?#]/, 1)[0]);
+  const isLive = isSelected || isVideo;
 
   const handleShieldClick = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
@@ -291,6 +296,24 @@ export const EmbedFrame: React.FC<EmbedFrameProps> = (props) => {
   // event that fires when our own save hits disk (we don't want to round-
   // trip the bytes back through the extension's onFileChanged callback).
   const lastSavedContentRef = useRef<string | null>(null);
+  // Disk bytes the editor's content descends from, sent as `lastKnownContent`
+  // so a write over a newer external version is refused rather than silently
+  // overwritten (#2131). Same three refs and reasons as `CanvasCardHost`.
+  const diskBaselineRef = useRef<string | null>(null);
+  const saveErrorRef = useRef<unknown>(null);
+  const unmountedRef = useRef(false);
+  const fileChangeListeners = useRef(new Set<(content: string) => void>());
+  // Advance the baseline only for content the editor took; see
+  // `CanvasCardHost.applyDiskContent`.
+  const applyDiskContent = useCallback((content: string): boolean => {
+    let applied = true;
+    for (const listener of fileChangeListeners.current) {
+      const result: unknown = listener(content);
+      if (result === false) applied = false;
+    }
+    if (applied) diskBaselineRef.current = content;
+    return applied;
+  }, []);
 
   // Surfaces the blocked state. Without it an embed stops autosaving after its
   // retries are spent and the user has no signal that their edits are only in
@@ -307,8 +330,16 @@ export const EmbedFrame: React.FC<EmbedFrameProps> = (props) => {
         isDirty: () => isDirtyRef.current,
         onBlockedChange: setSaveBlockedErrorType,
         save: async () => {
+          saveErrorRef.current = null;
           for (const cb of saveRequestListeners.current) {
             await cb();
+          }
+          // `useEditorLifecycle` swallows save errors; the controller's retry
+          // and blocked strip need to see them.
+          if (saveErrorRef.current !== null) {
+            const error = saveErrorRef.current;
+            saveErrorRef.current = null;
+            throw error;
           }
         },
       }),
@@ -339,18 +370,25 @@ export const EmbedFrame: React.FC<EmbedFrameProps> = (props) => {
     }, 2000);
     return () => {
       clearInterval(interval);
+      // On unmount the layout cleanup below already flushed while the editor
+      // still held its content.
+      if (unmountedRef.current) return;
       void autosave.flush('left-edit-mode');
     };
   }, [isReadOnly, autosave]);
 
   // An embed unmounts when its host document closes or the node is deleted,
-  // and neither waits for the debounce.
-  useEffect(
-    () => () => {
+  // and neither waits for the debounce. A layout cleanup, so the flush pulls
+  // content before child class components tear down: Excalidraw empties its
+  // scene in `componentWillUnmount`, and a passive cleanup saved that empty
+  // scene over the file (#2131).
+  useLayoutEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
       void autosave.flush('unmounted');
-    },
-    [autosave],
-  );
+    };
+  }, [autosave]);
 
   const host = useMemo(() => {
     if (!absolutePath) return null;
@@ -365,10 +403,11 @@ export const EmbedFrame: React.FC<EmbedFrameProps> = (props) => {
         };
       },
       subscribeToFileChanges(path, cb) {
+        fileChangeListeners.current.add(cb);
         const atom = fileChangedOnDiskAtomFamily(path);
-        return store.sub(atom, () => {
+        const unsubscribe = store.sub(atom, () => {
           readFileFromDisk(path)
-            .then((content) => {
+            .then(async (content) => {
               // Save-echo dedup: the file-watcher fires immediately after
               // our own write. Skip the callback if the content matches
               // what we just saved so we don't bounce the bytes through
@@ -379,7 +418,16 @@ export const EmbedFrame: React.FC<EmbedFrameProps> = (props) => {
               ) {
                 return;
               }
-              cb(content);
+              if (content === diskBaselineRef.current) return;
+              if (isDirtyRef.current) {
+                // Save the unsaved edits first so main keeps them beside the
+                // file before the disk version replaces them. Same reasoning
+                // as `CanvasCardHost` (#2131).
+                await autosave.flush('external-change');
+                if (isDirtyRef.current) return;
+                if (content === diskBaselineRef.current) return;
+              }
+              applyDiskContent(content);
             })
             .catch((err) => {
               console.error(
@@ -389,15 +437,51 @@ export const EmbedFrame: React.FC<EmbedFrameProps> = (props) => {
               );
             });
         });
+        return () => {
+          fileChangeListeners.current.delete(cb);
+          unsubscribe();
+        };
       },
-      readFile: readFileFromDisk,
+      async readFile(path) {
+        const content = await readFileFromDisk(path);
+        diskBaselineRef.current = content;
+        return content;
+      },
       async saveFile(path, content) {
         const text =
           typeof content === 'string'
             ? content
             : new TextDecoder().decode(content);
         lastSavedContentRef.current = text;
-        await writeFileToDisk(path, text);
+        let outcome;
+        try {
+          outcome = await writeFileToDisk(path, text, diskBaselineRef.current ?? undefined);
+        } catch (error) {
+          saveErrorRef.current = error;
+          throw error;
+        }
+        if (outcome.kind === 'conflict-preserved') {
+          // Disk won; the edits are in the recovery copy. Same handling as
+          // `CanvasCardHost`.
+          console.warn(
+            '[EmbedFrame] file changed on disk; embed edits saved to',
+            outcome.preservedContentPath,
+          );
+          if (!applyDiskContent(outcome.diskContent)) {
+            // Parked for the controller, which otherwise never sees it; see
+            // `CanvasCardHost`.
+            const conflict = Object.assign(new Error('File changed on disk'), {
+              errorType: 'conflict',
+            });
+            saveErrorRef.current = conflict;
+            throw conflict;
+          }
+          isDirtyRef.current = false;
+          setIsDirty(false);
+          autosave.reset();
+          return;
+        }
+        diskBaselineRef.current = text;
         // Optimistically clear dirty -- the extension will mark dirty
         // again on the next user edit. If the write threw, the dirty
         // state stays (we don't catch here).
@@ -433,7 +517,7 @@ export const EmbedFrame: React.FC<EmbedFrameProps> = (props) => {
     // toggles) flow to the mounted extension via `host.onFileChanged(...)`
     // / `host.onReadOnlyChanged(...)` rather than re-mount, which preserves
     // the extension's view-state (pan / zoom / scroll).
-  }, [absolutePath, autosave]);
+  }, [absolutePath, autosave, applyDiskContent]);
 
   const handleEditClick = useCallback(() => {
     if (collaborativeReference) {
@@ -455,30 +539,36 @@ export const EmbedFrame: React.FC<EmbedFrameProps> = (props) => {
 
   const handleSelectedEmbedPointerDown = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
-      if (!isSelected) return;
+      if (!isLive) return;
       // Once the embed is selected, interactions inside its body should
       // stay within the embedded editor. If this bubbles to Lexical, the
       // host editor converts the NodeSelection back to a RangeSelection,
       // reinstates the shield, and Monaco immediately loses focus.
       event.stopPropagation();
     },
-    [isSelected],
+    [isLive],
   );
 
   const handleSelectedEmbedMouseDown = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
-      if (!isSelected) return;
+      if (!isLive) return;
       event.stopPropagation();
     },
-    [isSelected],
+    [isLive],
   );
 
   const handleSelectedEmbedClick = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
-      if (!isSelected) return;
+      if (!isLive) return;
       event.stopPropagation();
+      // With no shield, the click that reaches the player also selects the
+      // node, so it can still be deleted or toggled back to a link.
+      if (!isSelected) {
+        clearSelection();
+        setSelected(true);
+      }
     },
-    [isSelected],
+    [clearSelection, isLive, isSelected, setSelected],
   );
 
   const frameStyle = useMemo<React.CSSProperties>(
@@ -616,7 +706,8 @@ export const EmbedFrame: React.FC<EmbedFrameProps> = (props) => {
         onPointerDown={handleSelectedEmbedPointerDown}
         onMouseDown={handleSelectedEmbedMouseDown}
         onClick={handleSelectedEmbedClick}
-        onDoubleClick={handleBodyDoubleClick}
+        // Double-click is the player's own fullscreen gesture.
+        onDoubleClick={isVideo ? undefined : handleBodyDoubleClick}
       >
         {/* Editor wrapper establishes its own stacking context (via
          * `isolation: isolate`) so the embedded editor's internal z-
@@ -635,7 +726,7 @@ export const EmbedFrame: React.FC<EmbedFrameProps> = (props) => {
          */}
         <div
           className="embed-frame__editor-host"
-          {...(isSelected ? {} : { inert: true })}
+          {...(isLive ? {} : { inert: true })}
         >
           <EmbedErrorBoundary onError={setRenderError} absolutePath={absolutePath}>
             {host && (
@@ -647,7 +738,7 @@ export const EmbedFrame: React.FC<EmbedFrameProps> = (props) => {
             )}
           </EmbedErrorBoundary>
         </div>
-        {!isSelected && (
+        {!isLive && (
           <div
             className="embed-frame__shield"
             data-testid="embed-frame-shield"

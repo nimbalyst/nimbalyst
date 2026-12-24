@@ -322,12 +322,52 @@ export declare class TrackerSyncEngine {
      */
     private readonly pendingLaneIds;
     private schemaApplyChain;
+    /** Serializes item applies; see `applyEnvelope`. */
+    private itemApplyChain;
+    /**
+     * Newest sync id this engine has written each item at. Serialized applies
+     * still run in the order they were queued, and a bootstrap or refetch page
+     * queues its rows one at a time, so a live delta for a later row of the
+     * page can be queued ahead of that row's older copy. The desktop store
+     * writes whatever it is handed, so the older copy must be dropped here.
+     */
+    private readonly appliedItemSyncIds;
     private readonly schemaOutbox;
     /** Whether this connection's room advertised `schemaCreateOnly`; re-learned every bootstrap. */
     private schemaCreateOnlySupported;
     private readonly rollbackSnapshots;
     /** Set once `consolidatePendingUpdates` has run for this engine. */
     private outboxConsolidated;
+    /**
+     * Cursors the next bootstrap must start from to fetch an item that did not
+     * apply, each tagged with the order it was recorded in. The local
+     * high-water mark is `MAX(sync_id)`, which a later item in the same batch
+     * moves past the skipped one, so without these the skipped item is never
+     * requested again until a full resync. A finishing bootstrap drops only the
+     * ones recorded before it started: an older bootstrap's write can fail after
+     * a newer one began past that item.
+     */
+    private bootstrapRetries;
+    private bootstrapRetrySeq;
+    /**
+     * Failed store writes per item id. A write that keeps failing (for example
+     * a unique-key clash) stops asking for a rewind after
+     * `MAX_BOOTSTRAP_APPLY_ATTEMPTS`, so one bad row cannot make every
+     * reconnect fetch the room again from that row.
+     */
+    private readonly bootstrapApplyFailures;
+    /**
+     * Replayed mutations whose store kept no rollback copy (the desktop store
+     * does not save one), keyed by client mutation id. A refusal of one of these
+     * cannot be rolled back locally, so the item is fetched from the room again.
+     */
+    private readonly replayedWithoutSnapshot;
+    /** Lowest cursor still owed a refetch; see `runItemRefetch`. */
+    private refetchCursor;
+    /** The socket a refetch run is paging on, or null when none is. */
+    private refetchSocket;
+    /** Rejects the item sync requests still waiting on a socket being torn down. */
+    private readonly syncRequestCancels;
     private readonly pendingConfigChanges;
     constructor(config: TrackerSyncEngineConfig);
     /**
@@ -414,6 +454,13 @@ export declare class TrackerSyncEngine {
      * diagnosable from the warning below.
      */
     private runIdentityRecovery;
+    /**
+     * Ask the room for item rows after `sinceSyncId` on `socket`, which must
+     * still be the engine's socket. A caller that pages across awaits passes the
+     * socket it started on, so it can never send on, or take a response from,
+     * a replacement connection. `cancels` lets the socket teardown reject a
+     * request that will never be answered.
+     */
     private requestSync;
     /**
      * Bootstrap schemas from ZERO, not from the local cursor.
@@ -434,7 +481,9 @@ export declare class TrackerSyncEngine {
     private runSavedViewBootstrap;
     private requestSavedViewSync;
     private requestNavigationSync;
+    /** Apply one page of a bootstrap, keeping a retry cursor for any write that throws. */
     private applyBootstrapBatch;
+    private lowestBootstrapRetryCursor;
     private replayPending;
     private handleMessage;
     /**
@@ -447,6 +496,25 @@ export declare class TrackerSyncEngine {
     private handleDelta;
     private handleAck;
     private handleBatchAck;
+    private noteReplayWithoutSnapshot;
+    /**
+     * A refusal of a replayed mutation the store kept no rollback copy for. The
+     * local row still holds the refused content, and the room will not send the
+     * item again on its own (its sync id did not change), so fetch it again from
+     * the version the edit was based on. A refused create (no base version) is
+     * left alone: without a copy there is nothing to verify a delete against.
+     */
+    private settleRejectionWithoutSnapshot;
+    /**
+     * Fetch items from `refetchCursor` on the current socket, one run at a time.
+     * Runs only once the bootstrap has synced, so its `trackerSync` requests never
+     * share the socket with the bootstrap's own. A socket that drops mid-run
+     * leaves the cursor in place, and the next bootstrap starts the run again.
+     */
+    private runItemRefetch;
+    /** True while `socket` is still this engine's live, permitted connection. */
+    private ownsConnection;
+    private cancelSyncRequests;
     private handleSchemaDelta;
     private handleSchemaAck;
     private notifySchemaSettled;
@@ -481,6 +549,21 @@ export declare class TrackerSyncEngine {
     private handleServerError;
     private resolvePendingConfigChanges;
     /**
+     * Socket messages are dispatched without awaiting each other, and the
+     * desktop store writes whatever it is handed without comparing sync ids.
+     * Unserialized, a slow content write can finish after the delete that
+     * followed it and bring the item back. Same pattern as `applySchemaEnvelope`.
+     */
+    /**
+     * Undo a refused optimistic write, in order with remote applies. Skipped
+     * once access ended (the host may have purged the store) and when this
+     * engine already wrote a newer row for the item than the snapshot holds,
+     * such as a later delete: that row is the room's, and the snapshot would
+     * bring older content back over it.
+     */
+    private rollbackItem;
+    private applyEnvelope;
+    /**
      * Decrypt (if needed) and project a server envelope. Tolerant of
      * per-item decryption failures: a single unreadable envelope (e.g. a
      * stale-key-epoch payload arriving before our `staleKeyEpoch` rejection
@@ -490,7 +573,7 @@ export declare class TrackerSyncEngine {
      * `false` when decryption failed and the row was skipped. Callers use
      * this signal to detect a stale-key bootstrap and trigger `refreshKey()`.
      */
-    private applyEnvelope;
+    private applyEnvelopeNow;
     /**
      * Socket messages are dispatched without awaiting each other, and a host's
      * `applyRemote` awaits file writes. Unserialized, an older delivery can finish

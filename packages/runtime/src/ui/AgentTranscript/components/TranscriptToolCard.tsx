@@ -4,6 +4,7 @@ import React, { useCallback, useMemo } from 'react';
 import type { TranscriptViewMessage } from '../../../ai/server/types';
 import type { ToolCallDiffLoadResult } from '../../../ai/server/transcript';
 import { MarkdownRenderer, type TranscriptFileLocation } from './MarkdownRenderer';
+import { MessageSegment } from './MessageSegment';
 import { MaterialSymbol } from '../../icons/MaterialSymbol';
 import { JSONViewer } from './JSONViewer';
 import { formatToolArguments, extractFilePathFromArgs } from '../utils/pathResolver';
@@ -19,7 +20,10 @@ import {
 } from './CustomToolWidgets';
 import { InheritedToolCard } from './InheritedToolCard';
 import { useTranscriptToolWidgetRegistryVersion } from '../contributions';
+import { isExtensionTranscriptToolWidget } from '../contributions/TranscriptToolWidgetContributions';
+import { ExtensionToolCancel } from '../contributions/ExtensionToolWidgetContext';
 import { ToolCallChanges } from './ToolCallChanges';
+import { McpAppToolCardContext } from '../contributions/McpAppToolCardContext';
 
 /**
  * One tool call in the transcript: a registered custom widget, an edit diff
@@ -72,12 +76,15 @@ const INHERITED_LIVE_WIDGETS: ReadonlySet<CustomToolWidgetComponent> = new Set<C
 export interface SubagentChildContext {
   expandedTools: ReadonlySet<string>;
   skippedQuestionIds: ReadonlySet<string>;
+  showThinking?: boolean;
   currentTeammates?: TranscriptTeammateStatus[];
 }
 
 export interface TranscriptToolCardProps {
   toolMsg: TranscriptViewMessage;
-  toolIndex: number;
+  /** List renderers provide the disambiguated id. Standalone cards can supply a fallback index. */
+  toolId?: string;
+  toolIndex?: number;
   depth: number;
   isExpanded: boolean;
   /** A later event carries the same providerToolCallId; drop the scroll anchor. */
@@ -86,11 +93,9 @@ export interface TranscriptToolCardProps {
   skipped?: boolean;
   shared: TranscriptToolShared;
   subagentContext?: SubagentChildContext;
+  /** Render the ordinary card when an extension widget crashes. */
+  skipCustomWidget?: boolean;
 }
-
-/** The id `expandedTools` is keyed by. */
-export const getToolExpandId = (toolMsg: TranscriptViewMessage, toolIndex: number): string =>
-  toolMsg.toolCall?.providerToolCallId || toolMsg.toolCall?.toolName || `tool-${toolIndex}`;
 
 const NO_EDITS: any[] = [];
 
@@ -141,22 +146,32 @@ const looksLikeJson = (value: string) => {
   return (trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'));
 };
 
-export const getTranscriptToolKey = (
-  toolMsg: TranscriptViewMessage,
-  fallbackIndex: number,
-  depth: number
-): string => {
-  const stableId =
-    toolMsg.toolCall?.providerToolCallId ||
-    toolMsg.subagentId ||
-    (Number.isFinite(toolMsg.id) ? `id-${toolMsg.id}` : null) ||
-    (Number.isFinite(toolMsg.sequence) ? `seq-${toolMsg.sequence}` : null) ||
-    `idx-${fallbackIndex}`;
-  // Append fallbackIndex as a tiebreaker. Some providers report the same
-  // providerToolCallId for both a parent tool and a derived/echo row at the
-  // same depth, which would collide if we keyed by stableId alone.
-  return `tool-${depth}-${stableId}-i${fallbackIndex}`;
-};
+/** Base identity shared by React reconciliation and the expanded-tools set. */
+export const getToolExpandId = (toolMsg: TranscriptViewMessage, fallbackIndex: number): string =>
+  toolMsg.toolCall?.providerToolCallId ||
+  // A child action's subagentId identifies its parent, not the action.
+  (toolMsg.type === 'subagent' && toolMsg.subagentId) ||
+  (Number.isFinite(toolMsg.id) ? `id-${toolMsg.id}` : null) ||
+  (Number.isFinite(toolMsg.sequence) ? `seq-${toolMsg.sequence}` : null) ||
+  `idx-${fallbackIndex}`;
+
+/** A parent tool and its echo can share a provider id among the same siblings. */
+export function uniqueToolIds(ids: string[]): string[] {
+  if (ids.length < 2) return ids;
+  const reserved = new Set(ids);
+  if (reserved.size === ids.length) return ids;
+  const counts = new Map<string, number>();
+  return ids.map(id => {
+    if (!id) return id; // A nested assistant reply has its own message key.
+    let occurrence = counts.get(id) ?? 0;
+    if (occurrence) {
+      // Skip suffixes already used by real provider ids, including later siblings.
+      while (reserved.has(`${id}-i${occurrence}`)) occurrence++;
+    }
+    counts.set(id, occurrence + 1);
+    return occurrence ? `${id}-i${occurrence}` : id;
+  });
+}
 
 const stableSerialize = (value: unknown): string => {
   if (value === null || value === undefined) return String(value);
@@ -599,15 +614,38 @@ const extractResultText = (result: any): string | null => {
   return null;
 };
 
-export const TranscriptToolCard = React.memo(function TranscriptToolCard({
+export const TranscriptToolCard = React.memo(function TranscriptToolCard(props: TranscriptToolCardProps) {
+  const appHost = React.useContext(McpAppToolCardContext);
+  const fallback = <TranscriptToolCardBody {...props} />;
+  const { shared, toolMsg, superseded } = props;
+  const tool = toolMsg.toolCall;
+  if (!appHost || shared.provider !== 'claude-code' ||
+      !shared.workspacePath || !tool?.providerToolCallId || !tool.toolName?.startsWith('mcp__')) return fallback;
+  const { Card: McpAppCard, enabled } = appHost;
+  return (
+    <McpAppCard
+      workspacePath={shared.workspacePath}
+      sessionId={shared.sessionId}
+      callId={tool.providerToolCallId}
+      toolName={tool.toolName}
+      enabled={enabled && !shared.inherited && !superseded && tool.status !== 'running'}
+      resultText={extractResultText(tool.result)}
+      fallback={fallback}
+    />
+  );
+});
+
+function TranscriptToolCardBody({
   toolMsg,
-  toolIndex,
+  toolIndex = 0,
+  toolId = getToolExpandId(toolMsg, toolIndex),
   depth,
   isExpanded,
   superseded,
   skipped,
   shared,
   subagentContext,
+  skipCustomWidget,
 }: TranscriptToolCardProps): JSX.Element | null {
   // The card is memoized, so it subscribes to the widget registry itself:
   // extension enable/disable must swap widgets without a session reload.
@@ -624,7 +662,6 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
     return { ...toolMsg, toolCall: { ...call, toolName: name, arguments: args, result: result ?? call.result } };
   }, [toolMsg, shared.provider]);
   const tool = widgetMsg.toolCall;
-  const toolId = getToolExpandId(toolMsg, toolIndex);
   const onToggle = useCallback(() => onToggleTool(toolId), [onToggleTool, toolId]);
 
   const providerToolCallId = tool?.providerToolCallId;
@@ -636,7 +673,7 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
     [providerToolCallId, createdAtMs, loadToolCallDiffs]
   );
 
-  const CustomWidget = tool?.toolName ? getCustomToolWidget(tool.toolName) : undefined;
+  const CustomWidget = !skipCustomWidget && tool?.toolName ? getCustomToolWidget(tool.toolName) : undefined;
 
   // Codex `file_change` carries its patch text in the tool arguments, so it
   // renders as a red/green diff without any main-side enrichment.
@@ -664,7 +701,6 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
 
   const isSubAgent = toolMsg.type === 'subagent';
   const isTeammate = isSubAgent && !!(toolMsg.subagent?.teammateName || toolMsg.subagent?.teamName);
-  const hasChildren = isSubAgent && toolMsg.subagent?.childEvents && toolMsg.subagent.childEvents.length > 0;
 
   if (CustomWidget && shared.inherited && !INHERITED_LIVE_WIDGETS.has(CustomWidget)) {
     return (
@@ -675,23 +711,43 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
   }
 
   if (CustomWidget) {
+    const isExtension = isExtensionTranscriptToolWidget(tool.toolName);
+    const fallback = isExtension ? (
+      <TranscriptToolCard
+        toolMsg={toolMsg}
+        toolId={toolId}
+        depth={depth}
+        isExpanded={isExpanded}
+        superseded={superseded}
+        skipped={skipped}
+        shared={shared}
+        subagentContext={subagentContext}
+        skipCustomWidget
+      />
+    ) : undefined;
+    const widget = (
+      <CustomWidget
+        message={widgetMsg}
+        isExpanded={isExpanded}
+        onToggle={onToggle}
+        workspacePath={workspacePath}
+        sessionId={sessionId}
+        readFile={readFile}
+        loadToolCallDiffs={lazyDiffLoader}
+        superseded={skipped}
+        supersededToolCall={superseded}
+        onOpenFile={onOpenFile}
+        fallback={fallback}
+      />
+    );
     return (
       <div
         data-transcript-tool-id={depth === 0 && !superseded ? tool.providerToolCallId : undefined}
         className={`rich-transcript-tool-container mb-2 ${depth > 0 ? 'nested ml-0' : ''}`}
         style={{ marginLeft: depth > 0 ? '1rem' : '0' }}
       >
-        <ToolWidgetErrorBoundary toolName={tool.toolName}>
-          <CustomWidget
-            message={widgetMsg}
-            isExpanded={isExpanded}
-            onToggle={onToggle}
-            workspacePath={workspacePath}
-            sessionId={sessionId}
-            readFile={readFile}
-            loadToolCallDiffs={lazyDiffLoader}
-            superseded={skipped}
-          />
+        <ToolWidgetErrorBoundary toolName={tool.toolName} fallback={fallback} resetKey={CustomWidget}>
+          {widget}
         </ToolWidgetErrorBoundary>
       </div>
     );
@@ -727,6 +783,9 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
 
   // Extract result text
   const resultText = tool.result ? extractResultText(tool.result) : null;
+  const children = isExpanded && isSubAgent ? toolMsg.subagent?.childEvents : undefined;
+  const childToolIds = children?.length ? uniqueToolIds(children.map((child, index) =>
+    child.type === 'assistant_message' ? '' : getToolExpandId(child, index))) : undefined;
 
   // Special styling for sub-agents and teammates
   const cardClass = isTeammate
@@ -740,6 +799,9 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
   return (
     <div className={`rich-transcript-tool-container mb-2 ${depth > 0 ? 'nested ml-0' : ''}`} style={{ marginLeft: depth > 0 ? '1rem' : '0' }}>
       <div className={cardClass}>
+        {tool.status === 'running' && tool.extensionInteraction && !tool.extensionInteraction.answer && !shared.inherited && !superseded && (
+          <ExtensionToolCancel sessionId={sessionId} identity={tool.extensionInteraction.identity} inline />
+        )}
         <button onClick={onToggle} className="rich-transcript-tool-button w-full py-1 px-2 flex items-center gap-1.5 text-left border-none cursor-pointer text-sm bg-transparent">
           {isTeammate ? (
             // Group icon for team teammates
@@ -904,21 +966,41 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
             )}
 
             {/* Recursively render child tools */}
-            {hasChildren && (
+            {children && childToolIds && (
               <div className="rich-transcript-tool-section mb-1.5">
                 <div className="rich-transcript-tool-section-label text-[var(--nim-text-faint)] mb-0.5 text-xs">
-                  {isTeammate ? 'Teammate' : 'Sub-agent'} Actions ({(toolMsg.subagent?.childEvents ?? []).length}):
+                  {isTeammate ? 'Teammate' : 'Sub-agent'} Actions ({children.length}):
                 </div>
                 <div className="rich-transcript-subagent-children flex flex-col gap-1 mt-2">
-                  {(toolMsg.subagent?.childEvents ?? []).map((childMsg: TranscriptViewMessage, childIdx: number) => {
+                  {children.map((childMsg, childIdx) => {
+                    if (childMsg.type === 'assistant_message') {
+                      return (
+                        <MessageSegment
+                          nestedReply
+                          key={childMsg.id}
+                          message={childMsg}
+                          isUser={false}
+                          showToolCalls={false}
+                          showThinking={!!subagentContext?.showThinking}
+                          expandedTools={subagentContext?.expandedTools}
+                          onToggleToolExpand={onToggleTool}
+                          onOpenFile={onOpenFile}
+                          onOpenSession={onOpenSession}
+                          sessionId={sessionId}
+                          workspacePath={workspacePath}
+                          provider={shared.provider}
+                        />
+                      );
+                    }
                     const childCallId = childMsg.toolCall?.providerToolCallId;
+                    const childToolId = childToolIds[childIdx];
                     return (
                       <TranscriptToolCard
-                        key={getTranscriptToolKey(childMsg, childIdx, depth + 1)}
+                        key={`tool-${depth + 1}-${childToolId}`}
                         toolMsg={childMsg}
-                        toolIndex={childIdx}
+                        toolId={childToolId}
                         depth={depth + 1}
-                        isExpanded={subagentContext?.expandedTools.has(getToolExpandId(childMsg, childIdx)) ?? false}
+                        isExpanded={subagentContext?.expandedTools.has(childToolId) ?? false}
                         superseded={false}
                         skipped={childCallId ? (subagentContext?.skippedQuestionIds.has(childCallId) ?? false) : undefined}
                         shared={shared}
@@ -974,4 +1056,4 @@ export const TranscriptToolCard = React.memo(function TranscriptToolCard({
       </div>
     </div>
   );
-});
+}

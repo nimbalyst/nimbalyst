@@ -23,8 +23,10 @@ import {
   FEEDBACK_REQUEST_TAB_TITLE,
   isFeedbackRequestTab,
 } from '../components/FeedbackRequest/feedbackRequestTab';
+import { DocumentModelRegistry } from '../services/document-model/DocumentModelRegistry';
 import { store as jotaiStore, editorDirtyAtom, makeEditorKey } from '@nimbalyst/runtime/store';
 import { pushTabHistory, stepTabHistory, type PageScroll, type TabHistory, type TabHistoryEntry } from './tabHistory';
+import { parseMcpAppTabId } from '../../shared/mcpAppDisplay';
 
 export interface TabData {
   id: string;
@@ -52,7 +54,7 @@ export interface TabData {
    * `'personal-page'` = a local personal page in Pages mode
    * (`personal://<documentId>`), body stored in the local database.
    */
-  kind?: 'file' | 'tracker' | 'type' | 'personal-page';
+  kind?: 'file' | 'tracker' | 'type' | 'personal-page' | 'mcpApp';
   /** For tracker tabs: the tracker item id (also encoded in filePath). */
   trackerItemId?: string;
   /** For type tabs: the tracker type id (also encoded in filePath). */
@@ -115,6 +117,7 @@ export function isNonFilesystemTab(filePath: string): boolean {
     filePath.startsWith('virtual://') ||
     isCollabUri(filePath) ||
     isTrackerTabPath(filePath) ||
+    !!parseMcpAppTabId(filePath) ||
     isTypeTabPath(filePath) ||
     isPersonalPageTabPath(filePath)
   );
@@ -127,6 +130,7 @@ function resolveTabDisplayName(filePath: string, displayName?: string): string {
   // A feedback request tab's last path segment is an opaque request id, so
   // getFileName would title the tab with a uuid on restore.
   if (isFeedbackRequestTab(filePath)) return requestedName || FEEDBACK_REQUEST_TAB_TITLE;
+  if (parseMcpAppTabId(filePath)) return requestedName || 'MCP App';
   if (!isCollabUri(filePath)) return requestedName || getFileName(filePath);
 
   const transportName = getFileName(filePath);
@@ -156,7 +160,7 @@ function tabFieldsForPath(filePath: string, displayName?: string): Pick<
     filePath,
     fileName,
     isVirtual: filePath.startsWith('virtual://'),
-    kind: isTracker ? 'tracker' : isType ? 'type' : isPersonalPage ? 'personal-page' : 'file',
+    kind: parseMcpAppTabId(filePath) ? 'mcpApp' : isTracker ? 'tracker' : isType ? 'type' : isPersonalPage ? 'personal-page' : 'file',
     trackerItemId: isTracker ? filePath.slice(TRACKER_TAB_PREFIX.length) : undefined,
     trackerTypeId: isType ? filePath.slice(TYPE_TAB_PREFIX.length) : undefined,
     personalDocumentId: isPersonalPage ? filePath.slice(PERSONAL_PAGE_TAB_PREFIX.length) : undefined,
@@ -384,7 +388,7 @@ export function TabsProvider({
     if (!tab) return;
 
     // Add to closed tabs history
-    store.closedTabs = [tab, ...store.closedTabs].slice(0, MAX_CLOSED_TAB_HISTORY);
+    if (tab.kind !== 'mcpApp') store.closedTabs = [tab, ...store.closedTabs].slice(0, MAX_CLOSED_TAB_HISTORY);
 
     // Call onTabClose callback
     onTabCloseRef.current?.(tab);
@@ -407,7 +411,10 @@ export function TabsProvider({
       window.electronAPI.invoke('stop-watching-file', tab.filePath).catch(() => {});
       // Closing drops any unsaved buffer, so clear the dirty flag in main; this
       // lets personal docs sync flush a deferred remote write (NIM-853, Layer 4).
-      window.electronAPI.send?.('editor:dirty-changed', { filePath: tab.filePath, isDirty: false });
+      const model = DocumentModelRegistry.get(tab.filePath);
+      if (!model || model.getAttachCount() < 2 || !model.isDirty()) {
+        window.electronAPI.send?.('editor:dirty-changed', { filePath: tab.filePath, isDirty: false });
+      }
     }
 
     // Update active tab if needed
@@ -530,8 +537,12 @@ export function TabsProvider({
   const navigateTab = useCallback((tabId: string, filePath: string, displayName?: string): void => {
     const tab = slotRef.current.store.tabs.get(tabId);
     if (!tab || tab.filePath === filePath) return;
+    if (tab.kind === 'mcpApp' || parseMcpAppTabId(filePath)) {
+      addTab(filePath, '', true, displayName);
+      return;
+    }
     showInTab(tab, filePath, displayName, pushTabHistory(tab.history, leavingEntry(tab)));
-  }, [leavingEntry, showInTab]);
+  }, [addTab, leavingEntry, showInTab]);
 
   // The tab steps in place even when another tab shows the same page.
   const stepTab = useCallback((tabId: string, direction: -1 | 1, isAvailable?: (entry: TabHistoryEntry) => boolean): boolean => {

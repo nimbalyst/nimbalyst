@@ -19,10 +19,12 @@ import { type AIProviderType, type DocumentContext, type Message, type SessionTy
 import * as fs from 'fs';
 import { remoteSessions } from '../remoteSessions';
 import { registerRemoteSessionHandlers } from './registerRemoteSessionHandlers';
+import { resolveModelForRun } from '../resolveModelForRun';
 import { loadForkHistory } from '../forkTranscriptHistory';
 import { database } from '../../../database/PGLiteDatabaseWorker';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import { replaceDeprecatedSelection } from '@nimbalyst/runtime/ai/retiredProviders';
+import { resetMcpAppMessages } from '../mcpAppMessageLimit';
 
 /**
  * Session CRUD and the send-message entry point.
@@ -107,11 +109,8 @@ export function registerSessionHandlers(ctx: AIServiceContext): void {
     }
 
     // Get model details if specified
-    let model = modelId;
-    if (!model) {
-      // Use provider defaults when no explicit model is supplied
-      model = await ModelRegistry.getDefaultModel(provider);
-    }
+    const model = await resolveModelForRun(ctx, provider,
+      modelId || await ModelRegistry.getDefaultModel(provider), worktreePath || workspacePath);
 
     // For claude-code, don't pass a model at all - let it handle its own selection
     const providerConfig: any = {
@@ -306,6 +305,7 @@ export function registerSessionHandlers(ctx: AIServiceContext): void {
   safeHandle('ai:recordPendingSubmission', async (_event, sessionId: string, prompt: string) => {
     if (!sessionId) throw new Error('ai:recordPendingSubmission requires a sessionId');
     const pending = await getPendingSubmissionStore().record(sessionId, prompt);
+    if (prompt.trim()) resetMcpAppMessages(sessionId);
     return { submissionId: pending.id };
   });
 
@@ -313,6 +313,11 @@ export function registerSessionHandlers(ctx: AIServiceContext): void {
     if (args[3]) await remoteSessions.assertLocalExecution(args[3]);
     const sessionId = args[3];
     const submissionId = (args[2] as { submissionId?: unknown } | undefined)?.submissionId;
+    const source = args[2]?.promptProvenance;
+    if (sessionId && typeof submissionId !== 'string' && typeof args[1] === 'string' && args[1].trim() &&
+        !args[2]?.promptOrigin && source?.actor === 'human' && source.origin === 'composer') {
+      resetMcpAppMessages(sessionId);
+    }
     try {
       return await ctx.sendMessageHandler!(...args);
     } finally {

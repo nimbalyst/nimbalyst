@@ -1,0 +1,12 @@
+{
+  "type": "reply",
+  "reqId": "r22",
+  "ok": false,
+  "error": {
+    "code": "decisionTooLarge",
+    "message": "This decision is too large to send whole; answer it from its preview.",
+    "retry": "never",
+    "bodyBytes": 716800,
+    "limitBytes": 524288
+  }
+}

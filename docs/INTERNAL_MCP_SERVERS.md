@@ -8,14 +8,14 @@ Nimbalyst runs MCP servers **inside the Electron main process** to provide AI ca
 
 ### Consolidated topology (one port, many endpoints)
 
-A **single unified internal HTTP server** (`httpServer.ts`) hosts every first-party endpoint on one port and one bearer token (Issue #146). Each endpoint is its own `config[name]` to the agent (the SDK namespaces tools by config-key, so `mcp__<server>__<tool>`), with its own load policy. The single source of truth for the layout is `packages/runtime/src/ai/server/services/mcpTopology.ts`; registration is in `McpConfigService.getMcpServersConfig`.
+A **single unified internal HTTP server** (`httpServer.ts`) hosts every first-party endpoint on one port (Issue #146). Each caller authenticates with a bearer token that says who it is; see [Who is calling](#who-is-calling). Each endpoint is its own `config[name]` to the agent (the SDK namespaces tools by config-key, so `mcp__<server>__<tool>`), with its own load policy. The single source of truth for the layout is `packages/runtime/src/ai/server/services/mcpTopology.ts`; registration is in `McpConfigService.getMcpServersConfig`.
 
 Three orthogonal axes (see `mcpTopology.ts`): **server boundary** = the unit of user-meaningful opt-out; **load policy** = eager (`alwaysLoad`) / deferred (surfaced by ToolSearch on intent) / conditional; **transport** = one port, one endpoint path per server.
 
 | Server (config-key) | Endpoint | Load policy | Tools |
 | --- | --- | --- | --- |
 | `nimbalyst` (core) | `/mcp/core` | per-tool eager/deferred | AskUserQuestion, PromptForUserInput, display_to_user, and update_session_meta are always loaded. capture_editor_screenshot, get_session_edited_files, and developer_git_commit_proposal defer through ToolSearch. The endpoint carries the long `tool_timeout_sec` because commit-proposal and user-input calls block on user input. |
-| `nimbalyst-host` | `/mcp/host` | deferred | App config (settings_get_overview, appearance_\*, ai_\*, analytics_set_enabled, features_toggle, extension_set_enabled, sync_set_for_project, workspace_create/open/set_trust); session-context (get_session_summary, get_workstream_\*, list_recent_sessions, schedule_wakeup, update_session_board); child-session orchestration (create_session, spawn_session, send_prompt, notify_user, respond_to_prompt, get_session_status/result, list_spawned_sessions, list_worktrees, consume_session_inbox). The settings tools are dropped for the meta-agent profile and the settings kill-switch (`hostExcludeSettings` flag); session-context + meta-agent stay. |
+| `nimbalyst-host` | `/mcp/host` | deferred | App config (settings_get_overview, appearance_\*, ai_\*, analytics_set_enabled, features_toggle, extension_set_enabled, sync_set_for_project, workspace_create/open/set_trust); session-context (get_session_summary, get_workstream_\*, list_recent_sessions, schedule_wakeup, update_session_board, update_session_boards); child-session orchestration (create_session, spawn_session, send_prompt, notify_user, respond_to_prompt, get_session_status/result, list_spawned_sessions, list_worktrees, ai_list_models, consume_session_inbox); central-project delegation (list_delegation_projects, delegate_to_project), listed only for a caller with its own session token. The settings tools are dropped for the meta-agent profile and the settings kill-switch (`hostExcludeSettings` flag); session-context + meta-agent stay. |
 | `nimbalyst-trackers` | `/mcp/trackers` | deferred + per-project opt-out | tracker CRUD + config (`tracker_*`). The whole server is omitted when the per-project **Trackers → AI Agent Access** toggle (`trackersEnabled`) is off. |
 | `nimbalyst-situational` | `/mcp/situational` | deferred | voice_agent_speak/stop; collaborative document body and inline-comment tools (`readCollabDoc`, `applyCollabDocEdit`, `readCollabDocComments`, `replyToCollabDocComment`, `createCollabDocComment`); organization-member and resource-sharing reads (`findOrgMembers`, `getResourceSharingStatus`); cross-user feedback drafting (`RequestFeedback`); feedback_anonymize_text/get_environment/open_github_issue. |
 | `nimbalyst-<ext>` (one per extension) | `/mcp/ext/<id>` | deferred | Each active extension contributes its own server (`nimbalyst-excalidraw`, `nimbalyst-slides`, …) so the extension long-tail leaves the eager path. Surfaced by ToolSearch on intent — creation flows work with no file open. |
@@ -80,6 +80,44 @@ Settings writes route through `SettingsControlService` (allow-list, deny-list fo
 3. **Workspace Context**: Workspace paths are passed via query parameters
 4. **IPC Bridge**: Services coordinate with renderer via IPC handlers
 5. **SSE Transport**: MCP protocol uses Server-Sent Events over HTTP
+
+### Who is calling
+
+`mcpAuth.ts` turns the bearer token into a principal, and `mcpConnectionIdentity.ts` derives the session and project from it. The `sessionId` and `workspacePath` in the URL may agree with the token but cannot override it: a mismatch is a 403. Worktrees and other spellings of the same folder count as the same project. Each transport remembers the principal that opened it and refuses requests from any other.
+
+| Principal | Token | Who holds it | What it proves |
+| --- | --- | --- | --- |
+| `session` | Session ID and project path, signed with the launch token | Every provider that builds its MCP configuration per session, the Claude CLI permission hook, and the extension-dev server entry | One agent session in one project |
+| `workspace` | Project path, signed with the launch token | OpenCode, whose shared server keeps one registration per server name and directory | One project. The session is still a claim, checked to belong to that project |
+| `app` | The launch token itself | The `nim` CLI and Nimbalyst's own processes | A process the user started. Session and project are both claims |
+
+Tokens are minted by `mintMcpToken`, are not stored, and stop working when Nimbalyst restarts. Never put the launch token in a configuration, environment variable or hook handed to an agent.
+
+### Changing another project's trust
+
+`workspace_set_trust` on the caller's own project works as it always has. For any other project, `SettingsControlService` asks the user first through `requestHostConfirmation`, in every permission mode, and refuses when there is no session to ask in. The card expires after 10 minutes. An answer that arrives after the tool call has ended changes nothing.
+
+### Central project orchestration
+
+`list_delegation_projects` lists the selected central project's targets. `delegate_to_project(project, task, requestId?)` starts a top-level task session in a target and returns a `requestId` at once. The final report arrives later in the delegating session. `ask_project(project, question, requestId?)` and `list_askable_projects` remain unlisted compatibility aliases, subject to the same policy.
+
+- **Permission.** In Project Permissions → Project Orchestration, the user selects one central project and its allowed targets. The local app setting is `projectOrchestration: { project, targets }`, disabled by default. Selecting a different central project clears targets. Legacy `agentInboundProjects` entries grant no authority. No agent tool writes the configuration (see exclusions below). Central-project identity and target permission are checked on every task, follow-up and final report. Queued tasks recheck permission and target trust before opening a window or dispatching; revoked tasks fail without running. Project moves update the configuration with rollback support.
+- **What the permission is not.** It is not a sandbox. The new session runs under the target project's own trust and permission mode, so a task can do anything an agent there can do.
+- **What goes back.** Only the final response of a delegated turn. Turns the target project's user starts in the same session are not sent, though a later report can draw on them; the session shows a notice that says so.
+- **Claude CLI.** Report bounds use the CLI's whole-turn idle/exit signal, after pending transcript writes. Text typed directly into the raw terminal while a delegated task is still running can become part of that task's context and final report; it cannot reliably be separated from that turn.
+- **Follow-ups.** Pass the `requestId`. Only the session that created the task may do this. A follow-up waits for the current turn and is never merged with other queued prompts.
+- **Limits.** Three outstanding tasks and 20 calls an hour per source session, follow-ups included. The hourly count is kept in memory. Delegated sessions, spawned descendants and forks cannot delegate onward; the descendant marker survives hierarchy changes and deletion of the creator.
+- **Windows.** The task opens the target project when no window has it, and the report opens the orchestration project (drive reason `project-ask`).
+- **Who can call it.** Only a `session` principal in the selected orchestration project, so not the `nim` CLI and not OpenCode. No access to arbitrary existing target sessions. Delegated sessions and descendants cannot initiate cross-project delegation. Other same-project tools and cross-project summary/phase/tag/tracker-link operations are unchanged.
+
+The service is `services/projectAsk/ProjectAskService.ts`. Its state is `projectAsk` in the asked session's metadata.
+
+### What the trust confirmation and the project list do not cover
+
+They guard against mistakes and injected instructions acting through agent tools. They do not contain these agents, which can act as the user:
+
+- **An agent with unrestricted shell access.** It can read other projects, the app's files and the launch token.
+- **An agent with `renderer_eval`**, the extension-dev tool that works only when Nimbalyst runs in development mode. It runs code in the renderer, which can call the permission IPC, so it can change the project list or a project's trust without a confirmation. This is documented, not restricted.
 
 ### Collaborative document comments
 
@@ -522,6 +560,7 @@ app.whenReady().then(async () => {
 2. **No External Access**: Internal MCP servers should never be exposed to the network
 3. **Validate Input**: Always validate tool parameters before processing
 4. **File Path Validation**: Restrict file operations to allowed directories
+5. **Caller Identity**: Take the session and project from the connection's principal, never from tool arguments
 
 ### Error Handling
 

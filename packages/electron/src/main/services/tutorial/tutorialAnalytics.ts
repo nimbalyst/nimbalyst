@@ -7,6 +7,7 @@ export type { TutorialEntryPoint };
 const TUTORIAL_ENTRY_POINTS = new Set<TutorialEntryPoint>([
   "onboarding",
   "welcome_pane",
+  "start_page",
   "project_manager_sidebar",
   "help_menu",
   "unknown",

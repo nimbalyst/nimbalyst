@@ -14,9 +14,10 @@ import { ModelIdentifier } from './ModelIdentifier';
 import { claudeCustomModelName } from '../claudeCustomModels';
 import {
   CLAUDE_CODE_ACCEPTED_VARIANT_INPUTS,
-  CLAUDE_CODE_PINNED_SDK_MODELS,
+  claudeCodeSdkModelForVariant,
   normalizeClaudeCodeVariant,
 } from '../modelConstants';
+import { getClaudeAgentModelCatalog, type ClaudeSdkModelInfo } from '../claudeAgentModelCatalog';
 import type { TranscriptViewMessage } from './transcript/TranscriptProjector';
 import type { ApiRetryInfo } from './providers/claudeCode/apiRetry';
 export type { ToolDefinition } from '../tools/definitions';
@@ -63,6 +64,8 @@ export interface DocumentContext {
 
   // Session context (populated by backend before sending to provider)
   sessionType?: SessionType;
+  /** Codex app-server override for this turn only. Absent inherits the thread setting. */
+  codexServiceTier?: 'default' | 'priority';
   hasBeenNamed?: boolean;  // Session already has a caller-assigned name; suppresses in-band self-naming
   permissionsPath?: string;  // Path for permission lookups (may differ from worktreePath)
   mcpConfigWorkspacePath?: string;  // Path for MCP config lookup (parent project for worktrees)
@@ -97,27 +100,60 @@ export interface DocumentContext {
   };
 }
 
-export type PromptActor = 'human' | 'agent' | 'system';
+export type PromptActor = 'human' | 'agent' | 'system' | 'extension' | 'mcp-app';
 
 export type PromptProvenanceOrigin =
   | 'composer'
   | 'session-orchestration'
   | 'child-session-update'
+  | 'project-question'
+  | 'project-answer'
   | 'mobile'
-  | 'automation';
+  | 'automation'
+  | 'extension-widget'
+  | 'extension-panel'
+  | 'mcp-app';
 
 export type OrchestrationMessageKind = 'instruction' | 'report' | 'status' | 'question' | 'error';
 
-export interface PromptProvenance {
+export interface ExtensionWidgetPromptSource {
+  actor: 'extension';
+  origin: 'extension-widget';
+  extensionId: string;
+  toolCallId: string;
+}
+
+export interface ExtensionPanelPromptSource {
+  actor: 'extension';
+  origin: 'extension-panel';
+  extensionId: string;
+  panelId: string;
+}
+
+export interface McpAppPromptSource {
+  actor: 'mcp-app';
+  origin: 'mcp-app';
+  serverName: string;
+  toolCallId: string;
+}
+
+export type PromptProvenance = (
+  | { actor: Exclude<PromptActor, 'extension' | 'mcp-app'>; origin: Exclude<PromptProvenanceOrigin, 'extension-widget' | 'extension-panel' | 'mcp-app'> }
+  | ExtensionWidgetPromptSource
+  | ExtensionPanelPromptSource
+  | McpAppPromptSource
+) & {
   messageKind?: OrchestrationMessageKind;
-  actor: PromptActor;
-  origin: PromptProvenanceOrigin;
   originSessionId?: string;
+  /** The sending session's title when the prompt was delivered. */
+  originSessionTitle?: string;
+  /** Set when the sending session belongs to another project: that project's name. */
+  originProjectName?: string;
   queuedPromptId?: string;
   originOrgId?: string;
   originConversationId?: string;
   originMessageId?: string;
-}
+};
 
 export interface AgentWakePromptOrigin {
   policyKey: string;
@@ -312,25 +348,38 @@ export function shouldBlockStartedSessionProviderSwitch(
  *
  * `haiku` is Haiku 5.5; `haiku-4-5` keeps Haiku 4.5 selectable.
  */
-export const CLAUDE_CODE_VARIANTS = ['fable', 'fable-5-1', 'fable-5', 'opus', 'opus-5', 'opus-4-8', 'opus-4-7', 'opus-4-6', 'sonnet', 'sonnet-5', 'sonnet-4-6', 'haiku', 'haiku-4-5'] as const;
+export const CLAUDE_CODE_VARIANTS = ['fable', 'fable-5-1', 'fable-5', 'opus', 'opus-5-5', 'opus-5', 'opus-4-8', 'opus-4-7', 'opus-4-6', 'sonnet', 'sonnet-5-5', 'sonnet-5', 'sonnet-4-6', 'haiku', 'haiku-4-5'] as const;
+
+/**
+ * The Claude Agent picker variants, in picker order: the SDK's own model list
+ * (`claudeAgentModelCatalog.ts`) once it has answered, else the static
+ * `CLAUDE_CODE_VARIANTS` fallback.
+ */
+export function getClaudeCodeVariants(): readonly string[] {
+  return getClaudeAgentModelCatalog()?.map(e => e.variant) ?? CLAUDE_CODE_VARIANTS;
+}
+
+/** Whether `variant` is a Claude Agent picker variant (catalog or static fallback). */
+export function isClaudeCodeVariant(variant: string): boolean {
+  const key = variant.toLowerCase();
+  return getClaudeCodeVariants().includes(key) || normalizeClaudeCodeVariant(key) === key;
+}
 
 /**
  * Resolves a configured model string to the SDK model value.
  *
  * Key behaviors:
- * - Canonical variants use an explicit model ID when mapped (Opus/Fable);
- *   other aliases are passed through for the SDK to resolve.
- * - Pinned variants (opus-4-6, ...) are substituted for their full Anthropic
- *   model ID from CLAUDE_CODE_PINNED_SDK_MODELS, so they always resolve to a
- *   specific version regardless of what "latest" becomes.
+ * - Every variant runs the exact model the SDK catalog lists for it
+ *   (`claudeCodeSdkModelForVariant`), so an alias row labelled `Opus 5.6`
+ *   runs Opus 5.6 and a pinned row (opus-4-6, ...) keeps its version
+ *   regardless of what "latest" becomes.
  * - For -1m variants, appends `[1m]` so the SDK adds the 1M-context beta
  *   header; the SDK strips `[1m]` before sending the model ID to the API.
  */
 export function resolveClaudeCodeModelVariant(configuredModel: string | undefined, defaultModel: string): string {
-  type ClaudeCodeVariant = typeof CLAUDE_CODE_VARIANTS[number];
   const configured = configuredModel || defaultModel;
 
-  const toSdkBase = (variant: string): string => CLAUDE_CODE_PINNED_SDK_MODELS[variant as ClaudeCodeVariant] ?? variant;
+  const toSdkBase = (variant: string): string => claudeCodeSdkModelForVariant(variant);
 
   // Try parsing with ModelIdentifier
   const parsed = ModelIdentifier.tryParse(configured);
@@ -340,8 +389,8 @@ export function resolveClaudeCodeModelVariant(configuredModel: string | undefine
   if (customModel) return customModel;
   if (parsed && isClaudeCodeFamily(parsed.provider)) {
     // baseVariant strips suffixes like -1m
-    const variant = parsed.baseVariant as ClaudeCodeVariant;
-    if ((CLAUDE_CODE_VARIANTS as readonly string[]).includes(variant)) {
+    const variant = parsed.baseVariant;
+    if (isClaudeCodeVariant(variant)) {
       const sdkBase = toSdkBase(variant);
       // Append [1m] suffix for extended context so the SDK auto-detects the 1M beta
       return parsed.isExtendedContext ? `${sdkBase}[1m]` : sdkBase;
@@ -371,6 +420,8 @@ export function resolveClaudeCodeModelVariant(configuredModel: string | undefine
 }
 
 export interface AIModel {
+  /** Concrete selection behind a versionless picker entry, for review before launch. */
+  resolvedModelId?: string;
   id: string;           // e.g., 'gpt-4', 'claude-3-5-sonnet-20241022'
   name: string;         // e.g., 'GPT-4', 'Claude 3.5 Sonnet'
   provider: AIProviderType;
@@ -396,6 +447,14 @@ export interface AIModel {
    * effort selector then follows `effortLevels.ts`' static rules.
    */
   effortLevels?: EffortLevel[];
+  /** The active Codex transport and this model's catalog entry support Fast. */
+  supportsCodexFast?: boolean;
+  /**
+   * Claude Agent / CLI rows built from the SDK's model list: the SDK row, so a
+   * process that only sees the model rows (the renderer) can rebuild the same
+   * catalog (`registerClaudeAgentCatalogFromModels`).
+   */
+  claudeSdkModel?: ClaudeSdkModelInfo;
 }
 
 export interface AIModelCost {
@@ -659,6 +718,8 @@ export interface StreamChunk {
   usageLimitResetsAtMs?: number; // A usage limit blocked the turn; when it resets (epoch ms). Drives auto-resume.
   usageLimitType?: string; // The SDK's limit type for that block, e.g. 'five_hour'
   isCodexAuthRequired?: boolean; // True when a Codex app-server session was blocked because the user is not signed in to OpenAI
+  isAgyInstallRequired?: boolean; // True when a Gemini turn could not start because the Antigravity CLI (agy) is not installed
+  isAgyLoginRequired?: boolean; // True when agy refused a Gemini turn because the user is not signed in (`agy login`)
   isProcessCrash?: boolean; // True when the agent subprocess died from a native fault (#1361), so the turn must settle as errored despite the follow-up 'complete'
   isComplete?: boolean;
   config?: unknown; // For stream_edit_start

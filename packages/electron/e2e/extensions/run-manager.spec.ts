@@ -1,5 +1,5 @@
 /**
- * Run Manager (built-in, developer mode): a run target is a named command
+ * Run Manager (built-in): a run target is a named command
  * that runs in a terminal tab Nimbalyst owns.
  *
  * One workflow against a real process: add a target for a tiny Node HTTP
@@ -82,11 +82,9 @@ test.describe('Run Manager', () => {
     page = await electronApp.firstWindow();
     await waitForAppReady(page);
 
-    // The extension exists only in developer mode. The enabled flag is set
-    // explicitly because app settings outlive a test launch, and this spec
-    // ends by turning the extension off.
+    // The enabled flag is set explicitly because app settings outlive a test
+    // launch, and this spec ends by turning the extension off.
     await page.evaluate(async (extensionId) => {
-      await window.electronAPI.invoke('developer-mode:set', true);
       await window.electronAPI.invoke('extensions:set-enabled', extensionId, true);
     }, EXTENSION_ID);
     await page.reload();
@@ -109,6 +107,9 @@ test.describe('Run Manager', () => {
   });
 
   test('adds, starts, reads and stops a run target, and stops it when the extension is turned off or the app quits', async () => {
+    // Three starts and stops, each waiting on a real port: more than the 15 s default budget.
+    // Measured 21.3 s (macOS, fresh main build); the budget is about twice that.
+    test.setTimeout(45_000);
     const panel = page.locator(PLAYWRIGHT_TEST_SELECTORS.runsPanel);
     const row = panel.locator('[data-run-id="web-server"]');
     const badge = page.locator(PLAYWRIGHT_TEST_SELECTORS.runsGutterBadge);

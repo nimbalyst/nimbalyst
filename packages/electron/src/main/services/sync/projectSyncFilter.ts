@@ -2,47 +2,60 @@ import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStat
 import { store } from '../../utils/store';
 import { resolveProjectPath } from '../../utils/workspaceDetection';
 import { transcriptBackfill, type TranscriptBackfill } from './transcriptBackfill';
+import { isProjectSynced, type ProjectSyncScope } from '../../../shared/sync/projectSyncMode';
 
-/**
- * Predicate handed to `getAllSessionsForSync` so reconciliation never loads
- * sessions from projects the user did not enable. An empty enabled list means
- * "sync nothing", which is what the per-session filter this replaced already
- * did.
- *
- * Sessions running in a git worktree may have a workspaceId of
- * ".../<project>_worktrees/<name>" rather than the parent project path the user
- * enabled in Settings > Sync. Claude sessions normally adopt the parent path via
- * adoptWorktreeForSession(), but the Codex provider currently does not, so a
- * Codex worktree session keeps the raw worktree path. Accept either form.
- * `resolveProjectPath` touches the disk, so this runs once per distinct
- * workspace path rather than once per session.
- */
-export function createEnabledProjectFilter(): (workspaceId: string) => boolean {
-  const enabledProjectIds = new Set(store.get('sessionSync')?.enabledProjects ?? []);
-  return (workspaceId: string) =>
-    enabledProjectIds.has(workspaceId) || enabledProjectIds.has(resolveProjectPath(workspaceId));
-}
+export type ProjectSyncScopeSource = () => ProjectSyncScope | null | undefined;
 
-/**
- * Whether a project is enabled right now. The enabled list is read on every
- * call so a Settings change applies without restarting sync; each workspace
- * path resolves (a disk touch) once.
- */
-export function createLiveProjectEnabledCheck(
-  getEnabledProjects: () => readonly string[] = () => store.get('sessionSync')?.enabledProjects ?? [],
-  resolve: (workspaceId: string) => string = resolveProjectPath,
-): (workspaceId: string) => boolean {
+const storedScope: ProjectSyncScopeSource = () => store.get('sessionSync');
+
+/** `resolve` with one disk touch per distinct workspace path. */
+function memoizeResolve(resolve: (workspaceId: string) => string): (workspaceId: string) => string {
   const resolvedByWorkspace = new Map<string, string>();
   return (workspaceId) => {
-    const enabled = getEnabledProjects();
-    if (enabled.includes(workspaceId)) return true;
     let resolved = resolvedByWorkspace.get(workspaceId);
     if (resolved === undefined) {
       resolved = resolve(workspaceId);
       resolvedByWorkspace.set(workspaceId, resolved);
     }
-    return enabled.includes(resolved);
+    return resolved;
   };
+}
+
+/**
+ * Predicate handed to `getAllSessionsForSync` so reconciliation never loads
+ * sessions from projects sync does not cover. Coverage is the shared rule in
+ * `shared/sync/projectSyncMode.ts`: `selected` mode (or no mode, for configs
+ * written before it existed) covers `enabledProjects`, so an empty list syncs
+ * nothing; `all` mode covers every project except `excludedProjects`.
+ *
+ * Sessions running in a git worktree may have a workspaceId of
+ * ".../<project>_worktrees/<name>" rather than the parent project path the user
+ * chose. Claude sessions normally adopt the parent path via
+ * adoptWorktreeForSession(), but the Codex provider currently does not, so a
+ * Codex worktree session keeps the raw worktree path and follows its parent in
+ * both modes. `resolveProjectPath` touches the disk, so this runs once per
+ * distinct workspace path rather than once per session.
+ */
+export function createEnabledProjectFilter(
+  getScope: ProjectSyncScopeSource = storedScope,
+  resolve: (workspaceId: string) => string = resolveProjectPath,
+): (workspaceId: string) => boolean {
+  const scope = getScope();
+  const cachedResolve = memoizeResolve(resolve);
+  return (workspaceId: string) => isProjectSynced(scope, workspaceId, cachedResolve);
+}
+
+/**
+ * Whether a project is covered right now. The config is read on every call so
+ * a Settings change applies without restarting sync; each workspace path
+ * resolves (a disk touch) once.
+ */
+export function createLiveProjectEnabledCheck(
+  getScope: ProjectSyncScopeSource = storedScope,
+  resolve: (workspaceId: string) => string = resolveProjectPath,
+): (workspaceId: string) => boolean {
+  const cachedResolve = memoizeResolve(resolve);
+  return (workspaceId) => isProjectSynced(getScope(), workspaceId, cachedResolve);
 }
 
 /**
@@ -52,11 +65,11 @@ export function createLiveProjectEnabledCheck(
  */
 export function createLiveSessionSyncFilter(
   getWorkspaceId: (sessionId: string) => Promise<string | null | undefined>,
-  getEnabledProjects?: () => readonly string[],
+  getScope?: ProjectSyncScopeSource,
   resolve?: (workspaceId: string) => string,
 ): (sessionId: string) => Promise<boolean> {
   const workspaceBySession = new Map<string, string | null>();
-  const isEnabled = createLiveProjectEnabledCheck(getEnabledProjects, resolve);
+  const isEnabled = createLiveProjectEnabledCheck(getScope, resolve);
   return async (sessionId) => {
     let workspaceId = workspaceBySession.get(sessionId);
     if (workspaceId === undefined) {
@@ -68,17 +81,20 @@ export function createLiveSessionSyncFilter(
 }
 
 /**
- * The provider's `isTranscriptSyncDisabled`: true for a project the user has
- * not enabled, a project enabled so recently no reconcile has read the server
- * since, or a session whose earlier transcript is still owed (see
- * transcriptBackfill.ts).
+ * The provider's `isTranscriptSyncDisabled`: true for a project sync does not
+ * cover (not selected, or excluded under `all`), a project covered so recently
+ * no reconcile has read the server since, or a session whose earlier
+ * transcript is still owed (see transcriptBackfill.ts). With an empty session
+ * id it answers for the project alone; the provider's transcript batches ask
+ * that before each batch, so an exclusion stops queued uploads without a
+ * session's own owed transcript blocking its backfill.
  */
 export function createTranscriptSyncDisabledPredicate(
   backfill: Pick<TranscriptBackfill, 'isWithheld'> = transcriptBackfill,
-  getEnabledProjects?: () => readonly string[],
+  getScope?: ProjectSyncScopeSource,
   resolve?: (workspaceId: string) => string,
 ): (projectId: string, sessionId: string) => boolean {
-  const isEnabled = createLiveProjectEnabledCheck(getEnabledProjects, resolve);
+  const isEnabled = createLiveProjectEnabledCheck(getScope, resolve);
   return (projectId, sessionId) => !isEnabled(projectId) || backfill.isWithheld(projectId, sessionId);
 }
 

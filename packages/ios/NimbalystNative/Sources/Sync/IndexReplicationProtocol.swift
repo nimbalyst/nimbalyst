@@ -26,6 +26,8 @@ struct IndexPageResponse: Codable, @unchecked Sendable {
     let cursor: Int?
     let complete: Bool
     let resetRequired: Bool?
+    /// Desktop-to-server capability the phone never uses; declared so the wire shape stays pinned.
+    var supportsTranscriptSyncBatch: Bool? = nil
 }
 
 struct IndexChange: Codable, @unchecked Sendable {

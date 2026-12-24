@@ -2,6 +2,30 @@ import { describe, it, expect } from 'vitest';
 import { slimClaudeCodeChunkForStorage } from '../toolChunkUtils';
 
 describe('slimClaudeCodeChunkForStorage', () => {
+  it('keeps private MCP result fields out of storage even if malformed as scalars', () => {
+    const chunk = {
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'app', content: 'Visible result' }] },
+      tool_use_result: { content: 'Visible result', structuredContent: 'private data', _meta: 'private metadata' },
+    };
+    expect(slimClaudeCodeChunkForStorage(chunk)).toEqual({
+      ...chunk,
+      tool_use_result: { content: 'Visible result' },
+    });
+    expect(chunk.tool_use_result._meta).toBe('private metadata');
+  });
+
+  it('omits block metadata from array MCP result sidecars', () => {
+    const chunk = {
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'app', content: 'Visible result' }] },
+      tool_use_result: [{ type: 'text', text: 'Visible result', _meta: { secret: true } }],
+    };
+    expect(slimClaudeCodeChunkForStorage(chunk)).toEqual({
+      ...chunk, tool_use_result: [{ type: 'text', text: 'Visible result' }],
+    });
+  });
+
   it('drops heavy tool_use_result fields but keeps small scalars and the message', () => {
     const chunk = {
       type: 'user',

@@ -21,6 +21,7 @@ import { existsSync, readdirSync } from 'fs';
 import { mkdir } from 'fs/promises';
 import path from 'path';
 import { BrowserWindow } from 'electron';
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 
 import {
   addToRecentItems,
@@ -59,11 +60,16 @@ import { FeatureUsageService, FEATURES } from './FeatureUsageService';
 import { SessionNamingService } from './SessionNamingService';
 import { setTrackerIssueKeyPrefix } from './TrackerSyncManager';
 import { updateNativeTheme, updateWindowTitleBars } from '../theme/ThemeManager';
-import { createWindow } from '../window/WindowManager';
-import { reuseOpenWorkspaceWindow } from '../window/reuseOpenWorkspaceWindow';
-import { getWorkspaceWindowState } from '../utils/store';
-import { getWorkspaceSettingsOverview } from './workspaceSettingsOverview';
+import { openProjectWindow } from '../window/EmptyWindow';
+import { agentTrustLabelFor, getWorkspaceSettingsOverview } from './workspaceSettingsOverview';
+import { sameWorkspaceIdentity } from '../utils/workspaceIdentity';
+import { requestHostConfirmation, type HostConfirmationCall } from '../mcp/tools/hostConfirmation';
 import { transcriptBackfill } from './sync/transcriptBackfill';
+import { withProjectCovered } from './sync/projectSyncConfig';
+import { rollBackIfCurrent, runProjectScopeWrite } from './sync/projectSyncScopeWrites';
+import { otherDeviceGate } from './sync/otherDeviceGate';
+import { isProjectSyncOn, isProjectSynced, resolveProjectSyncMode } from '../../shared/sync/projectSyncMode';
+import { persistActivePersonalSyncProfile } from './PersonalSyncProfiles';
 
 // ─── Allow / deny lists ─────────────────────────────────────────────
 
@@ -200,7 +206,12 @@ export class SettingsControlService {
       sessionSync: sync
         ? {
             enabled: sync.enabled,
+            // 'all': every project except excludedProjects; 'selected': only enabledProjects.
+            projectMode: resolveProjectSyncMode(sync),
             enabledProjects: sync.enabledProjects ?? [],
+            excludedProjects: sync.excludedProjects ?? [],
+            // Sync is on; uploads wait until another device is seen on this account.
+            awaitingOtherDevice: sync.enabled && !otherDeviceGate.isOpen(),
             docSyncEnabledProjects: sync.docSyncEnabledProjects ?? [],
             environment: sync.environment ?? null,
           }
@@ -272,17 +283,15 @@ export class SettingsControlService {
     if (!existsSync(args.workspacePath)) {
       return { ok: false, message: `Path ${args.workspacePath} does not exist.` };
     }
-    addToRecentItems('workspaces', args.workspacePath, path.basename(args.workspacePath));
     this.openWorkspaceInternal(args.workspacePath);
     this.audit('workspace_open', sessionId, { path: args.workspacePath });
     return { ok: true, after: { path: args.workspacePath } };
   }
 
   private openWorkspaceInternal(workspacePath: string): void {
-    // Switches the window to the project when it is showing another rail project.
-    if (reuseOpenWorkspaceWindow(workspacePath)) return;
-    const savedState = getWorkspaceWindowState(workspacePath);
-    createWindow(false, true, workspacePath, savedState?.bounds);
+    // Focuses (and switches) the window that has the project, else binds the
+    // start page window, else creates one.
+    openProjectWindow(workspacePath);
   }
 
   // ── Sync ─────────────────────────────────────────────────────────
@@ -306,24 +315,37 @@ export class SettingsControlService {
         ok: false,
         requiresUserAction: 'stytch-signin',
         message:
-          'Sync requires sign-in. Ask the user to sign in via Settings > Sync (or use the existing UI), then retry this tool.',
+          'Sync requires sign-in. Ask the user to sign in via Settings > Mobile App (or use the existing UI), then retry this tool.',
       };
     }
 
+    // One at a time with the Mobile App page's scope writes (projectSyncScopeWrites.ts).
+    return runProjectScopeWrite(() => this.setProjectSyncNow(sessionId, workspacePath, enableSessionSync, enableDocumentSync));
+  }
+
+  private async setProjectSyncNow(
+    sessionId: string,
+    workspacePath: string,
+    enableSessionSync: boolean | undefined,
+    enableDocumentSync: boolean | undefined,
+  ): Promise<SettingsToolResult<SessionSyncConfig | null, SessionSyncConfig>> {
     const before: SessionSyncConfig | null = getSessionSyncConfig() ?? null;
     const base: SessionSyncConfig = before
       ? { ...before }
       : { enabled: false, serverUrl: '', enabledProjects: [] };
 
-    const enabledProjects = new Set(base.enabledProjects ?? []);
     const docEnabled = new Set(base.docSyncEnabledProjects ?? []);
 
-    if (enableSessionSync === true) {
+    // Under all-projects mode, turning a project off adds it to the
+    // exclusions and turning it on removes it; under selected mode it edits
+    // the enabled list. Either way `enabled` follows isProjectSyncOn.
+    let scoped: SessionSyncConfig = base;
+    if (enableSessionSync === true || enableSessionSync === false) {
       // Keep the project's sessions marked until the reinit's reconcile queues their withheld transcripts.
-      if (!enabledProjects.has(workspacePath)) transcriptBackfill.holdProjects([workspacePath]);
-      enabledProjects.add(workspacePath);
-    } else if (enableSessionSync === false) {
-      enabledProjects.delete(workspacePath);
+      if (enableSessionSync && !(isProjectSyncOn(base) && isProjectSynced(base, workspacePath))) {
+        transcriptBackfill.holdProjects([workspacePath]);
+      }
+      scoped = withProjectCovered(base, workspacePath, enableSessionSync);
     }
 
     if (enableDocumentSync === true) {
@@ -332,17 +354,13 @@ export class SettingsControlService {
       docEnabled.delete(workspacePath);
     }
 
-    // Mirror the IPC path: global sessionSync.enabled tracks whether any
-    // project is selected. Without this, disabling the last project would
-    // leave enabled=true and continue reinit under a logically empty config.
-    const next: SessionSyncConfig = {
-      ...base,
-      enabled: enabledProjects.size > 0,
-      enabledProjects: Array.from(enabledProjects),
+    const next: SessionSyncConfig = persistActivePersonalSyncProfile({
+      ...scoped,
+      enabled: isProjectSyncOn(scoped),
       docSyncEnabledProjects: Array.from(docEnabled),
       personalOrgId: base.personalOrgId ?? (StytchAuth.getPersonalOrgId() ?? undefined),
       personalUserId: base.personalUserId ?? (StytchAuth.getPersonalUserId() ?? undefined),
-    };
+    });
 
     setSessionSyncConfig(next);
 
@@ -352,7 +370,7 @@ export class SettingsControlService {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       logger.store.error('[SettingsControl] sync reinit failed; rolling back', error);
-      setSessionSyncConfig(before ?? undefined);
+      rollBackIfCurrent(getSessionSyncConfig, setSessionSyncConfig, before ?? undefined, next, message => logger.store.warn(message));
       return {
         ok: false,
         before,
@@ -621,6 +639,7 @@ export class SettingsControlService {
       mode?: 'ask' | 'allow-all' | 'bypass-all';
       allowAllUsesClassifier?: boolean;
     },
+    caller: { workspacePath: string | undefined; call: HostConfirmationCall },
   ): Promise<SettingsToolResult<WorkspaceTrustState, WorkspaceTrustState>> {
     rateLimit(sessionId);
     const { workspacePath, trusted, mode = 'ask', allowAllUsesClassifier } = args;
@@ -643,6 +662,22 @@ export class SettingsControlService {
         allowAllUsesClassifier: permissions?.allowAllUsesClassifier === true,
       };
     };
+    // Trust decides what agents may do in a project without asking, so an agent
+    // working in one project cannot settle it for another on its own.
+    if (!sameWorkspaceIdentity(workspacePath, caller.workspacePath)) {
+      const refusal = await this.confirmOtherProjectTrust(sessionId, {
+        workspacePath,
+        now: readTrustState(),
+        next: {
+          permissionMode: trusted ? mode : null,
+          allowAllUsesClassifier: allowAllUsesClassifier ?? readTrustState().allowAllUsesClassifier,
+        },
+      }, caller);
+      if (refusal) {
+        this.audit('workspace_set_trust_refused', sessionId, { workspacePath, trusted, mode, allowAllUsesClassifier, refusal });
+        return { ok: false, message: refusal };
+      }
+    }
     const before = readTrustState();
     setWorkspaceTrusted(workspacePath, trusted, mode, allowAllUsesClassifier);
     const after = readTrustState();
@@ -655,6 +690,37 @@ export class SettingsControlService {
       after,
     });
     return { ok: true, before, after };
+  }
+
+  /** Ask the user about another project's trust. Returns why not, or null to go ahead. */
+  private async confirmOtherProjectTrust(
+    sessionId: string,
+    change: { workspacePath: string; now: WorkspaceTrustState; next: WorkspaceTrustState },
+    caller: { workspacePath: string | undefined; call: HostConfirmationCall },
+  ): Promise<string | null> {
+    if (!sessionId || !(await AISessionsRepository.get(sessionId))) {
+      return "Changing another project's trust needs the user's confirmation, and there is no session to ask in. The user can change it in Settings > Project > Agent Permissions.";
+    }
+    const label = (state: WorkspaceTrustState) => agentTrustLabelFor(state.permissionMode, state.allowAllUsesClassifier);
+    // The path comes from the agent. Escaping control and format characters
+    // keeps it from drawing extra lines, or reordering text, on the card.
+    const shownPath = change.workspacePath.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
+    const outcome = await requestHostConfirmation({
+      sessionId,
+      prompt: {
+        title: "Change another project's agent permissions?",
+        intro: 'The agent in this session wants to change what agents may do in a different project. Nothing changes unless you choose Yes.',
+        question: 'Allow this change',
+        detail: `Project: ${shownPath}. Agent permissions would go from "${label(change.now)}" to "${label(change.next)}".`,
+      },
+      call: caller.call,
+    });
+    switch (outcome) {
+      case 'allowed': return null;
+      case 'declined': return 'The user declined. The trust setting was not changed.';
+      case 'expired': return 'The user did not answer in time. The trust setting was not changed.';
+      case 'abandoned': return 'The call ended before the user answered. The trust setting was not changed.';
+    }
   }
 
   async setIssueKeyPrefix(

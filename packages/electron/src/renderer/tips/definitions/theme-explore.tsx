@@ -4,6 +4,7 @@ import { store } from '@nimbalyst/runtime/store';
 import { FEATURE_USAGE_KEYS } from '../../../shared/featureUsage';
 import { openSettingsCommandAtom } from '../../store/atoms/settingsNavigation';
 import type { TipDefinition } from '../types';
+import { TIP_BAND } from './bands';
 
 const PaletteIcon = <MaterialSymbol icon="palette" size={16} />;
 
@@ -17,7 +18,7 @@ export const themeExploreTip: TipDefinition = {
       context.hasReachedCount(FEATURE_USAGE_KEYS.APP_LAUNCH, 5) &&
       !context.hasBeenUsed(FEATURE_USAGE_KEYS.THEME_CHANGED),
     delay: 2000,
-    priority: 5,
+    priority: TIP_BAND.rotation,
   },
   content: {
     icon: PaletteIcon,

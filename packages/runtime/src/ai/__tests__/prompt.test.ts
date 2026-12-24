@@ -142,6 +142,7 @@ describe('buildClaudeCodeSystemPrompt', () => {
     expect(prompt).toContain('[Label](relative/path/file.ext "width=1000 height=650")');
     expect(prompt).toContain('Never use the legacy `{mockup:...}` image-attribute syntax');
     expect(prompt).not.toContain('](screenshot.png){mockup:');
+    expect(prompt).toContain('"preview=embed")');
   });
 
   // Context-size regression gate (NIM-1988): the addendum is injected into every
@@ -206,7 +207,8 @@ describe('extension agent self-identification (gemini)', () => {
 
   it('buildDevAgentSystemPrompt falls back to a generic identity without a display name', () => {
     const prompt = buildDevAgentSystemPrompt({ provider: 'antigravity-gemini-agent', model: 'gemini-3-flash-agent' });
-    expect(prompt).toContain('You are an AI model served through the Antigravity language server.');
+    expect(prompt).toContain('You are an AI model working inside Nimbalyst.');
+    expect(prompt).not.toContain('language server');
     expect(prompt).not.toContain('gemini-3-flash-agent');
   });
 

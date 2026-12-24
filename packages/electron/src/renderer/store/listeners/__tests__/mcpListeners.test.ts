@@ -9,6 +9,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { extensionToolWaitsRevisionAtom } from '@nimbalyst/runtime/store/atoms/extensionToolWaits';
 
 const storeSet = vi.fn();
 
@@ -80,12 +81,28 @@ describe('initMcpListeners', () => {
     dispose();
   });
 
-  it('unsubscribes both channels on dispose', () => {
+  it('invalidates the extension tool wait list for the event session', () => {
+    const { handlers } = installFakeIpc();
+    const dispose = initMcpListeners();
+    try {
+      const changed = handlers.get('mcp:extension-tool-waits-changed')!;
+      changed({ sessionId: 'session-a' });
+      expect(storeSet).not.toHaveBeenCalled();
+      changed('session-b');
+      expect(storeSet).toHaveBeenCalledExactlyOnceWith(extensionToolWaitsRevisionAtom('session-b'), expect.any(Function));
+      expect(storeSet.mock.calls[0][1](3)).toBe(4);
+    } finally {
+      dispose();
+    }
+  });
+
+  it('unsubscribes all channels on dispose', () => {
     const { unsubscribes } = installFakeIpc();
 
     initMcpListeners()();
 
     expect(unsubscribes.get('mcp-config:test-progress')).toHaveBeenCalled();
     expect(unsubscribes.get('ai:mcp-status:changed')).toHaveBeenCalled();
+    expect(unsubscribes.get('mcp:extension-tool-waits-changed')).toHaveBeenCalled();
   });
 });

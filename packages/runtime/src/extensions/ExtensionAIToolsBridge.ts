@@ -11,7 +11,8 @@
 
 import { toolRegistry, type ToolDefinition } from '../ai/tools/definitions';
 import { editorRegistry } from '../ai/EditorRegistry';
-import { getExtensionLoader } from './ExtensionLoader';
+import { namespaceExtensionToolName } from '../ai/server/services/mcpTopology';
+import { getExtensionLoader, getValidExtensionAITools } from './ExtensionLoader';
 import { getEditorAPI as getCentralEditorAPI, flushEditorSave, getRegisteredPaths } from './ExtensionEditorAPIRegistry';
 import type { ExtensionAITool, ExtensionAIToolAccess, AIToolContext, ExtensionContext, LoadedExtension, ExtensionToolResult } from './types';
 
@@ -44,15 +45,11 @@ export interface MCPToolDefinition {
   readOnly?: boolean;
   /** When true, the tool is also exposed to the voice agent (OpenAI Realtime). */
   voiceAgent?: boolean;
+  interactive?: ExtensionAITool['interactive'];
+  hasTranscriptWidget?: boolean;
 }
 
 const missingAccessWarnings = new Set<string>();
-
-function getNamespacedToolName(extension: LoadedExtension, tool: ExtensionAITool): string {
-  return tool.name.includes('.')
-    ? tool.name
-    : `${extension.manifest.id.split('.').pop()}.${tool.name}`;
-}
 
 function resolveToolAccess(tool: ExtensionAITool): ExtensionAIToolAccess {
   if (tool.access) return tool.access;
@@ -104,7 +101,7 @@ export function getMCPToolDefinitions(): MCPToolDefinition[] {
   for (const extension of loader.getLoadedExtensions()) {
     if (!extension.enabled) continue;
 
-    const extensionTools = Array.isArray(extension.module.aiTools) ? extension.module.aiTools : [];
+    const extensionTools = getValidExtensionAITools(extension.module);
     const customEditors = extension.manifest.contributions?.customEditors || [];
 
     // Get file patterns from custom editors for this extension
@@ -112,7 +109,7 @@ export function getMCPToolDefinitions(): MCPToolDefinition[] {
 
     for (const tool of extensionTools) {
       // Namespace the tool name
-      const namespacedName = getNamespacedToolName(extension, tool);
+      const namespacedName = namespaceExtensionToolName(extension.manifest.id, tool.name);
 
       // Determine file patterns for editor-scoped tools
       const scope = tool.scope || 'editor';
@@ -138,6 +135,8 @@ export function getMCPToolDefinitions(): MCPToolDefinition[] {
         access: resolveToolAccess(tool),
         readOnly: tool.readOnly,
         voiceAgent: tool.voiceAgent === true,
+        ...(tool.interactive && { interactive: tool.interactive }),
+        ...(tool.transcriptWidget && ['function', 'object'].includes(typeof tool.transcriptWidget) && { hasTranscriptWidget: true }),
       });
     }
   }
@@ -429,9 +428,7 @@ function convertExtensionTool(
   extension: LoadedExtension
 ): ToolDefinition {
   // Namespace the tool name with extension ID to avoid conflicts
-  const namespacedName = tool.name.includes('.')
-    ? tool.name
-    : `${extensionId.split('.').pop()}.${tool.name}`;
+  const namespacedName = namespaceExtensionToolName(extensionId, tool.name);
 
   // Support both 'parameters' and 'inputSchema' field names
   // Also handle missing schema gracefully
@@ -469,13 +466,14 @@ export function registerExtensionTools(extension: LoadedExtension): void {
   //   'tools found'
   // );
 
-  if (!module.aiTools || !Array.isArray(module.aiTools) || module.aiTools.length === 0) {
+  const tools = getValidExtensionAITools(module);
+  if (tools.length === 0) {
     return;
   }
 
   const registeredTools: string[] = [];
 
-  for (const tool of module.aiTools) {
+  for (const tool of tools) {
     try {
       const toolDef = convertExtensionTool(manifest.id, tool, extension);
       toolRegistry.register(toolDef);

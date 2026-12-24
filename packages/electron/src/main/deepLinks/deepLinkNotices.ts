@@ -4,7 +4,7 @@
  * A notice sent straight to a window was lost on a cold start (the renderer was
  * not listening yet) and when no project window was open. Every notice is held
  * here instead; the target window gets a bare nudge, and any renderer that
- * mounts drains the queue. With no window at all the Project Manager opens and
+ * mounts drains the queue. With no window at all the start-page window opens and
  * drains it.
  */
 import {
@@ -21,7 +21,7 @@ interface NoticeWindow {
 }
 
 export interface DeepLinkNoticeQueueDeps {
-  /** The most recent project window, else the Project Manager, else null. */
+  /** The most recent project window, else the start-page window, else null. */
   targetWindow(): NoticeWindow | null;
   openProjectManager(): void;
 }

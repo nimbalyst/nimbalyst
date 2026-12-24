@@ -36,6 +36,20 @@ export const INGESTED_ALWAYS = [
   'ai_message_sent',
   'user_created',
   'onboarding_completed',
+  // First-run funnel: start page, agent readiness and sign-in, trust notice.
+  // At most a handful per install.
+  'start_page_shown',
+  'project_open_started',
+  'project_open_cancelled',
+  'agent_readiness_reported',
+  'first_session_agent_switched',
+  'agent_sign_in_started',
+  'agent_sign_in_completed',
+  'agent_sign_in_failed',
+  'trust_notice_shown',
+  'trust_notice_confirmed',
+  'trust_notice_change_clicked',
+  'trust_notice_dismissed',
   'feature_first_use',
   'tutorial_started',
   'walkthrough_completed',
@@ -227,6 +241,9 @@ export const SDK_DISABLED_AT_CLIENT = [
  * here burning client CPU to produce something nobody receives.
  */
 export const INTENTIONALLY_DROPPED = [
+  // Read in UserCurrent.
+  'remote_host_list_migration',
+  'remote_host_list_opened',
   'account_deletion_completed',
   'account_deletion_confirmed',
   'account_deletion_failed',
@@ -262,7 +279,6 @@ export const INTENTIONALLY_DROPPED = [
   'beta_feature_toggled',
   'blitz_created',
   'cancel_ai_request',
-  'check_claude_code_windows_installation',
   'check_claude_login_error',
   'check_claude_login_status',
   'claude_code_import_completed',
@@ -380,6 +396,9 @@ export const INTENTIONALLY_DROPPED = [
   'sync_add_account',
   'sync_disabled',
   'sync_enabled',
+  // Desktop side of a completed pairing: the phone connected during setup.
+  // Closes the QR-shown to paired funnel on one install id.
+  'sync_phone_paired',
   'sync_qr_pairing_opened',
   'sync_remove_account',
   'sync_sign_out',
@@ -417,7 +436,6 @@ export const INTENTIONALLY_DROPPED = [
   'tracker_table_sort',
   'trust_dialog_saved',
   'tutorial_progressed',
-  'unified_onboarding_skipped',
   'update_download_completed',
   'update_download_started',
   'update_install_deferred',
@@ -429,9 +447,6 @@ export const INTENTIONALLY_DROPPED = [
   'voice_session_started',
   'voice_voice_mismatch',
   'walkthrough_step_viewed',
-  'windows_claude_code_warning_closed',
-  'windows_claude_code_warning_dismissed_forever',
-  'windows_claude_code_warning_shown',
   'workspace_file_tree_expanded',
   'workspace_opened',
   'workspace_opened_with_filter',

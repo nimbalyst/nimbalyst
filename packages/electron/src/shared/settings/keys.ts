@@ -209,6 +209,11 @@ export const SETTINGS_REGISTRY = {
   ),
 
   // ---- Other AI-domain settings ----
+  'ai.childReportingMode': setting(
+    z.enum(['automatic', 'manual']),
+    { store: 'ai-settings', path: 'childReportingMode' },
+    'automatic',
+  ),
   'ai.defaultProvider': setting(
     z.string(),
     { store: 'ai-settings', path: 'defaultProvider' },
@@ -295,6 +300,15 @@ export const SETTINGS_REGISTRY = {
     z.enum(['queue', 'interrupt', 'steer']),
     { store: 'ai-settings', path: 'busySendBehavior' },
     'queue',
+  ),
+  /**
+   * Whether the composer's Actions menu lists the generated built-in actions
+   * ("Review with <agent>"). Toggled from the menu itself.
+   */
+  'ai.showBuiltinActions': setting(
+    z.boolean(),
+    { store: 'ai-settings', path: 'showBuiltinActions' },
+    true,
   ),
   'ai.showUsageIndicator': setting(
     z.boolean(),

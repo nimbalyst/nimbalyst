@@ -38,6 +38,18 @@ import {
  */
 
 describe('migrateWorkstreamResources', () => {
+  it('restores MCP App tabs by session and call reference only', () => {
+    const reference = { kind: 'mcpApp', sessionId: 'origin', callId: 'tool/call', resourceId: 'mcp-app://origin/tool%2Fcall' };
+    const persisted = migrateWorkstreamResources({
+      openResources: [{
+        resource: { ...reference, html: '<script />', input: { private: true }, result: 'private result' },
+        presentation: { trackerContentFocus: true },
+      }],
+      activeResourceId: reference.resourceId,
+    });
+    expect(persisted).toEqual({ openResources: [{ resource: reference }], activeResourceId: reference.resourceId });
+  });
+
   it('returns empty for undefined/null input', () => {
     expect(migrateWorkstreamResources(undefined)).toEqual({
       openResources: [],
@@ -329,6 +341,16 @@ describe('per-tab tracker content focus', () => {
 });
 
 describe('Agent right panel mode', () => {
+  it('retains the saved extension mode while the extension has yet to load', () => {
+    const testStore = createStore();
+    const workstreamId = 'restored-extension-panel';
+    const mode = 'ext:example.panels:inspector' as const;
+    testStore.set(workstreamStateAtom(workstreamId), { rightPanelMode: mode });
+
+    expect(testStore.get(workstreamRightPanelModeAtom(workstreamId))).toBe('edited-files');
+    expect(testStore.get(workstreamStateAtom(workstreamId)).rightPanelMode).toBe(mode);
+  });
+
   it('defaults to Edited Files and switches modes without hiding the panel', () => {
     const testStore = createStore();
     const workstreamId = 'right-panel-workstream';

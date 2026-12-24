@@ -1,6 +1,6 @@
 /**
  * Run Manager backend module. Runs in an Electron utility process, once per
- * open project, while Developer Mode is on (`requiresDeveloperMode`).
+ * open project, after the user enabled it on first use.
  *
  * It reads the project's run targets from `.nimbalyst/run.json`, starts each
  * one as a command terminal through `ctx.services.terminals`, and registers
@@ -134,6 +134,35 @@ export async function activate(ctx: ActivateCtx) {
       return handler((params && typeof params === 'object' ? params : {}) as Record<string, unknown>);
     };
   }
+
+  // Host-only methods for dashboard refresh (packages/electron/src/main/dashboards). They are not
+  // registered as tools, so no agent or panel can name them; any tool-style call is refused anyway.
+  const hostOnly = (handler: (params: Record<string, unknown>) => Promise<unknown>) =>
+    async (params: unknown, methodCtx: unknown) => {
+      if ((methodCtx as { call?: unknown } | null)?.call) throw new Error('This method is only available to the Nimbalyst host');
+      return handler((params && typeof params === 'object' ? params : {}) as Record<string, unknown>);
+    };
+  /** The configured target as the user would approve it: id, name and the exact command, cwd and env. */
+  methods.host_describe_target = hostOnly(async ({ id }) => {
+    const view = manager.views().find((item) => item.target.id === id);
+    if (!view) return { ok: false, message: `No run target "${String(id)}" in ${RUN_CONFIG_PATH}.` };
+    const { target } = view;
+    return { ok: true, target: { id: target.id, name: target.name, command: target.command, cwd: target.cwd ?? null, env: target.env ?? {} } };
+  });
+  /** Run as a headless host command (no terminal tab) and wait until its group is gone. `runId` names this caller for cancellation. */
+  methods.host_run_once = hostOnly(async ({ id, command, cwd, env, timeoutMs, runId }) => {
+    if (typeof id !== 'string' || typeof command !== 'string') return { status: 'failed', message: 'A target id and command are required.' };
+    return manager.runOnce(id, {
+      command,
+      cwd: typeof cwd === 'string' ? cwd : null,
+      env: env && typeof env === 'object' ? (env as Record<string, string>) : {},
+    }, typeof timeoutMs === 'number' ? timeoutMs : 0, typeof runId === 'string' ? runId : undefined);
+  });
+  /** Withdraw a caller. A background run nobody else waits for is stopped; a run started elsewhere is not. */
+  methods.host_cancel_run = hostOnly(async ({ runId }) => {
+    if (typeof runId === 'string') manager.cancelRun(runId);
+    return { ok: true };
+  });
 
   log('info', `[run] ready for ${workspacePath}: ${manager.views().length} target(s)`);
 

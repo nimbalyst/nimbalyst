@@ -177,7 +177,8 @@ internal class SessionEntryDecoder(private val gson: Gson) {
                 } else {
                     existing?.draftUpdatedAt
                 },
-                clientMetadataJson = remoteBlobJson(entry.sessionId) ?: existing?.clientMetadataJson
+                clientMetadataJson = remoteBlobJson(entry.sessionId) ?: existing?.clientMetadataJson,
+                transcriptSyncDisabled = resolveTranscriptSyncDisabled(entry.transcriptSyncDisabled, clientMetadata, existing?.transcriptSyncDisabled),
             ),
             queuedPrompts = decryptQueuedPrompts(entry.sessionId, entry.encryptedQueuedPrompts, crypto),
             clearQueuedPrompts = entry.queuedPromptCount == 0 || entry.encryptedQueuedPrompts?.isEmpty() == true
@@ -273,9 +274,19 @@ internal class SessionEntryDecoder(private val gson: Gson) {
             } else {
                 existing.draftUpdatedAt
             },
-            clientMetadataJson = remoteBlobJson(sessionId) ?: existing.clientMetadataJson
+            clientMetadataJson = remoteBlobJson(sessionId) ?: existing.clientMetadataJson,
+            transcriptSyncDisabled = resolveTranscriptSyncDisabled(null, clientMetadata, existing.transcriptSyncDisabled),
         )
     }
+
+    /**
+     * The top-level wire field wins when present, true or false. Otherwise a blob
+     * that arrived with this row is the publisher's whole metadata, so one without
+     * the legacy key clears the mark. With neither, the stored value stands.
+     */
+    @VisibleForTesting
+    internal fun resolveTranscriptSyncDisabled(field: Boolean?, blob: ClientMetadata?, stored: Boolean?): Boolean =
+        field ?: blob?.let { it.transcriptSyncDisabled ?: false } ?: stored ?: false
 
     private fun remoteBlobJson(sessionId: String): String? = remoteClientMetadata[sessionId]?.let(gson::toJson)
 

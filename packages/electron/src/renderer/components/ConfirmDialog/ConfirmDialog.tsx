@@ -6,9 +6,13 @@ export interface ConfirmDialogProps {
   message: string;
   confirmLabel?: string;
   cancelLabel?: string;
+  /** Shown as a third button only when `onAlternate` is also given. */
+  alternateLabel?: string;
   destructive?: boolean;
   onConfirm: () => void;
+  /** Also runs when the backdrop is clicked. */
   onCancel: () => void;
+  onAlternate?: () => void;
 }
 
 export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
@@ -17,9 +21,11 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   message,
   confirmLabel = 'OK',
   cancelLabel = 'Cancel',
+  alternateLabel,
   destructive = false,
   onConfirm,
-  onCancel
+  onCancel,
+  onAlternate
 }) => {
   if (!isOpen) return null;
 
@@ -35,6 +41,11 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           <button className="confirm-dialog-button-cancel nim-btn-secondary" onClick={onCancel}>
             {cancelLabel}
           </button>
+          {alternateLabel && onAlternate ? (
+            <button className="confirm-dialog-button-alternate nim-btn-secondary" onClick={onAlternate}>
+              {alternateLabel}
+            </button>
+          ) : null}
           <button
             className={`confirm-dialog-button-confirm ${destructive ? 'nim-btn-danger' : 'nim-btn-primary'}`}
             onClick={onConfirm}

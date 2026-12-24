@@ -30,6 +30,9 @@ import { realpath } from 'fs/promises';
 import { resolve, sep, extname, join } from 'path';
 import { pathToFileURL } from 'url';
 import { HTML_EMBED_SHELL_CSP, HTML_EMBED_SHELL_HTML } from '@nimbalyst/runtime/ui/htmlEmbed/htmlEmbedShell';
+import { mcpAppShellResponse } from './mcpAppShell';
+import { dashboardShellResponse } from './dashboardShell';
+import { isDashboardFilePath } from '../../shared/dashboardView';
 
 export const NIM_PREVIEW_SCHEME = 'nim-preview';
 /** Host of the two legacy URL forms; current URLs carry the hex root as host. */
@@ -306,10 +309,10 @@ export function htmlEmbedShellResponse(url: URL): Response | null {
   });
 }
 
-async function handleNimPreviewRequest(request: Request): Promise<Response> {
+export async function handleNimPreviewRequest(request: Request): Promise<Response> {
   try {
     const url = new URL(request.url);
-    const shell = htmlEmbedShellResponse(url);
+    const shell = htmlEmbedShellResponse(url) ?? mcpAppShellResponse(url) ?? dashboardShellResponse(url);
     if (shell) return shell;
     const parsed = decodePreviewRequest(url);
     if (!parsed) {
@@ -332,6 +335,16 @@ async function handleNimPreviewRequest(request: Request): Promise<Response> {
     const realRoot = await realpath(resolve(workspaceRoot)).catch(() => resolve(workspaceRoot));
     if (!previewPathInsideRoot(realRoot, real)) {
       return new Response('Forbidden', { status: 403 });
+    }
+
+    // A dashboard runs only in its isolated viewer. The general preview allows
+    // network assets and same-origin workspace reads, so refuse it by the
+    // requested name and by the file a link or alias resolves to.
+    if (isDashboardFilePath(resolvedPath) || isDashboardFilePath(real)) {
+      return new Response('Open this dashboard in Nimbalyst to preview it.', {
+        status: 403,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' },
+      });
     }
 
     const response = await net.fetch(pathToFileURL(real).toString());

@@ -17,11 +17,12 @@
  */
 
 import React from 'react';
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { Provider as JotaiProvider } from 'jotai';
 import { store } from '../../../../../store/store';
 import { setInteractiveWidgetHost } from '../../../../../store/atoms/interactiveWidgetHost';
+import { InteractivePromptWidget } from '../../InteractivePromptWidget';
 import { ToolPermissionWidget } from '../ToolPermissionWidget';
 import type { InteractiveWidgetHost } from '../InteractiveWidgetHost';
 
@@ -58,11 +59,69 @@ function makeFakeHost(): InteractiveWidgetHost {
   } as unknown as InteractiveWidgetHost;
 }
 
+// jsdom has no layout or window activation. Model a foreground window with the
+// middle of the Deny button exposed, unless the test explicitly covers it.
+function mockPermissionViewport() {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+    { left: 10, top: 10, width: 60, height: 28 } as DOMRect,
+  );
+  const hitTest = vi.fn(() => Array.from(document.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Deny') ?? null);
+  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: hitTest });
+  return hitTest;
+}
+
 describe('ToolPermissionWidget — host-null regression (#276)', () => {
   const sessionId = 'session-stuck';
 
   beforeEach(() => {
     setInteractiveWidgetHost(sessionId, null);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    Reflect.deleteProperty(document, 'elementFromPoint');
+  });
+
+  describe.each(['tool', 'interactive'] as const)('%s permission focus', kind => {
+    function renderPermission(id: string) {
+      const message = makeMessage();
+      const args = Object.assign(message.toolCall.arguments, { requestId: id, defaultToNo: true });
+      return renderWithStore(kind === 'tool'
+        ? <ToolPermissionWidget message={message} sessionId={sessionId} isExpanded={false} onToggle={() => {}} />
+        : <InteractivePromptWidget promptType="permission_request" content={{ ...args, type: 'permission_request', status: 'pending', timestamp: 1 }} onSubmitResponse={vi.fn()} />);
+    }
+
+    it('focuses a visible new Deny without scrolling, once across virtual remounts', () => {
+      mockPermissionViewport();
+      const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+      const id = kind + '-new';
+      const view = renderPermission(id);
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Deny' }));
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+      view.unmount();
+      focus.mockClear();
+      renderPermission(id);
+      expect(focus).not.toHaveBeenCalled();
+    });
+
+    it.each(['editing', 'covered', 'inactive'] as const)('preserves focus when %s and never retries on remount', reason => {
+      const hitTest = mockPermissionViewport();
+      const composer = render(<textarea aria-label="composer" />).getByRole('textbox') as HTMLTextAreaElement;
+      if (reason === 'editing') composer.focus();
+      if (reason === 'covered') hitTest.mockReturnValue(null);
+      if (reason === 'inactive') vi.mocked(document.hasFocus).mockReturnValue(false);
+      const initialFocus = document.activeElement;
+      const id = kind + '-' + reason;
+      const view = renderPermission(id);
+      expect(document.activeElement).toBe(initialFocus);
+      view.unmount();
+      composer.blur();
+      vi.mocked(document.hasFocus).mockReturnValue(true);
+      hitTest.mockImplementation(() => screen.getByRole('button', { name: 'Deny' }) as HTMLButtonElement);
+      renderPermission(id);
+      expect(document.activeElement).toBe(document.body);
+    });
   });
 
   it('shows a timed-out request as expired with nothing to answer (#1987)', () => {
@@ -75,10 +134,11 @@ describe('ToolPermissionWidget — host-null regression (#276)', () => {
   });
 
   it('starts a constrained request on deny and offers only one-call approval', async () => {
+    mockPermissionViewport();
     const host = makeFakeHost();
     setInteractiveWidgetHost(sessionId, host);
     const message = makeMessage();
-    Object.assign(message.toolCall.arguments, { defaultToNo: true, suppressAlwaysAllowRule: true });
+    Object.assign(message.toolCall.arguments, { requestId: 'constrained-once', defaultToNo: true, suppressAlwaysAllowRule: true });
     renderWithStore(<ToolPermissionWidget message={message} sessionId={sessionId} isExpanded={false} onToggle={() => {}} />);
     expect(document.activeElement).toBe(screen.getByTestId('tool-permission-deny'));
     expect(screen.queryByTestId('tool-permission-allow-session')).toBeNull();
@@ -86,7 +146,7 @@ describe('ToolPermissionWidget — host-null regression (#276)', () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId('tool-permission-allow-once'));
     });
-    expect(host.toolPermissionSubmit).toHaveBeenCalledWith('req-stuck-on-gh-api', { decision: 'allow', scope: 'once' });
+    expect(host.toolPermissionSubmit).toHaveBeenCalledWith('constrained-once', { decision: 'allow', scope: 'once' });
   });
 
   it('renders the action buttons even when host is null', () => {

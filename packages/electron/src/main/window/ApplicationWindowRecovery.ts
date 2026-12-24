@@ -6,9 +6,10 @@ import { isStartupActivationPending } from './StartupActivation';
 interface RecoveryDependencies {
     isQuitting(): boolean;
     getPreferredProjectWindow(): BrowserWindow | null;
-    getWorkspaceManagerWindow(): BrowserWindow | null;
-    createWorkspaceManagerWindow(options?: { revealInactive?: boolean }): BrowserWindow;
-    wasWorkspaceManagerManuallyClosed(): boolean;
+    /** The window showing the start page, if one is open. */
+    getEmptyWindow(): BrowserWindow | null;
+    /** Open (or focus) the start page window. */
+    createEmptyWindow(options?: { revealInactive?: boolean }): BrowserWindow;
     isMenuBarIslandWindow?(window: BrowserWindow): boolean;
     isMenuBarIslandVisible?(): boolean;
     isMenuBarIslandInteracting?(): boolean;
@@ -33,6 +34,10 @@ let focusGeneration = 0;
 let probeTarget: BrowserWindow | null = null;
 // Same for a scheduled 30 ms refocus: the target's own focus event must not cancel it.
 let refocusTarget: BrowserWindow | null = null;
+// What the most recent managed-window close was. When the user closed the
+// start page, nothing reopens it: a later window-all-closed (for example the
+// About window closing) quits on Windows and Linux instead.
+let lastClosedKind: 'project' | 'empty' | null = null;
 
 function probeWindowHidden(win: BrowserWindow, timeoutMs = 180): Promise<boolean> {
     return new Promise((resolve) => {
@@ -147,7 +152,7 @@ export function restoreApplicationWindow(): void {
     if (!dependencies) throw new Error('Application window recovery has not been initialized');
     if (dependencies.isQuitting() || !app.isReady() || isStartupActivationPending()) return;
 
-    const target = getRestorableProjectWindow() ?? dependencies.getWorkspaceManagerWindow();
+    const target = getRestorableProjectWindow() ?? dependencies.getEmptyWindow();
     if (target && !target.isDestroyed()) {
         logger.main.info('[WindowLifecycle] Restoring app window', { windowId: target.id });
         lastRestoreAt = Date.now();
@@ -196,61 +201,64 @@ export function restoreApplicationWindow(): void {
             target.focus();
         }
     } else {
-        logger.main.info('[WindowLifecycle] No app window remains; opening Project Manager');
+        logger.main.info('[WindowLifecycle] No app window remains; opening the start page');
         // Creation owns ready-to-show. Do not reveal an unpainted window here.
-        dependencies.createWorkspaceManagerWindow();
+        dependencies.createEmptyWindow();
     }
 }
 
-/** Called after a managed window is removed, even if a hidden helper survives. */
-export function recoverAfterProjectWindowClosed(): void {
+/**
+ * Called after a managed window is removed, even if a hidden helper survives.
+ * `kind` says whether the window that closed was a project window or the
+ * empty window (the start page).
+ */
+export function recoverAfterWindowClosed(kind: 'project' | 'empty'): void {
+    lastClosedKind = kind;
+    if (kind === 'empty') {
+        quitAfterEmptyWindowDismissed();
+        return;
+    }
     if (!dependencies || dependencies.isQuitting() || pendingRecovery) return;
     // Let all closed listeners finish and any synchronous replacement register.
     pendingRecovery = setImmediate(() => {
         pendingRecovery = null;
         if (!dependencies || dependencies.isQuitting() || !app.isReady()) return;
         if (getProjectWindows().length > 0) return;
-        const manager = dependencies.getWorkspaceManagerWindow();
-        if (manager && !manager.isDestroyed()) return;
+        const emptyWindow = dependencies.getEmptyWindow();
+        if (emptyWindow && !emptyWindow.isDestroyed()) return;
         // Decided here rather than in window-all-closed, which a hidden helper
         // window can keep from ever firing.
-        if (dependencies.wasWorkspaceManagerManuallyClosed()) {
-            logger.main.info('[WindowLifecycle] Project Manager was closed by the user; not reopening it');
-            if (process.platform !== 'darwin') app.quit();
-            return;
-        }
+        if (lastClosedKind === 'empty') return;
         if (isStartupActivationPending()) return;
-        logger.main.info('[WindowLifecycle] Last project window closed; opening Project Manager', { appActive });
+        logger.main.info('[WindowLifecycle] Last project window closed; opening the start page', { appActive });
         // A window that closed while the user was in another app must not pull them back.
-        dependencies.createWorkspaceManagerWindow({ revealInactive: !appActive });
+        dependencies.createEmptyWindow({ revealInactive: !appActive });
     });
 }
 
 /**
- * #1189: the user closed the Project Manager. On Windows and Linux, quit once no
+ * #1189: the user closed the start page. On Windows and Linux, quit once no
  * project window and no visible window remain. A hidden helper (the capture
  * window) keeps window-all-closed from firing, so this cannot wait for it.
- *
- * The manual-close flag is only read, never consumed, here: while a visible
- * window such as About stays open the app keeps running, and window-all-closed
- * still sees the dismissal when that window closes. macOS never quits on a
- * window close and leaves the decision to window-all-closed as before.
+ * While a visible window such as About stays open the app keeps running, and
+ * window-all-closed sees `lastClosedKind` when that window closes. macOS never
+ * quits on a window close.
  */
-export function quitAfterProjectManagerDismissed(): void {
+function quitAfterEmptyWindowDismissed(): void {
     if (process.platform === 'darwin') return;
     if (!dependencies || dependencies.isQuitting() || pendingDismissal) return;
     pendingDismissal = setImmediate(() => {
         pendingDismissal = null;
         if (!dependencies || dependencies.isQuitting() || !app.isReady()) return;
         if (getProjectWindows().length > 0) return;
-        const manager = dependencies.getWorkspaceManagerWindow();
-        if (manager && !manager.isDestroyed()) return;
+        const emptyWindow = dependencies.getEmptyWindow();
+        if (emptyWindow && !emptyWindow.isDestroyed()) return;
         const visible = BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible());
         if (visible) {
-            logger.main.info('[WindowLifecycle] Project Manager closed; another window is visible, staying open');
+            logger.main.info('[WindowLifecycle] Start page closed; another window is visible, staying open');
             return;
         }
-        logger.main.info('[WindowLifecycle] Project Manager closed with no visible window left; quitting');
+        logger.main.info('[WindowLifecycle] Start page closed with no visible window left; quitting');
         app.quit();
     });
 }
@@ -266,7 +274,14 @@ export function initializeApplicationWindowRecovery(deps: RecoveryDependencies):
             app.quit();
             return;
         }
-        recoverAfterProjectWindowClosed();
+        if (lastClosedKind === 'empty') {
+            // The user dismissed the start page and then closed the last other
+            // window; nothing reopens it.
+            logger.main.info('[WindowLifecycle] Start page was closed by the user; not reopening it');
+            if (process.platform !== 'darwin') app.quit();
+            return;
+        }
+        recoverAfterWindowClosed('project');
     };
     const onBecomeActive = () => {
         appActive = true;
@@ -282,7 +297,7 @@ export function initializeApplicationWindowRecovery(deps: RecoveryDependencies):
             if (dependencies.isMenuBarIslandInteracting?.() || dependencies.isTrayPanelVisible?.()) return;
             const islandVisible = dependencies.isMenuBarIslandVisible?.() ?? false;
             if (!islandVisible) return;
-            const target = getRestorableProjectWindow() ?? dependencies.getWorkspaceManagerWindow();
+            const target = getRestorableProjectWindow() ?? dependencies.getEmptyWindow();
             if (!target || target.isDestroyed()) return;
             const focused = typeof BrowserWindow.getFocusedWindow === 'function'
                 ? BrowserWindow.getFocusedWindow()
@@ -356,6 +371,7 @@ export function initializeApplicationWindowRecovery(deps: RecoveryDependencies):
         lastRestoreAt = 0;
         focusGeneration = 0;
         probeTarget = null;
+        lastClosedKind = null;
         dependencies = null;
         appActive = true;
     };

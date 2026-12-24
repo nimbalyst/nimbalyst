@@ -1,0 +1,20 @@
+{
+  "type": "getOperationStatus",
+  "reqId": "r9",
+  "ops": [
+    {
+      "op": "createSession",
+      "requestId": "create-1"
+    },
+    {
+      "op": "submitPrompt",
+      "sessionId": "session-1",
+      "promptId": "p-2"
+    },
+    {
+      "op": "submitPrompt",
+      "sessionId": "session-1",
+      "promptId": "p-9"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "type": "reply",
+  "reqId": "r6",
+  "ok": true,
+  "result": {
+    "promptId": "p-2",
+    "status": "running",
+    "duplicate": true
+  }
+}

@@ -12,11 +12,10 @@
 import {
   CLAUDE_MODELS,
   OPENAI_MODELS,
-  CLAUDE_CODE_VARIANT_VERSIONS,
-  CLAUDE_CODE_MODEL_LABELS,
+  claudeCodeVariantDisplayName,
   type ClaudeCodeVariant,
 } from './modelConstants';
-import { CLAUDE_CODE_VARIANTS, ModelIdentifier, isClaudeCodeFamily } from './server/types';
+import { ModelIdentifier, isClaudeCodeFamily, isClaudeCodeVariant } from './server/types';
 import { claudeCustomModelNameFromId, getClaudeCustomModelOption } from './claudeCustomModels';
 
 export interface ModelInfo {
@@ -47,11 +46,11 @@ export function extractClaudeCodeVariant(modelId?: string): ClaudeCodeVariant | 
   if (parsed && isClaudeCodeFamily(parsed.provider)) {
     // Covers both `claude-code` (SDK) and `claude-code-cli` (subscription CLI):
     // they share the variant set, so neither must collapse to the sonnet fallback.
-    // baseVariant strips suffixes like -1m. Membership is checked against the
-    // shared CLAUDE_CODE_VARIANTS array so pinned variants (opus-4-6, ...)
-    // aren't silently dropped and fall back to sonnet in the picker label.
+    // baseVariant strips suffixes like -1m. Membership covers the SDK catalog
+    // and pinned variants (opus-4-6, ...), so none is silently dropped and
+    // falls back to sonnet in the picker label.
     const variant = parsed.baseVariant;
-    if ((CLAUDE_CODE_VARIANTS as readonly string[]).includes(variant)) {
+    if (isClaudeCodeVariant(variant)) {
       return variant as ClaudeCodeVariant;
     }
   }
@@ -62,10 +61,6 @@ export function extractClaudeCodeVariant(modelId?: string): ClaudeCodeVariant | 
   }
 
   return null;
-}
-
-function formatVariantLabel(variant: ClaudeCodeVariant): string {
-  return CLAUDE_CODE_MODEL_LABELS[variant] ?? variant.charAt(0).toUpperCase() + variant.slice(1);
 }
 
 /**
@@ -87,11 +82,7 @@ function customClaudeModelLabel(modelId?: string): string | null {
 export function getClaudeCodeModelLabel(modelId?: string): string {
   const custom = customClaudeModelLabel(modelId);
   if (custom) return `${getClaudeCodeFamilyPrefix(modelId)} · ${custom}`;
-  const variant = extractClaudeCodeVariant(modelId) ?? 'sonnet';
-  const parsed = modelId ? ModelIdentifier.tryParse(modelId) : null;
-  const version = CLAUDE_CODE_VARIANT_VERSIONS[variant];
-  const suffix = parsed?.isExtendedContext ? ' (1M)' : '';
-  return `${getClaudeCodeFamilyPrefix(modelId)} · ${formatVariantLabel(variant)} ${version}${suffix}`;
+  return `${getClaudeCodeFamilyPrefix(modelId)} · ${getClaudeCodeModelShortLabel(modelId)}`;
 }
 
 export function getClaudeCodeModelShortLabel(modelId?: string): string {
@@ -99,9 +90,8 @@ export function getClaudeCodeModelShortLabel(modelId?: string): string {
   if (custom) return custom;
   const variant = extractClaudeCodeVariant(modelId) ?? 'sonnet';
   const parsed = modelId ? ModelIdentifier.tryParse(modelId) : null;
-  const version = CLAUDE_CODE_VARIANT_VERSIONS[variant];
   const suffix = parsed?.isExtendedContext ? ' (1M)' : '';
-  return `${formatVariantLabel(variant)} ${version}${suffix}`;
+  return `${claudeCodeVariantDisplayName(variant)}${suffix}`;
 }
 
 /**

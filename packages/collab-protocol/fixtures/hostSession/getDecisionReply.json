@@ -1,0 +1,36 @@
+{
+  "type": "reply",
+  "reqId": "r22",
+  "ok": true,
+  "result": {
+    "decision": {
+      "decisionId": "toolu_1",
+      "sessionId": "session-1",
+      "promptId": "p-2",
+      "provider": "claude-code",
+      "kind": "askUserQuestion",
+      "title": "DB",
+      "state": "cancelled",
+      "closeReason": "Turn ended before decision was answered",
+      "openedAt": 1797800000060,
+      "closedAt": 1797800000900,
+      "bodyBytes": 98,
+      "request": {
+        "questions": [
+          {
+            "question": "Which database?",
+            "header": "DB",
+            "options": [
+              {
+                "label": "SQLite"
+              },
+              {
+                "label": "Postgres"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

@@ -113,6 +113,44 @@ const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve,
 const sentOn = (channel: string): unknown[] =>
   send.mock.calls.filter((call) => call[0] === channel).map((call) => call[1]);
 
+describe('terminal engine disconnect', () => {
+  it('ends renderer audio and listening after switching the linked session', async () => {
+    const { store, voice, dispose } = await boot();
+    const { finishDisconnectedVoiceSession } = await import('../../../../main/services/voice/voiceDisconnectPolicy');
+    const stopped = vi.fn();
+    voice.registerVoiceStoppedCallback(stopped);
+    try {
+      store.set(voice.voiceActiveSessionIdAtom, ASKING_SESSION);
+      store.set(voice.voiceReconnectingAtom, true);
+      const usage = { engine: 'live' as const, durationSeconds: 15 };
+      const dispatch = vi.fn(fire);
+      finishDisconnectedVoiceSession({
+        sessionId: ASKING_SESSION, generation: 7, cleanupCompletionListener: vi.fn(), bargeIn: null,
+      }, usage, dispatch);
+      await settle();
+      expect(dispatch).toHaveBeenCalledWith('voice-mode:stopped', {
+        sessionId: ASKING_SESSION, generation: 7, tokenUsage: usage,
+      });
+      expect(stopped).toHaveBeenCalledTimes(1);
+      expect(store.get(voice.voiceListenStateAtom)).toBe('off');
+      expect(store.get(voice.voiceActiveSessionIdAtom)).toBeNull();
+      expect(store.get(voice.voiceReconnectingAtom)).toBe(false);
+    } finally {
+      voice.registerVoiceStoppedCallback(null);
+      dispose();
+    }
+  });
+
+  it('ignores a delayed stop from an earlier voice generation', async () => {
+    const { store, voice, dispose } = await boot();
+    try {
+      fire('voice-mode:stopped', { sessionId: FOCUSED_SESSION, generation: 6 });
+      await settle();
+      expect(store.get(voice.voiceListenStateAtom)).toBe('listening');
+    } finally { dispose(); }
+  });
+});
+
 describe('voice transcript refresh cleanup', () => {
   it.each(['scheduled', 'pending-write'] as const)('cancels %s refreshes when listeners are disposed', async (phase) => {
     vi.useFakeTimers();

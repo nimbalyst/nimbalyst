@@ -317,6 +317,10 @@ function TranscriptMermaidCodeBlock(props: any) {
 When multiple contributors override the same component key, the last
 registered contributor wins.
 
+## Agent Right-Panel Modes
+
+Use [`contributions.agentPanels`](./manifest-reference.md#agentpanels) and the matching module export to add a desktop Agent right-panel mode bound to the session beside it. [Agent panel API](./api-reference.md#agent-right-panel-modes)
+
 ## Desktop Availability
 
 Community extensions currently run in the desktop extension host.

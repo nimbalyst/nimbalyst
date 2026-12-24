@@ -1,0 +1,12 @@
+{
+  "type": "getOperationStatus",
+  "reqId": "r23",
+  "ops": [
+    {
+      "op": "answerDecision",
+      "sessionId": "session-1",
+      "decisionId": "toolu_1",
+      "answerId": "answer-1"
+    }
+  ]
+}

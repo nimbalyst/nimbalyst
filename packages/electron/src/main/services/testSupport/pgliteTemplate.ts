@@ -86,23 +86,52 @@ function sweepStale(keep: string): void {
   }
 }
 
+const isTemplate = (dir: string): boolean => fs.existsSync(path.join(dir, 'PG_VERSION'));
+
+/**
+ * Publish a built template by renaming it into place.
+ *
+ * A directory already at `finalDir` is one of two things. A complete template
+ * another worker published first is equivalent, and is kept. Otherwise it is a
+ * damaged one: the OS temp cleaner deletes files it has not seen read for a few
+ * days but leaves the directories, which removes PG_VERSION and leaves a
+ * non-empty shell that no rename can replace. That failed every PGLite test
+ * until the folder was deleted by hand. A damaged one is moved aside first, so
+ * no reader sees a half-removed tree at the real path, then the rename retried.
+ */
+function publishTemplate(buildDir: string, finalDir: string): void {
+  try {
+    fs.renameSync(buildDir, finalDir);
+    return;
+  } catch (err) {
+    if (isTemplate(finalDir)) return;
+    const damaged = `${buildDir}.damaged`;
+    try {
+      fs.renameSync(finalDir, damaged);
+    } catch {
+      // Another worker moved it aside first.
+    }
+    fs.rmSync(damaged, { recursive: true, force: true });
+    try {
+      fs.renameSync(buildDir, finalDir);
+    } catch (retryErr) {
+      if (!isTemplate(finalDir)) throw retryErr;
+    }
+  }
+}
+
 async function ensureTemplate(): Promise<string> {
   const name = `${ROOT_PREFIX}${installKey()}`;
   const finalDir = path.join(os.tmpdir(), name);
   // Once per process (this runs once per process via state()), hit or miss.
   sweepStale(name);
-  if (!fs.existsSync(path.join(finalDir, 'PG_VERSION'))) {
+  if (!isTemplate(finalDir)) {
     const buildDir = fs.mkdtempSync(path.join(os.tmpdir(), `${name}.build-${process.pid}-`));
     try {
       const db = new PGlite({ dataDir: buildDir });
       await db.waitReady;
       await db.close();
-      try {
-        fs.renameSync(buildDir, finalDir);
-      } catch (err) {
-        // Another worker published first; its template is equivalent.
-        if (!fs.existsSync(path.join(finalDir, 'PG_VERSION'))) throw err;
-      }
+      publishTemplate(buildDir, finalDir);
     } finally {
       fs.rmSync(buildDir, { recursive: true, force: true });
     }

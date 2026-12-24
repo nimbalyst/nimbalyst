@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * Regression tests for the centralized session state listeners.
  *
@@ -17,8 +18,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { store } from '@nimbalyst/runtime/store';
 import {
   sessionStoreAtom,
+  refreshPendingPromptsAtom,
   setSessionWorkspaceOpenAtom,
   sessionHasPendingInteractivePromptAtom,
+  sessionHostTurnIdAtom,
   sessionProcessingAtom,
   sessionProcessingStateAtom,
   sessionPendingPromptsAtom,
@@ -29,6 +32,7 @@ import {
   sessionListWorkspaceAtom,
   selectedWorkstreamAtom,
   sessionUnreadAtom,
+  activeSessionIdAtom,
   type SessionMeta,
 } from '../atoms/sessions';
 import {
@@ -51,6 +55,7 @@ import { TranscriptStreamAccumulator } from '../transcriptStreamAccumulator';
 import { sessionViewRetention } from '../sessionViewRetention';
 import { errorNotificationService } from '../../services/ErrorNotificationService';
 import { selectSessionActionAtom } from '../actions/sessionHistoryActions';
+import { selectedHostSessionAtom } from '../atoms/hostSessions';
 
 function seedRegistry(entries: Array<Partial<SessionMeta> & { id: string }>): void {
   const map = new Map(store.get(sessionRegistryAtom));
@@ -94,6 +99,7 @@ function makeApi() {
       return { success: true, sessions: [] };
     }),
     send: vi.fn(),
+    ai: { setTranscriptHeld: vi.fn() },
     sessionState: {
       subscribe: vi.fn().mockResolvedValue({ success: true }),
       unsubscribe: vi.fn().mockResolvedValue({ success: true }),
@@ -714,6 +720,21 @@ describe('notification click navigation', () => {
 });
 
 describe('lifecycle: session:streaming', () => {
+  it('keeps the last observed turn per session and forgets it on completion', () => {
+    const sessionId = uniqueSessionId('steer-target');
+    const handle = handlers.get('ai-session-state:event')!;
+    const turn = sessionHostTurnIdAtom(sessionId);
+    handle({ type: 'session:started', sessionId, workspacePath: WS, hostTurnId: 'A' });
+    const atSubmit = store.get(turn);
+    handle({ type: 'session:completed', sessionId, workspacePath: WS });
+    expect(store.get(turn)).toBeNull();
+    handle({ type: 'session:streaming', sessionId, workspacePath: WS, hostTurnId: 'B' });
+    expect(store.get(turn)).toBe('B');
+    expect(atSubmit).toBe('A');
+    handle({ type: 'session:started', sessionId, workspacePath: WS });
+    expect(store.get(turn)).toBeNull();
+  });
+
   it('does NOT clear sessionHasPendingInteractivePromptAtom (regression: PR #188)', () => {
     const sid = uniqueSessionId('streaming-noclear');
     store.set(sessionHasPendingInteractivePromptAtom(sid), true);
@@ -986,6 +1007,105 @@ describe('direct prompt events: ExitPlanMode', () => {
 });
 
 describe('direct prompt events: ToolPermission', () => {
+  it.each(['session:completed', 'session:error', 'session:interrupted'])(
+    'does not revive a stale prompt from before %s in an unloaded session',
+    type => {
+      const sid = uniqueSessionId('tp-hidden');
+      handlers.get('ai:askUserQuestion')!({ sessionId: sid, questionId: 'old', questions: [] });
+      handlers.get('ai-session-state:event')!({ type, sessionId: sid });
+      expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(false);
+
+      handlers.get('ai:toolPermission')!({ sessionId: sid, requestId: 'new' });
+      expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(true);
+      handlers.get('ai:toolPermissionResolved')!({ sessionId: sid, requestId: 'new' });
+      expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(false);
+      store.set(refreshPendingPromptsAtom, sid);
+      expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(false);
+      // The badge must not delete the prompt from other consumers, e.g. voice mode.
+      expect(store.get(sessionPendingPromptsAtom(sid)).map(p => p.promptId)).toEqual(['old']);
+
+      handlers.get('ai:askUserQuestion')!({ sessionId: sid, questionId: 'sibling', questions: [] });
+      handlers.get('ai:toolPermission')!({ sessionId: sid, requestId: 'next' });
+      handlers.get('ai:toolPermissionResolved')!({ sessionId: sid, requestId: 'next' });
+      expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(true);
+    },
+  );
+
+  it.each([
+    { type: 'interactive_prompt', interactivePrompt: { promptType: 'permission_request', requestId: 'p', status: 'pending' } },
+    {
+      type: 'interactive_prompt',
+      interactivePrompt: { promptType: 'permission_request', requestId: 'p', status: 'pending' },
+      toolCall: { toolName: 'ToolPermission', providerToolCallId: 'different' },
+    },
+    { type: 'tool_call', toolCall: { toolName: 'ToolPermission', arguments: { requestId: 'p' }, providerToolCallId: 'different' } },
+    { type: 'tool_call', toolCall: { toolName: 'ToolPermission', providerToolCallId: 'p' } },
+  ])('does not revive a resolved $type when an older transcript arrives', card => {
+    const sid = uniqueSessionId('tp-late');
+    handlers.get('ai:toolPermission')!({ sessionId: sid, requestId: 'p' });
+    handlers.get('ai:toolPermissionResolved')!({ sessionId: sid, requestId: 'p' });
+    store.set(sessionStoreAtom(sid), { id: sid, messages: [card] } as any);
+    store.set(refreshPendingPromptsAtom, sid);
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(false);
+
+    const other = uniqueSessionId('tp-other');
+    store.set(sessionStoreAtom(other), { id: other, messages: [card] } as any);
+    store.set(refreshPendingPromptsAtom, other);
+    expect(store.get(sessionHasPendingInteractivePromptAtom(other))).toBe(true);
+  });
+
+  it('keeps a second live permission visible before its transcript row arrives', () => {
+    const sid = uniqueSessionId('tp-parallel');
+    for (const requestId of ['a', 'b']) handlers.get('ai:toolPermission')!({ sessionId: sid, requestId });
+    store.set(refreshPendingPromptsAtom, sid);
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(true);
+    handlers.get('ai:toolPermissionResolved')!({ sessionId: sid, requestId: 'a' });
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(true);
+    handlers.get('ai:toolPermissionResolved')!({ sessionId: sid, requestId: 'a' });
+    store.set(refreshPendingPromptsAtom, sid);
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(true);
+    handlers.get('ai:toolPermissionResolved')!({ sessionId: sid, requestId: 'b' });
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(false);
+  });
+
+  it('leaves a live question alone even when its ID matches the permission', () => {
+    const sid = uniqueSessionId('tp-question');
+    handlers.get('ai:askUserQuestion')!({ sessionId: sid, questionId: 'p', questions: [] });
+    handlers.get('ai:toolPermission')!({ sessionId: sid, requestId: 'p' });
+    handlers.get('ai:toolPermissionResolved')!({ sessionId: sid, requestId: 'p' });
+    store.set(refreshPendingPromptsAtom, sid);
+    expect(store.get(sessionPendingPromptsAtom(sid)).map(p => p.promptType)).toEqual(['ask_user_question_request']);
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(true);
+    handlers.get('ai:askUserQuestionAnswered')!({ sessionId: sid, questionId: 'p' });
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(false);
+  });
+
+  it('still sees another transcript-only permission until answered or superseded', () => {
+    const sid = uniqueSessionId('tp-history');
+    const card = (requestId: string) => ({ toolCall: { toolName: 'ToolPermission', arguments: { requestId } } });
+    store.set(sessionStoreAtom(sid), { id: sid, messages: [card('b'), card('a')] } as any);
+    handlers.get('ai:toolPermissionResolved')!({ sessionId: sid, requestId: 'a' });
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(true);
+    store.set(refreshPendingPromptsAtom, sid);
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(true);
+    store.set(sessionStoreAtom(sid), { id: sid, messages: [card('b'), { type: 'user_message' }, card('a')] } as any);
+    store.set(refreshPendingPromptsAtom, sid);
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(false);
+  });
+
+  it('does not pin a live permission when a later user message abandons it', () => {
+    const sid = uniqueSessionId('tp-abandoned');
+    handlers.get('ai:toolPermission')!({ sessionId: sid, requestId: 'p' });
+    const sent = store.get(sessionPendingPromptsAtom(sid))[0].createdAt;
+    const userMessage = (createdAt: number) => ({ type: 'user_message', createdAt: new Date(createdAt) });
+    store.set(sessionStoreAtom(sid), { id: sid, messages: [userMessage(sent - 1)] } as any);
+    store.set(refreshPendingPromptsAtom, sid);
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(true);
+    store.set(sessionStoreAtom(sid), { id: sid, messages: [userMessage(sent + 1)] } as any);
+    store.set(refreshPendingPromptsAtom, sid);
+    expect(store.get(sessionHasPendingInteractivePromptAtom(sid))).toBe(false);
+  });
+
   it('ai:toolPermission sets pending true and pushes prompt', () => {
     const sid = uniqueSessionId('tp-set');
     const rid = 'tp-1';
@@ -1245,7 +1365,7 @@ describe('closed project transcript retention', () => {
     const workspacePath = '/ws/cache-cleanup';
     const ids = ['idle', 'running', 'other'].map(uniqueSessionId);
     // The open project's session is on screen; unviewed ones are evicted.
-    const releaseOther = sessionViewRetention.acquire(ids[2]);
+    const releaseOther = sessionViewRetention.acquire(ids[2], '/other');
     try {
       for (const [index, sessionId] of ids.entries()) {
         store.set(sessionStoreAtom(sessionId), { id: sessionId, workspacePath: index === 2 ? '/other' : workspacePath, messages: [] } as any);
@@ -1420,6 +1540,47 @@ describe('unread: selected session in an unfocused window', () => {
     expect(store.get(sessionUnreadAtom(sid))).toBe(true);
     expect(store.get(globalSessionActivityAtom).get(WS)?.unread.has(sid) ?? false).toBe(true);
     expect(readSyncCalls(sid)).toHaveLength(0);
+  });
+});
+
+// A remote host session shown in Agent mode takes the local selection's place
+// without changing it. Output for the local session underneath is not being
+// read: it stays unread and no read state is written for it.
+describe('unread: a remote host session shown in place of the local selection', () => {
+  afterEach(() => {
+    store.set(windowFocusedAtom, false);
+    store.set(selectedHostSessionAtom(WS), null);
+    store.set(selectedWorkstreamAtom(WS), null);
+  });
+
+  it('marks the hidden local session unread and writes no read state for it, then reads it again once the host session is closed', async () => {
+    vi.useFakeTimers();
+    try {
+      const sid = uniqueSessionId('under-host');
+      seedRegistry([{ id: sid }]);
+      initWorkstreamState(WS);
+      store.set(selectedWorkstreamAtom(WS), { type: 'session', id: sid });
+      store.set(activeSessionIdAtom, sid);
+      store.set(activeWorkspacePathAtom, WS);
+      store.set(windowFocusedAtom, true);
+      store.set(selectedHostSessionAtom(WS), 'host:h:s1');
+      // No local session is the active one while the host session is shown.
+      expect(store.get(activeSessionIdAtom)).toBeNull();
+
+      handlers.get('ai:message-logged')!({ sessionId: sid, direction: 'output', workspacePath: WS });
+      await vi.advanceTimersByTimeAsync(6_000);
+
+      expect(store.get(sessionUnreadAtom(sid))).toBe(true);
+      const invoke = window.electronAPI.invoke as ReturnType<typeof vi.fn>;
+      const readWrites = invoke.mock.calls.filter(([channel, id, payload]) => channel === 'ai:updateSessionMetadata' && id === sid && payload?.metadata?.hasUnread === false);
+      expect(readWrites).toHaveLength(0);
+      // The stored local selection is exactly what it was, and it is active again once the host session is closed.
+      expect(store.get(selectedWorkstreamAtom(WS))).toEqual({ type: 'session', id: sid });
+      store.set(selectedHostSessionAtom(WS), null);
+      expect(store.get(activeSessionIdAtom)).toBe(sid);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

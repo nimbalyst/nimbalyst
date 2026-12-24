@@ -12,7 +12,7 @@ function setup() {
   const deps = {
     getProvider: () => provider,
     getGitRemoteHash: async () => 'remote-hash',
-    getEnabledProjects: () => ['/project'],
+    getEnabledProjects: (): string[] | Promise<string[]> => ['/project'],
     isProjectEnabled: (path: string): boolean => path === '/project',
     discoverCommands: vi.fn(async () => [command]),
     discoverActions: vi.fn(async () => [action]),
@@ -118,6 +118,22 @@ describe('mobile project config lifecycle', () => {
     expect(send).toHaveBeenCalledTimes(2);
     sync.stop();
   });
+  it('under all mode publishes only the bounded project set and stops watching a project that leaves it', async () => {
+    const { sync, send, deps } = setup();
+    // All mode: every project is covered, the list is the open or recently active ones.
+    let bounded = ['/open', '/recent'];
+    deps.getEnabledProjects = async () => bounded;
+    deps.isProjectEnabled = () => true;
+    await sync.refresh();
+    expect(send.mock.calls.map(([path]) => path).sort()).toEqual(['/open', '/recent']);
+    const unsubscribes = await Promise.all(deps.subscribeChanges.mock.results.map(result => result.value));
+    bounded = ['/open'];
+    await sync.refresh();
+    expect(unsubscribes[1]).toHaveBeenCalledTimes(1);
+    expect(unsubscribes[0]).not.toHaveBeenCalled();
+    sync.stop();
+  });
+
   it('rediscovers on an automatic provider reconnect without any desktop action', async () => {
     const { sync, send, deps, provider } = setup();
     let connected: (() => void) | undefined;

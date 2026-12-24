@@ -62,7 +62,9 @@ describe('transferSessionStateToWrapperAtom', () => {
         layoutMode: 'editor',
         splitRatio: 0.7,
         filesSidebarVisible: false,
-        rightPanelMode: 'session-chat',
+        rightPanelMode: 'overview',
+        overviewWidth: 520,
+        overviewAutoSelected: true,
         sessionChatSessionIds: { [sessionId]: 'paired-chat' },
       });
 
@@ -72,8 +74,16 @@ describe('transferSessionStateToWrapperAtom', () => {
       expect(parent.layoutMode).toBe('editor');
       expect(parent.splitRatio).toBe(0.7);
       expect(parent.filesSidebarVisible).toBe(false);
-      expect(parent.rightPanelMode).toBe('session-chat');
+      expect(parent.rightPanelMode).toBe('overview');
+      expect(parent.overviewWidth).toBe(520);
+      expect(parent.overviewAutoSelected).toBe(true);
       expect(parent.sessionChatSessionIds).toEqual({ [sessionId]: 'paired-chat' });
+
+      // The original is reset, Overview fields included.
+      const original = store.get(workstreamStateAtom(sessionId));
+      expect(original.rightPanelMode).toBe('edited-files');
+      expect(original.overviewWidth).toBeNull();
+      expect(original.overviewAutoSelected).toBe(false);
     });
   });
 

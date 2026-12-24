@@ -7,11 +7,33 @@ import {
   type ClaimedQueuedPrompt,
   type QueuedPromptStoreLike,
 } from '../queuedPromptDispatcher';
-import { MAX_COALESCED_PROMPTS, mergeClaimedRun } from '../coalesceQueuedPrompts';
+import { MAX_COALESCED_PROMPTS, mergeClaimedRun, selectCoalescibleRun } from '../coalesceQueuedPrompts';
+import { attributeQueuedPrompt } from '@nimbalyst/runtime/ai/server/promptAttribution';
 import { beginSessionStop } from '../sessionStopGeneration';
 import { QUEUED_PROMPT_STOPPED_MESSAGE } from '../../PGLiteQueuedPromptsStore';
 
 describe('queuedPromptDispatcher', () => {
+  it('preserves the MCP App sender and keeps its text separate from the composer', () => {
+    const provenance = { actor: 'mcp-app', origin: 'mcp-app', serverName: 'fixture.app', toolCallId: 'tool-1' };
+    const app = { id: 'app', prompt: 'Selected blue', documentContext: { promptProvenance: provenance } };
+    const user = { id: 'user', prompt: 'My text', documentContext: { promptProvenance: { actor: 'human', origin: 'composer' } } };
+    expect(selectCoalescibleRun([user, app] as ClaimedQueuedPrompt[])).toEqual([user]);
+    expect(selectCoalescibleRun([app, user] as ClaimedQueuedPrompt[])).toEqual([app]);
+    expect(attributeQueuedPrompt(app.prompt, provenance))
+      .toBe('[Nimbalyst: Message from MCP App "fixture.app".]\nSelected blue');
+  });
+  it.each([false, true])('keeps the widget and composer apart in either FIFO order (widget first: %s)', widgetFirst => {
+    const widget = { id: 'widget', prompt: 'Selected blue', documentContext: {
+      promptProvenance: { actor: 'extension', origin: 'extension-widget', extensionId: 'com.test.colors', toolCallId: 'call-1' },
+    } };
+    const user = { id: 'user', prompt: 'My text', documentContext: {
+      promptProvenance: { actor: 'human', origin: 'composer' },
+    } };
+    const rows = (widgetFirst ? [widget, user] : [user, widget]) as ClaimedQueuedPrompt[];
+    expect(selectCoalescibleRun(rows)).toEqual([rows[0]]);
+    expect(mergeClaimedRun([rows[0]])).toEqual(rows[0]);
+    expect(mergeClaimedRun([rows[1]])).toEqual(rows[1]);
+  });
   afterEach(() => {
     vi.useRealTimers();
   });
@@ -253,6 +275,30 @@ describe('queuedPromptDispatcher', () => {
     });
     const result = mergeClaimedRun([row('1', 'aaaaaaaa-1111'), row('2', 'bbbbbbbb-2222')], () => 'Review');
     expect(result.prompt).toBe('[14:02 · session: Review (aaaaaaaa)]\nfrom 1\n\n[14:02 · session: Review (bbbbbbbb)]\nfrom 2');
+  });
+
+  it('records the sender title for the transcript, and credits no single session for a batch from several', () => {
+    const row = (id: string, originSessionId: string, prompt = `from ${id}`) => ({
+      id, prompt, documentContext: { promptProvenance: { actor: 'agent', origin: 'session-orchestration', originSessionId } } as any,
+    });
+    const title = (id: string) => ({ s1: 'Review [draft]', s2: 'Build' })[id];
+    const sender = (rows: ReturnType<typeof row>[]) => mergeClaimedRun(rows, title).documentContext.promptProvenance;
+    const titled = { actor: 'agent', origin: 'session-orchestration', originSessionId: 's1', originSessionTitle: 'Review draft' };
+    expect(sender([row('1', 's1')])).toEqual(titled);
+    expect(sender([row('1', 's1', '/compact')])).toEqual(titled);
+    expect(sender([row('1', 's1'), row('2', 's1')])).toEqual(titled);
+    expect(sender([row('1', 's1'), row('2', 's2')])).toEqual({ actor: 'agent', origin: 'session-orchestration' });
+  });
+
+  // Its final response goes back to the asking project, so a turn it shares
+  // would send that project a reply to somebody else's message too.
+  it('gives a question from another project a turn of its own, labeled with that project', () => {
+    const row = (id: string, provenance: Record<string, unknown>) => ({ id, prompt: `from ${id}`, documentContext: { promptProvenance: provenance } as any });
+    const question = row('q', { actor: 'agent', origin: 'project-question', originSessionId: 'asker-id', originProjectName: 'website' });
+    const human = row('h', { actor: 'human', origin: 'composer' });
+    expect(selectCoalescibleRun([question, human])).toEqual([question]);
+    expect(selectCoalescibleRun([human, question])).toEqual([human]);
+    expect(mergeClaimedRun([question], () => 'Asker').prompt).toMatch(/^\[\d\d:\d\d · session: Asker \(asker-id\) in project website\]\nfrom q$/);
   });
 
   describe('queued prompt coalescing', () => {

@@ -85,6 +85,7 @@ final class FleetActivityTests: XCTestCase {
         XCTAssertEqual(FleetActivityRow.State.running.color, FleetActivityPalette.running)
         XCTAssertEqual(FleetActivityRow.State.completed.color, FleetActivityPalette.completed)
         XCTAssertEqual(FleetActivityRow.State.approval.color, FleetActivityPalette.approval)
+        XCTAssertEqual(FleetActivityRow.State.decision.color, FleetActivityRow.State.approval.color)
         XCTAssertEqual(FleetActivityPalette.running, Color(hex: 0x4ADE80))
         XCTAssertEqual(FleetActivityPalette.completed, Color(hex: 0x60A5FA))
         XCTAssertEqual(FleetActivityPalette.approval, Color(hex: 0xFBBF24))
@@ -133,6 +134,23 @@ final class FleetActivityTests: XCTestCase {
             legacyState.footerSummary,
             "1 failed · 1 gone quiet · 3 running · 2 done"
         )
+    }
+
+    func testLockScreenFooterCountsRowsPastTheHeightCap() {
+        // Three rows do not fit under the lock screen's 160pt clip, so the
+        // third is cut from the card and must reappear in the footer.
+        let state = FleetActivityAttributes.ContentState(
+            running: 1,
+            unread: 2,
+            rows: [
+                FleetActivityRow(sessionId: "r1", title: "Run", project: "p", state: .running, since: 1),
+                FleetActivityRow(sessionId: "c1", title: "Done 1", project: "p", state: .completed, since: 2),
+                FleetActivityRow(sessionId: "c2", title: "Done 2", project: "p", state: .completed, since: 3),
+            ]
+        )
+        XCTAssertEqual(state.lockScreenRows.map(\.sessionId), ["r1", "c1"])
+        XCTAssertEqual(state.footerSummary(shown: state.lockScreenRows), "+1 more done")
+        XCTAssertEqual(state.footerSummary, "")
     }
 
     func testHeaderStatsShowPrimaryAndSecondaryCounts() {

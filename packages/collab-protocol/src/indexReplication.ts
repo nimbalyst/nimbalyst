@@ -43,6 +43,8 @@ export interface IndexPageResponseMessage {
   cursor?: number;
   complete: boolean;
   resetRequired?: boolean;
+  /** Server accepts indexTranscriptSyncBatch. Absent on servers that predate it. */
+  supportsTranscriptSyncBatch?: boolean;
 }
 
 /** A wake-up hint, never an applied cursor or evidence of complete cache coverage. */

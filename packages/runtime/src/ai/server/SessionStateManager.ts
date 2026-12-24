@@ -5,6 +5,7 @@
  * Provides event-based notifications for state changes.
  */
 
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'events';
 import {
   SessionStatus,
@@ -74,6 +75,7 @@ export class SessionStateManager extends EventEmitter {
 
     const state: SessionState = {
       sessionId,
+      hostTurnId: randomUUID(),
       workspacePath,
       status: initialStatus,
       lastActivity: new Date(),
@@ -89,6 +91,7 @@ export class SessionStateManager extends EventEmitter {
     this.emitEvent({
       type: 'session:started',
       sessionId,
+      hostTurnId: state.hostTurnId,
       workspacePath: state.workspacePath,
       timestamp: new Date(),
     });
@@ -156,6 +159,7 @@ export class SessionStateManager extends EventEmitter {
       this.emitEvent({
         type: isStreaming ? 'session:streaming' : 'session:started',
         sessionId,
+        hostTurnId: state.hostTurnId,
         workspacePath: state.workspacePath,
         timestamp: new Date(),
       });

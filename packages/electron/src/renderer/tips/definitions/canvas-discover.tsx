@@ -14,6 +14,7 @@ import React from 'react';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { FEATURE_USAGE_KEYS } from '../../../shared/featureUsage';
 import type { TipDefinition } from '../types';
+import { TIP_BAND } from './bands';
 
 const CanvasIcon = <MaterialSymbol icon="dashboard" size={16} />;
 
@@ -24,14 +25,14 @@ export const canvasDiscoverTip: TipDefinition = {
   trigger: {
     screen: '*',
     condition: (context) =>
-      context.hasReachedCount(FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS, 5),
+      context.hasReachedCount(FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS, 10),
     delay: 2000,
-    priority: 4,
+    priority: TIP_BAND.rotation,
   },
   content: {
     icon: CanvasIcon,
     title: 'Lay your real files out on one board',
-    body: 'A **.canvas** board holds cards that mount the actual editor for the file they point at -- the mockup renders, the spreadsheet shows real numbers, the document is editable in place.\n\nDescribe the board you want and the agent arranges it, wired with edges.',
+    body: 'A **.canvas** board holds cards that mount the actual editor for the file they point at: the mockup renders, the spreadsheet shows real numbers, the document is editable in place.\n\nDescribe the board you want and the agent arranges it, wired with edges.',
     action: {
       label: 'Ask the agent for a board',
       insertPrompt: 'Create a canvas board laying out ',

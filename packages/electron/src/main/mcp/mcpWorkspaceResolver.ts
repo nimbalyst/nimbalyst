@@ -1,6 +1,8 @@
 import { BrowserWindow } from "electron";
 import { readFileSync } from "fs";
 import * as path from "path";
+import { extensionShortNameFromId } from "@nimbalyst/runtime/ai/server/services/mcpTopology";
+import type { ExtensionMcpServerRegistration } from "@nimbalyst/runtime/ai/server/services/McpConfigService";
 import { findWindowByWorkspace } from "../window/WindowManager";
 import { notifyWorkspaceWindowAvailable } from "../window/workspaceWindowAvailability";
 import {
@@ -15,6 +17,23 @@ export const documentStateBySession = new Map<string, any>();
 // Map workspace paths to window IDs for routing
 // This is populated when we receive document state updates
 export const workspaceToWindowMap = new Map<string, number>();
+
+type TranscriptToolChange = 'ownership' | 'catalog';
+let transcriptToolChangeListener: ((change: TranscriptToolChange, workspacePath: string) => void) | undefined;
+
+export function setTranscriptToolChangeListener(listener: typeof transcriptToolChangeListener): void {
+  transcriptToolChangeListener = listener;
+}
+
+export function notifyTranscriptToolCatalogChanged(workspacePath: string): void {
+  transcriptToolChangeListener?.('catalog', workspacePath);
+}
+
+function setWorkspaceToolWindow(workspacePath: string, windowId: number): void {
+  if (workspaceToWindowMap.get(workspacePath) === windowId) return;
+  workspaceToWindowMap.set(workspacePath, windowId);
+  transcriptToolChangeListener?.('ownership', workspacePath);
+}
 
 // Cache for worktree path -> project path resolution
 // This avoids repeated database lookups for the same worktree
@@ -34,6 +53,8 @@ export interface ExtensionToolDefinition {
   editorFilePatterns?: string[];
   /** When true, the tool is also exposed to the voice agent (OpenAI Realtime). */
   voiceAgent?: boolean;
+  interactive?: boolean | { timeoutMs?: number };
+  hasTranscriptWidget?: boolean;
 }
 const extensionToolsByWorkspace = new Map<string, ExtensionToolDefinition[]>();
 
@@ -60,7 +81,7 @@ export async function findWindowIdForWorkspacePath(
   let targetWindow = findWindowByWorkspace(workspacePath);
   if (targetWindow && !targetWindow.isDestroyed()) {
     // Cache the mapping for future lookups
-    workspaceToWindowMap.set(workspacePath, targetWindow.id);
+    setWorkspaceToolWindow(workspacePath, targetWindow.id);
     return targetWindow.id;
   }
 
@@ -75,7 +96,7 @@ export async function findWindowIdForWorkspacePath(
       }
       targetWindow = findWindowByWorkspace(cachedProjectPath);
       if (targetWindow && !targetWindow.isDestroyed()) {
-        workspaceToWindowMap.set(cachedProjectPath, targetWindow.id);
+        setWorkspaceToolWindow(cachedProjectPath, targetWindow.id);
         return targetWindow.id;
       }
     }
@@ -105,7 +126,7 @@ export async function findWindowIdForWorkspacePath(
       }
       targetWindow = findWindowByWorkspace(projectPath);
       if (targetWindow && !targetWindow.isDestroyed()) {
-        workspaceToWindowMap.set(projectPath, targetWindow.id);
+      setWorkspaceToolWindow(projectPath, targetWindow.id);
         return targetWindow.id;
       }
     } else {
@@ -180,7 +201,9 @@ export async function findWindowForFilePath(
   const window = BrowserWindow.fromId(windowId);
   if (!window) {
     // Clean up stale mapping
-    workspaceToWindowMap.delete(targetWorkspacePath);
+    if (workspaceToWindowMap.delete(targetWorkspacePath)) {
+      transcriptToolChangeListener?.('ownership', targetWorkspacePath);
+    }
     throw new Error(
       `[MCP Server] CRITICAL: Window ${windowId} for workspace ${targetWorkspacePath} no longer exists (window was closed)`
     );
@@ -239,7 +262,7 @@ export function registerWorkspaceWindow(
   windowId: number
 ) {
   const isNew = !workspaceToWindowMap.has(workspacePath);
-  workspaceToWindowMap.set(workspacePath, windowId);
+  setWorkspaceToolWindow(workspacePath, windowId);
 
   // Wake anything deferred on "no window for this workspace" — notably queued
   // prompts that arrived from mobile while the project was closed (#962).
@@ -281,6 +304,7 @@ export function unregisterWindow(windowId: number) {
   ] of workspaceToWindowMap.entries()) {
     if (mappedWindowId === windowId) {
       workspaceToWindowMap.delete(workspacePath);
+      transcriptToolChangeListener?.('ownership', workspacePath);
     }
   }
 }
@@ -539,8 +563,15 @@ export async function getAvailableBackendTools(
   _filePath?: string | undefined
 ): Promise<BackendToolDefinition[]> {
   if (!workspacePath) return [];
+  return (await getBackendToolCatalogForWorkspace(workspacePath)).tools;
+}
+
+export async function getBackendToolCatalogForWorkspace(workspacePath: string): Promise<{
+  workspacePath: string;
+  tools: BackendToolDefinition[];
+}> {
   const resolvedPath = await resolveExtensionToolsWorkspacePath(workspacePath);
-  return registryGetBackendTools(resolvedPath);
+  return { workspacePath: resolvedPath, tools: registryGetBackendTools(resolvedPath) };
 }
 
 /**
@@ -579,21 +610,24 @@ export async function getVoiceEnabledBackendToolsForWorkspace(
 export function getActiveExtensionShortNames(
   workspacePath: string | undefined
 ): string[] {
+  return getActiveExtensionMcpServers(workspacePath).map(server => server.shortName);
+}
+
+export function getActiveExtensionMcpServers(workspacePath?: string): ExtensionMcpServerRegistration[] {
   if (!workspacePath) return [];
   const resolvedPath = resolveExtensionToolsWorkspacePathSync(workspacePath);
-  const shortNames = new Set<string>();
-  const addFrom = (extensionId: string) => {
-    const parts = extensionId.split(".");
-    const shortName = parts[parts.length - 1] || extensionId;
-    if (shortName) shortNames.add(shortName);
+  const servers = new Map<string, boolean>();
+  const addFrom = (extensionId: string, interactive: boolean) => {
+    const shortName = extensionShortNameFromId(extensionId);
+    if (shortName) servers.set(shortName, interactive || servers.get(shortName) === true);
   };
   for (const tool of extensionToolsByWorkspace.get(resolvedPath) || []) {
-    addFrom(tool.extensionId);
+    addFrom(tool.extensionId, !!tool.interactive);
   }
   for (const tool of registryGetBackendTools(resolvedPath)) {
-    addFrom(tool.extensionId);
+    addFrom(tool.extensionId, false);
   }
-  return Array.from(shortNames);
+  return Array.from(servers, ([shortName, interactive]) => ({ shortName, interactive }));
 }
 
 /**
@@ -609,7 +643,7 @@ export function registerWorkspaceMappingForConnection(
   findWindowIdForWorkspacePath(workspacePath)
     .then((windowId) => {
       if (windowId) {
-        workspaceToWindowMap.set(workspacePath, windowId);
+        setWorkspaceToolWindow(workspacePath, windowId);
       }
     })
     .catch((err) => {

@@ -49,7 +49,7 @@ export const CalmCurveCard: React.FC<CalmCurveCardProps> = ({ profanity }) => {
         <div className="flex items-start justify-between gap-2 mb-3">
           <div>
             <h3 className="text-[15px] font-semibold text-nim">
-              The Calm Curve: Profanity per 100 Prompts
+              The Calmer Curve: Profanity per 100 Prompts
             </h3>
             <p className="text-xs text-nim-muted mt-0.5">
               Scanned locally from your prompts (code blocks excluded). Private by default.

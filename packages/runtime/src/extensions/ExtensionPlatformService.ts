@@ -94,6 +94,11 @@ export interface ExtensionPlatformService {
    * @returns true if the extension should be visible, false otherwise
    */
   isExtensionVisibleForChannel(requiredChannel: string | undefined): Promise<boolean>;
+
+  /** Backend tools in the MCP catalog for the transcript's project. */
+  getBackendTranscriptToolCatalog?(workspacePath: string): Promise<{ workspacePath: string; names: string[] }>;
+  /** Invalidate the catalog and execution-window mapping when main changes them. */
+  subscribeToTranscriptToolCatalog?(listener: (change: 'ownership' | 'catalog', workspacePath: string) => void): () => void;
 }
 
 // ============================================================================

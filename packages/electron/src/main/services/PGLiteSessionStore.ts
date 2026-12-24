@@ -205,6 +205,29 @@ export interface AllSessionsForSyncOptions {
   isProjectEnabled?: (workspaceId: string) => boolean;
 }
 
+/**
+ * Distinct workspace paths with a session updated at or after `sinceMs`. Used
+ * to bound "all projects" sync work (project config publish and transcript
+ * backfill holds) to projects with activity inside the session index window,
+ * rather than every path this computer has ever opened.
+ */
+export async function getRecentSessionWorkspaceIds(sinceMs: number): Promise<string[]> {
+  if (!moduleDb) {
+    throw new Error('Session store not initialized');
+  }
+  if (moduleEnsureReady) {
+    await moduleEnsureReady();
+  }
+  // No DISTINCT in SQL: with it SQLite plans a scan of the workspace index
+  // instead of a range on idx_ai_sessions_updated. One short row per recent
+  // session, de-duplicated here.
+  const { rows } = await moduleDb.query<any>(
+    `SELECT workspace_id FROM ai_sessions WHERE updated_at >= $1`,
+    [new Date(sinceMs)]
+  );
+  return [...new Set(rows.map((row: any) => row.workspace_id as string | null).filter((id: string | null): id is string => !!id))];
+}
+
 export async function getAllSessionsForSync(
   includeMessages = false,
   options?: AllSessionsForSyncOptions,
@@ -998,6 +1021,12 @@ export function createPGLiteSessionStore(
       const direction = options?.direction ?? 'all';
 
       const searchTerms = query.trim();
+      // Keep balanced phrases and their FTS5 prefix marker intact. Punctuation
+      // immediately after the closing quote separates the phrase from the next term.
+      // Opening grouping punctuation may enclose a phrase without splitting it.
+      const termPattern = /(?:[([{]+)?("((?:[^"]|"")*)"\*?)(?=\s|$|(?!["*])\p{P})(?:(?!["*])\p{P})*|\S+/gu;
+      const terms = [...searchTerms.matchAll(termPattern)]
+        .map(([token, quoted, phrase]) => ({ token: quoted ?? token, phrase }));
 
       // Calculate cutoff date for time range filter
       let cutoffDate: Date | null = null;
@@ -1059,9 +1088,25 @@ export function createPGLiteSessionStore(
         // so the sort order below matches the PG ts_rank_cd semantics.
         const bm25ToRank = (bm25: number) => (bm25 === 0 ? 1 : 1 / (1 + bm25));
 
+        // Quote punctuation in bare terms and preserve phrases and prefix operators.
+        const ftsTerms = terms.map(({ token: term, phrase }) => {
+          if (phrase !== undefined) return term;
+          const prefix = term.endsWith('*') ? '*' : '';
+          const word = prefix ? term.slice(0, -1) : term;
+          return /^[\p{L}\p{N}_]+$/u.test(word)
+            ? word + prefix
+            : `"${word.replace(/"/g, '""')}"${prefix}`;
+        }).join(' ');
+        // Title matching uses the original substring, with only the phrase
+        // delimiters normalized to match the equivalent spaced query.
+        const titleTerms = searchTerms.replace(termPattern, (term: string, phrase: string | undefined, _text: string | undefined, start: number) => {
+          if (!phrase || term === phrase) return term;
+          const next = searchTerms[start + term.length];
+          return phrase + (next && !/\s/u.test(next) ? ' ' : '');
+        });
         const [titleHits, contentHits] = await Promise.all([
-          db.searchSessionTitles!(workspaceId, searchTerms, { includeArchived }),
-          db.searchTranscriptEventSessions(searchTerms, {
+          db.searchSessionTitles!(workspaceId, titleTerms, { includeArchived }),
+          db.searchTranscriptEventSessions(ftsTerms, {
             cutoffDate,
             eventType: direction === 'input' ? 'user_message' : direction === 'output' ? 'assistant_message' : null,
           }),
@@ -1087,7 +1132,20 @@ export function createPGLiteSessionStore(
           sessionRows.set(row.id, { ...row, rank });
         }
       } else {
-        // PGLite path: inline to_tsvector / plainto_tsquery + ts_rank_cd.
+        // Plain input keeps its existing tokenization. Explicit phrases require
+        // positional matching, and mixed input joins the separate terms with AND.
+        const parts = terms.some(({ phrase }) => phrase !== undefined)
+          ? terms.map(({ token: term, phrase }) => ({
+            parser: phrase === undefined ? 'plainto_tsquery' : 'phraseto_tsquery',
+            text: phrase === undefined ? term : phrase.replace(/""/g, '"'),
+          }))
+          : [{ parser: 'plainto_tsquery', text: searchTerms }];
+        const querySql = (first: number) => '(' + parts.map(({ parser }, index) =>
+          parser + "('english', $" + (first + index) + ')',
+        ).join(' && ') + ')';
+        const values = parts.map(({ text }) => text);
+        const titleSearch = querySql(2);
+        const contentSearch = querySql(1);
         const titleQuery = db.query<any>(
         `SELECT
           s.id,
@@ -1109,7 +1167,7 @@ export function createPGLiteSessionStore(
           s.branch_point_message_id,
           s.branched_at,
           ${sessionSearchMetadataSql()},
-          ts_rank_cd(to_tsvector('english', COALESCE(s.title, '')), plainto_tsquery('english', $2)) * 2 as rank,
+          ts_rank_cd(to_tsvector('english', COALESCE(s.title, '')), ${titleSearch}) * 2 as rank,
           COALESCE(child_stats.child_count, 0) as child_count
         FROM ai_sessions s
         LEFT JOIN worktrees w ON s.worktree_id = w.id
@@ -1120,22 +1178,22 @@ export function createPGLiteSessionStore(
           GROUP BY parent_session_id
         ) child_stats ON child_stats.parent_session_id = s.id
         WHERE s.workspace_id = $1
-          AND to_tsvector('english', COALESCE(s.title, '')) @@ plainto_tsquery('english', $2)
+          AND to_tsvector('english', COALESCE(s.title, '')) @@ ${titleSearch}
           ${archiveFilter}`,
-        [workspaceId, searchTerms]
+        [workspaceId, ...values]
       );
 
       const contentQuery = (() => {
-        const contentQueryParams: any[] = [searchTerms];
+        const contentQueryParams: (string | Date)[] = [...values];
         // Phase 2 of canonical-transcript-deprecation: search the raw
         // ai_agent_messages.searchable_text column directly. The legacy
         // ai_transcript_events index is being retired in Phase 4.
         let contentQuerySql = `SELECT DISTINCT t.session_id,
-            MAX(ts_rank_cd(to_tsvector('english', COALESCE(t.searchable_text, '')), plainto_tsquery('english', $1))) as rank
+            MAX(ts_rank_cd(to_tsvector('english', COALESCE(t.searchable_text, '')), ${contentSearch})) as rank
           FROM ai_agent_messages t
           WHERE t.searchable_text IS NOT NULL
             AND t.message_kind IN ('user', 'assistant', 'system')
-            AND to_tsvector('english', COALESCE(t.searchable_text, '')) @@ plainto_tsquery('english', $1)`;
+            AND to_tsvector('english', COALESCE(t.searchable_text, '')) @@ ${contentSearch}`;
 
         if (cutoffDate) {
           contentQueryParams.push(cutoffDate);

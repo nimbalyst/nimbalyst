@@ -36,9 +36,75 @@ export function getInitialRailState(state: WindowState, primaryPath: string): {
     };
 }
 
-/** Workspace/document windows registered by WindowManager, including hidden ones. */
+/**
+ * Workspace/document windows registered by WindowManager, including hidden
+ * ones. The empty window (the start page) is not a project window.
+ */
 export function getProjectWindows(): BrowserWindow[] {
-    return [...windows.values()].filter(window => !window.isDestroyed());
+    const result: BrowserWindow[] = [];
+    for (const [windowId, window] of windows) {
+        if (window.isDestroyed()) continue;
+        if (windowStates.get(windowId)?.mode === 'empty') continue;
+        result.push(window);
+    }
+    return result;
+}
+
+/** The window showing the start page, if one is open. There is at most one. */
+export function getEmptyWindow(): BrowserWindow | null {
+    for (const [windowId, state] of windowStates) {
+        if (state.mode !== 'empty') continue;
+        const window = windows.get(windowId);
+        if (window && !window.isDestroyed()) return window;
+    }
+    return null;
+}
+
+type WorkspaceBackgroundInit = (workspacePath: string) => void;
+let workspaceBackgroundInit: WorkspaceBackgroundInit | null = null;
+
+/** Installed once at startup (workspaceBackgroundInit.ts). */
+export function setWorkspaceBackgroundInit(init: WorkspaceBackgroundInit | null): void {
+    workspaceBackgroundInit = init;
+}
+
+/** Team match, tracker sync and schema work for a project just bound to a window. */
+export function runWorkspaceBackgroundInit(workspacePath: string): void {
+    workspaceBackgroundInit?.(workspacePath);
+}
+
+let sessionStateSaver: (() => unknown) | null = null;
+
+/** Registered by SessionState, which imports WindowManager; avoids a lazy import cycle. */
+export function setSessionStateSaver(saver: (() => unknown) | null): void {
+    sessionStateSaver = saver;
+}
+
+/** Save the window session now (no-op until SessionState has loaded). */
+export function requestSessionStateSave(): void {
+    void sessionStateSaver?.();
+}
+
+type WorkspaceBoundListener = (window: BrowserWindow, workspacePath: string) => void;
+const workspaceBoundListeners = new Set<WorkspaceBoundListener>();
+
+/**
+ * Runs after an existing window (the empty window) is bound to a project. The
+ * menu and session save subscribe here so this module does not import them.
+ */
+export function onWorkspaceBoundToWindow(listener: WorkspaceBoundListener): () => void {
+    workspaceBoundListeners.add(listener);
+    return () => workspaceBoundListeners.delete(listener);
+}
+
+export function notifyWorkspaceBoundToWindow(window: BrowserWindow, workspacePath: string): void {
+    for (const listener of workspaceBoundListeners) {
+        try {
+            listener(window, workspacePath);
+        } catch (error) {
+            console.error('[WindowState] workspace-bound listener failed:', error);
+        }
+    }
 }
 
 /**
@@ -63,6 +129,46 @@ export function getWindowIdForWindow(browserWindow: BrowserWindow | null | undef
         }
     }
     return null;
+}
+
+/**
+ * Record the renderer's "has unsaved changes" flag on the window's state, so
+ * the close handler in WindowManager can ask before the window closes.
+ */
+export function setWindowDocumentEdited(browserWindow: BrowserWindow | null | undefined, edited: boolean): void {
+    const windowId = getWindowIdForWindow(browserWindow);
+    if (windowId === null) return;
+    const state = windowStates.get(windowId);
+    if (state) state.documentEdited = edited;
+}
+
+let installingUpdate = false;
+
+/**
+ * Set by the auto-updater just before quit-and-install. That path removes the
+ * `before-quit` listeners, so WindowManager's `isQuitting` never turns true,
+ * and the unsaved-changes prompt must not hold the install back.
+ * `setRestarting` in index.ts is not enough: the updater sets it inside a try
+ * block that can throw first, and this module must not import index.ts.
+ */
+export function markInstallingUpdate(): void {
+    installingUpdate = true;
+}
+
+export function isInstallingUpdate(): boolean {
+    return installingUpdate;
+}
+
+/**
+ * Decision for the window `close` handler: ask about unsaved changes only for
+ * a close the user started, never while the app quits or installs an update.
+ */
+export function shouldPromptOnClose(opts: {
+    isQuitting: boolean;
+    isInstallingUpdate: boolean;
+    documentEdited: boolean | undefined;
+}): boolean {
+    return !opts.isQuitting && !opts.isInstallingUpdate && opts.documentEdited === true;
 }
 
 /**

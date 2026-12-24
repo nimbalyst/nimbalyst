@@ -32,8 +32,9 @@ interface AccountInspectorPopoverProps {
   projectOrgLoading?: boolean;
   /**
    * Open Project Settings → Sharing, where this project is put into an
-   * organization — an existing one or a new one. Falls back to the plain
-   * Project Settings entry when not supplied.
+   * organization — an existing one or a new one. Supplied only for a user who
+   * belongs to an organization; without it the row is not shown, so someone
+   * who has never used organizations is not offered one from their profile.
    */
   onAddProjectToOrganization?: () => void;
   anchorEl: HTMLElement | null;
@@ -218,18 +219,18 @@ export function AccountInspectorPopover({
             <span className="min-w-0 flex-1 truncate text-sm font-medium">{orgRow.org.name}</span>
             <MaterialSymbol icon="chevron_right" size={18} className="text-[var(--nim-text-faint)]" />
           </button>
-        ) : (
+        ) : onAddProjectToOrganization ? (
           <button
             type="button"
             className={`${ROW_CLASS} py-2`}
             data-testid="account-inspector-add-to-organization-row"
-            onClick={() => (onAddProjectToOrganization ?? onOpenProjectSettings)()}
+            onClick={onAddProjectToOrganization}
           >
             <MaterialSymbol icon="corporate_fare" size={20} className="shrink-0 text-[var(--nim-text-muted)]" />
             <span className="min-w-0 flex-1 truncate text-sm">Add this project to an organization</span>
             <MaterialSymbol icon="chevron_right" size={18} className="text-[var(--nim-text-faint)]" />
           </button>
-        )}
+        ) : null}
 
         <div className="border-t border-[var(--nim-border)]" />
 

@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * SQLiteStoreAdapter integration tests.
  *
@@ -15,6 +16,10 @@ import * as path from 'path';
 import { SQLiteDatabase } from '../SQLiteDatabase';
 import { createSQLiteStoreAdapter } from '../SQLiteStoreAdapter';
 import { createPGLiteAgentMessagesStore } from '../../../services/PGLiteAgentMessagesStore';
+import { createPGLiteSessionStore } from '../../../services/PGLiteSessionStore';
+import { appendExtensionToolRow, readExtensionToolResponse, reconcileExtensionToolRows } from '../../../mcp/tools/extensionToolPersistence';
+import { ExtensionToolWaits } from '../../../mcp/tools/extensionToolWaits';
+import type { ExtensionToolPresented } from '@nimbalyst/runtime/ai/server/transcript/parsers/extensionToolRows';
 
 const SCHEMA_DIR = path.resolve(__dirname, '../schemas');
 
@@ -42,6 +47,60 @@ describe('SQLiteStoreAdapter', () => {
   afterEach(async () => {
     await db.close();
     fs.rmSync(dbDir, { recursive: true, force: true });
+  });
+
+  it('appends and reconciles orphaned extension tool rows without unarchiving or touching existing history', async () => {
+    const adapter = createSQLiteStoreAdapter(db);
+    await adapter.query(`INSERT INTO ai_sessions (id, workspace_id, title, provider, is_archived)
+      VALUES ('old', 'workspace', 'Old session', 'claude-code', TRUE)`);
+    await adapter.query(`INSERT INTO ai_agent_messages (session_id, source, direction, content)
+      VALUES ('old', 'claude-code', 'input', 'Existing history')`);
+    const row: ExtensionToolPresented = {
+      type: 'extension_tool_presented', version: 1, callId: 'toolu_old', waitId: 'old-wait',
+      extensionId: 'example.forms', toolName: 'mcp__nimbalyst-forms__forms_choose', arguments: {}, presented: null,
+    };
+    const store = {
+      append: (sessionId: string, content: Parameters<typeof appendExtensionToolRow>[2]) => appendExtensionToolRow(adapter, sessionId, content),
+      readResponse: (sessionId: string, waitId: string, notBefore: number) => readExtensionToolResponse(adapter, sessionId, waitId, notBefore),
+      changed() {}, pending() {},
+    };
+    await store.append('old', row);
+    await store.append('old', row);
+    for (let launch = 0; launch < 2; launch++) {
+      const waits = new ExtensionToolWaits(store);
+      await reconcileExtensionToolRows(adapter, (sessionId, presented) => waits.reconcileOrphan(sessionId, presented),
+        () => {}, error => { throw error; });
+    }
+    expect((await adapter.query<{ content: string }>('SELECT content FROM ai_agent_messages ORDER BY id')).rows.map(result =>
+      result.content === 'Existing history' ? result.content : JSON.parse(result.content))).toEqual([
+      'Existing history', row, expect.objectContaining({ type: 'extension_tool_response', status: 'cancelled', reason: 'app-restarted' }),
+    ]);
+    expect((await adapter.query('SELECT is_archived FROM ai_sessions')).rows).toEqual([{ is_archived: 1 }]);
+  });
+
+  it('finds hyphenated session titles and message text through session search', async () => {
+    const adapter = createSQLiteStoreAdapter(db);
+    await adapter.query(
+      `INSERT INTO ai_sessions (id, workspace_id, title, provider) VALUES ($1, $2, $3, $4)`,
+      ['s1', 'ws1', 'client-probe-int', 'claude'],
+    );
+    await adapter.query(
+      `INSERT INTO ai_sessions (id, workspace_id, title, provider) VALUES ($1, $2, $3, $4)`,
+      ['s2', 'ws1', 'Other title', 'claude'],
+    );
+    await adapter.query(
+      `INSERT INTO ai_agent_messages (session_id, source, direction, content, searchable, searchable_text, message_kind)
+       VALUES ($1, 'user', 'input', $2, 1, $2, 'user')`,
+      ['s2', 'client-probe-int extra foo-bar say hello alpha beta'],
+    );
+    const store = createPGLiteSessionStore(adapter);
+    for (const query of ['client-probe', 'probe-int']) {
+      expect((await store.search('ws1', query)).map(session => session.id)).toEqual(expect.arrayContaining(['s1', 's2']));
+    }
+    for (const query of ['probe-int extra', 'say"hello', 'foo-*', 'alpha beta']) {
+      expect((await store.search('ws1', query)).map(session => session.id)).toEqual(['s2']);
+    }
+    expect(await store.search('ws1', 'probe-int missing')).toEqual([]);
   });
 
   it('writes an agent-message batch atomically: a failed session UPDATE leaves no message rows (#1988)', async () => {

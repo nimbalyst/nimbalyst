@@ -68,8 +68,9 @@ function assertRemoteUntouched({ origin, originMain, prHead }) {
 }
 
 test('parseArgs accepts a number or a PR URL and the flags', () => {
-  assert.deepEqual(parseArgs(['42']), { prNumber: 42, dryRun: false, verify: false });
-  assert.deepEqual(parseArgs(['https://github.com/nimbalyst/nimbalyst/pull/1591', '--dry-run']), { prNumber: 1591, dryRun: true, verify: false });
+  assert.deepEqual(parseArgs(['42']), { prNumber: 42, dryRun: false, verify: false, allowMainMerges: false });
+  assert.deepEqual(parseArgs(['https://github.com/nimbalyst/nimbalyst/pull/1591', '--dry-run']), { prNumber: 1591, dryRun: true, verify: false, allowMainMerges: false });
+  assert.equal(parseArgs(['42', '--allow-main-merges']).allowMainMerges, true);
   assert.equal(parseArgs(['--verify']).prNumber, undefined);
 });
 
@@ -134,6 +135,40 @@ test('refuses a PR that carries nimbalyst-local or contains a merge commit', (t)
   // Local main was fast-forwarded to the moved origin/main before the refusal; nothing else changed.
   assert.equal(git(['rev-parse', 'HEAD']).trim(), git(['rev-parse', 'origin/main']).trim());
   assert.equal(git(['log', '-1', '--format=%s']).trim(), 'main moved');
+});
+
+test('--allow-main-merges lands a branch that merged main, but not one that merged another unlanded branch', (t) => {
+  const world = makeWorld(t);
+  const { contributor, contribGit, git } = world;
+
+  // A side branch that never landed on main.
+  contribGit(['checkout', '-q', '-b', 'side', 'main']);
+  commitFiles(contributor, contribGit, 'side work', ['src/side.ts']);
+  // Main moves, then the contributor merges main into the PR branch and keeps working in the merge.
+  contribGit(['checkout', '-q', 'main']);
+  commitFiles(contributor, contribGit, 'main moved', ['src/other.ts']);
+  contribGit(['push', '-q', 'origin', 'main']);
+  contribGit(['checkout', '-q', 'feat/thing']);
+  contribGit(['merge', '-q', '--no-ff', '--no-verify', '-m', 'Merge main into feat/thing', 'main']);
+  contribGit(['push', '-q', 'origin', `HEAD:refs/pull/${PR_NUMBER}/head`]);
+  const mainMergeHead = contribGit(['rev-parse', 'HEAD']).trim();
+
+  assert.throws(() => world.land({ headRefOid: mainMergeHead }), /contains merge commits.*--allow-main-merges/s);
+  const result = world.land({ headRefOid: mainMergeHead }, { allowMainMerges: true });
+  assert.equal(result.ok, true);
+  assert.deepEqual(git(['rev-list', '--parents', '-n', '1', 'HEAD']).trim().split(' ').slice(1), [result.previousTip, mainMergeHead]);
+  // Main gains only the PR's files, not the files main already had.
+  assert.deepEqual(git(['diff', '--name-only', 'HEAD^1', 'HEAD']).trim().split('\n').sort(), ['src/feature.test.ts', 'src/feature.ts']);
+  assertRemoteUntouched({ ...world, originMain: git(['rev-parse', 'origin/main']).trim(), prHead: mainMergeHead });
+
+  // Merging the unlanded side branch is refused even with the flag.
+  git(['reset', '-q', '--hard', 'origin/main']);
+  contribGit(['merge', '-q', '--no-ff', '--no-verify', '-m', 'Merge side into feat/thing', 'side']);
+  contribGit(['push', '-q', 'origin', `HEAD:refs/pull/${PR_NUMBER}/head`]);
+  const sideMergeHead = contribGit(['rev-parse', 'HEAD']).trim();
+  assert.throws(() => world.land({ headRefOid: sideMergeHead, changedFiles: 3 }, { allowMainMerges: true }),
+    /does not merge origin\/main into the branch/);
+  assert.equal(git(['rev-parse', 'HEAD']).trim(), git(['rev-parse', 'origin/main']).trim());
 });
 
 test('refuses a stale PR record, a non-main checkout, a non-main base, and a closed PR', (t) => {

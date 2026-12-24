@@ -14,6 +14,7 @@ import {
 import dedupeWatcherAddsPlugin from './scripts/dedupeWatcherAddsPlugin.mjs'
 import { jotaiDebugLabelPlugin } from './scripts/jotaiDebugLabelPlugin.mjs'
 import { utilityEntryGraphGuard } from './scripts/utilityEntryGraphGuard.ts'
+import { extensionSdkSourceSubpaths, mainProcessAliases, mainProcessEntries } from './scripts/mainProcessGraph.ts'
 
 // Plugin to optimize Shiki language imports
 const optimizeShikiPlugin = () => {
@@ -122,8 +123,6 @@ const claudeAgentSdkVersion = (() => {
 const trackerSchemaSrcDir = resolve(__dirname, '../tracker-schema/src');
 const trackerEngineSrcDir = resolve(__dirname, '../tracker-engine/src');
 const trackerCoreSrcDir = resolve(__dirname, '../tracker-core/src');
-const collabProtocolSrcDir = resolve(__dirname, '../collab-protocol/src');
-const localWikiEntry = resolve(__dirname, '../local-wiki/src/index.ts');
 const runtimeSrcDir = resolve(__dirname, '../runtime/src');
 const configRequire = createRequire(resolve(__dirname, 'package.json'));
 
@@ -141,21 +140,6 @@ function installedPackageFile(pkg: string, file: string): string {
 const browserPath = configRequire.resolve('path-browserify/index.js');
 const browserProcess = configRequire.resolve('process/browser.js');
 const runtimeDistDir = resolve(__dirname, '../runtime/dist');
-const runtimeElectronMainEntry = resolve(runtimeSrcDir, 'electronMain.ts');
-const extensionSdkSrcDir = resolve(__dirname, '../extension-sdk/src');
-const extensionSdkElectronMainEntry = resolve(extensionSdkSrcDir, 'electronMain.ts');
-/**
- * `@nimbalyst/extension-sdk` is not a declared dependency of this package, so a
- * subpath import would otherwise resolve through the workspace symlink into
- * `dist/` and silently serve a stale build. Point the subpaths this app imports
- * at source, matching what tsconfig's `paths` already typechecks against.
- */
-const extensionSdkSourceSubpaths = [
-  { find: /^@nimbalyst\/extension-sdk\/git-operation-log$/, replacement: resolve(extensionSdkSrcDir, 'gitOperationLog.ts') },
-  // Main-process code imports the narrow entry by name so unit tests, which
-  // resolve the bare specifier to the full SDK barrel, skip its React side.
-  { find: /^@nimbalyst\/extension-sdk\/electronMain$/, replacement: extensionSdkElectronMainEntry },
-];
 
 // Plugin to resolve workspace package subpaths correctly in production
 const resolveWorkspaceSubpaths = () => {
@@ -332,45 +316,16 @@ const config = {
       },
     ],
     resolve: {
-      alias: [
-        // Keep Electron main off the public runtime barrel. In development,
-        // watching that barrel's renderer/editor/extension-loader modules
-        // restarted Electron and reloaded every workspace window even when no
-        // main-process runtime value had changed.
-        { find: /^@nimbalyst\/runtime$/, replacement: runtimeElectronMainEntry },
-        // Explicit subpath imports still resolve straight to runtime source.
-        { find: '@nimbalyst/runtime', replacement: runtimeSrcDir },
-        { find: '@nimbalyst/tracker-core', replacement: trackerCoreSrcDir },
-        { find: '@nimbalyst/tracker-schema', replacement: trackerSchemaSrcDir },
-        { find: '@nimbalyst/tracker-engine', replacement: trackerEngineSrcDir },
-        { find: '@nimbalyst/collab-protocol', replacement: collabProtocolSrcDir },
-        // The Local wiki library, from source like the other workspace packages.
-        { find: /^@nimbalyst\/local-wiki$/, replacement: localWikiEntry },
-        // The public SDK barrel includes renderer hooks which import the public
-        // runtime barrel. Main only needs validation and protocol helpers.
-        { find: /^@nimbalyst\/extension-sdk$/, replacement: extensionSdkElectronMainEntry },
-        ...extensionSdkSourceSubpaths,
-      ]
+      // Shared with src/main/__tests__/mainBundleGraph.test.ts, which walks the
+      // same graph so the gate catches what guardMainBundleGraph would reject.
+      alias: mainProcessAliases(__dirname),
     },
     build: {
       // Target modern Node syntax supported by the bundled Electron runtime.
       target: 'node22',
       sourcemap: isDev,
       rollupOptions: {
-        input: {
-          // Use bootstrap.ts as entry point to handle user-data-dir before any imports
-          index: resolve(__dirname, 'src/main/bootstrap.ts'),
-          // Backend bootstrap for privileged extension modules. Loaded by
-          // utilityProcess.fork() and worker_threads.Worker() at runtime;
-          // it MUST be a standalone entry, not pulled into the main chunk.
-          extensionBackendBootstrap: resolve(
-            __dirname,
-            'src/main/extensions/extensionBackendBootstrap.ts'
-          ),
-          // The git runner utility process (services/git/gitRunnerService.ts).
-          // A standalone entry for the same reason.
-          gitRunner: resolve(__dirname, 'src/main/services/git/gitRunnerEntry.ts')
-        },
+        input: mainProcessEntries(__dirname),
         external: [
           '@anthropic-ai/claude-agent-sdk', // Exclude from bundle - loaded dynamically at runtime
           '@openai/codex-sdk', // Exclude from bundle - SDK resolves a vendored codex binary relative to its own package path
@@ -577,7 +532,7 @@ const config = {
         { find: '@nimbalyst/tracker-core', replacement: trackerCoreSrcDir },
         { find: '@nimbalyst/tracker-schema', replacement: trackerSchemaSrcDir },
         { find: '@nimbalyst/tracker-engine', replacement: trackerEngineSrcDir },
-        ...extensionSdkSourceSubpaths,
+        ...extensionSdkSourceSubpaths(__dirname),
         // Redirect `import ... from 'prismjs'` (exact match only) to a shim
         // that returns the window.Prism instance loaded by the classic
         // <script> tag in index.html. Avoids a second IIFE run on the ESM

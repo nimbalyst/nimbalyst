@@ -15,6 +15,7 @@ vi.mock('child_process', () => ({ execFile: h.execFile, spawn: h.spawn, default:
 import { listEnabledModels } from '../../ai/enabledModelCatalog';
 import { buildMobileModelCatalog, buildModelLabels } from '../mobileModelCatalog';
 import { buildEnabledProviders } from '../../ai/enabledModelCatalog';
+import { buildAgentModelCatalog, formatModelListing } from '../../ai/agentModelCatalog';
 import { CLAUDE_CODE_VARIANT_VERSIONS } from '@nimbalyst/runtime/ai/modelConstants';
 
 const providerSettings = {
@@ -56,6 +57,27 @@ it('offers the phone the same providers and models as the desktop picker listing
   expect(catalog.providers.find(p => p.id === 'openai')).toEqual({ id: 'openai', label: 'OpenAI', kind: 'chat', accent: 'green' });
   expect(catalog.providers.find(p => p.id === 'claude-code')?.accent).toBe('primary');
   expect(catalog.defaultModel).toBe('claude-code:opus');
+});
+
+it('lists for agents the models the picker offers, minus ones a new session could not run', async () => {
+  h.getAllModels.mockImplementation(async () => [
+    { id: 'claude-code:opus', name: 'Opus', provider: 'claude-code' },
+    { id: 'openai:gpt-5.5', name: 'GPT-5.5', provider: 'openai' },
+    { id: 'openai:gpt-revoked', name: 'GPT Revoked', provider: 'openai', unavailable: true },
+  ]);
+
+  const catalog = await buildAgentModelCatalog({ providerSettings, apiKeys });
+
+  // `openai:gpt` is the versionless "Latest" entry the picker derives from gpt-5.5.
+  expect(catalog.map(m => m.id)).toEqual(['claude-code:opus', 'openai:gpt-5.5', 'openai:gpt', 'acme-agent:fast']);
+  // An extension agent is named by its manifest, a built-in by the desktop label.
+  expect(formatModelListing(catalog, 'claude-code:opus', 'fast')).toEqual({
+    defaultModel: 'claude-code:opus',
+    query: 'fast',
+    matched: 1,
+    offered: 4,
+    providers: [{ provider: 'acme-agent', name: 'Acme Agent', models: [{ id: 'acme-agent:fast', name: 'Acme Fast' }] }],
+  });
 });
 
 it('labels a disabled built-in provider without offering its models', async () => {

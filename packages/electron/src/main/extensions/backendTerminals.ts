@@ -14,12 +14,21 @@
  * closed, crash) the host stops its commands; on app quit it stops all of
  * them. The tabs stay, showing the saved output.
  *
+ * Headless commands (`headless: true`, used for dashboard collector runs) have
+ * no tab and no PTY: the host spawns the same shell invocation as a child in
+ * its own process group, keeps the latest output in memory, and reports the
+ * exit only once the whole group is gone, stopping anything the shell left
+ * behind. A group that survives SIGKILL stays owned, so a later stop or the
+ * stop at quit tries again.
+ *
  * This module deliberately imports neither `TerminalSessionManager` (which
  * loads node-pty at import time) nor the terminal store. `TerminalHandlers`
  * installs both through `installBackendTerminalsHost`, and
  * `extensionHostWiring` installs the event sink, so the broker dispatch and
  * its tests do not pull in a PTY.
  */
+import { spawn } from 'child_process';
+import { constants as osConstants } from 'os';
 import * as path from 'path';
 import * as fs from 'fs/promises';
 import { ulid } from 'ulid';
@@ -85,7 +94,26 @@ export interface BackendTerminalsHostDeps {
   processGroup?: ProcessGroupDeps;
   newId?: () => string;
   platform?: NodeJS.Platform;
+  /** Spawns a headless command. Default: `child_process.spawn`, detached into its own group on POSIX. */
+  spawnHeadless?: (invocation: HeadlessInvocation) => HeadlessChild;
 }
+
+export interface HeadlessInvocation {
+  executable: string;
+  args: string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  onData: (data: string) => void;
+  onExit: (exitCode: number, signal?: number) => void;
+}
+
+export interface HeadlessChild {
+  /** Settles with the pid once the process exists; rejects if it could not start. */
+  started: Promise<number>;
+}
+
+/** Output kept for a headless command (characters). */
+export const HEADLESS_OUTPUT_MAX_CHARS = 64 * 1024;
 
 /** Delivers a broker event to one module's runtime. Installed by extensionHostWiring. */
 export type BackendTerminalEventSink = (
@@ -110,6 +138,8 @@ interface OwnedTerminal {
   /** The process group has been seen gone. Its pid may be reused; never signal it again. */
   groupGone: boolean;
   stopping?: Promise<BackendTerminalStopResult>;
+  /** No tab and no PTY; see the header. */
+  headless?: { output: TerminalOutputState; exitReported: boolean; signal?: number };
 }
 
 type OwnerContext = Pick<BackendRuntimeContext, 'extensionId' | 'moduleId' | 'workspacePath'>;
@@ -133,6 +163,8 @@ let deps: BackendTerminalsHostDeps | null = null;
 let eventSink: BackendTerminalEventSink | null = null;
 const owned = new Map<string, OwnedTerminal>();
 const pendingCreates = new Set<PendingCreate>();
+/** Headless keys whose create is in progress (checked and reserved synchronously). */
+const headlessReservations = new Set<{ extensionId: string; workspacePath: string; key: string }>();
 /** The app is quitting: no new command may start. */
 let shuttingDown = false;
 let quitDrain: Promise<void> | null = null;
@@ -254,6 +286,148 @@ function stopLeftovers(record: OwnedTerminal): void {
   void stopRecord(record, undefined).catch((error) =>
     logger.main.error(`[backendTerminals] failed to stop what "${record.key}" left behind:`, error)
   );
+}
+
+function defaultSpawnHeadless(invocation: HeadlessInvocation): HeadlessChild {
+  const windows = process.platform === 'win32';
+  const child = spawn(invocation.executable, invocation.args, {
+    cwd: invocation.cwd,
+    env: invocation.env,
+    detached: !windows,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  child.stdout?.setEncoding('utf8').on('data', (data: string) => invocation.onData(data));
+  child.stderr?.setEncoding('utf8').on('data', (data: string) => invocation.onData(data));
+  child.once('exit', (code, signal) => {
+    const number = signal ? (osConstants.signals as Record<string, number>)[signal] : undefined;
+    invocation.onExit(code ?? (number ? 128 + number : 1), number);
+  });
+  return {
+    started: new Promise<number>((resolve, reject) => {
+      child.once('spawn', () => resolve(child.pid ?? 0));
+      child.once('error', reject);
+    }),
+  };
+}
+
+/**
+ * The shell of a headless command exited. Report the exit only once no process of its
+ * group is left: stop leftovers first. If the group cannot be ended, report that and
+ * keep the record owned.
+ */
+async function settleHeadless(record: OwnedTerminal, exitCode: number, signal: number | undefined): Promise<void> {
+  const headless = record.headless!;
+  record.exited = true;
+  record.exitCode = exitCode;
+  headless.signal = signal;
+  if (record.pid <= 1) return; // The pid has not arrived yet; the create finishes this.
+  let leftovers = false;
+  let groupGone = !groupAlive(record);
+  if (!groupGone) {
+    // A stop already in progress (a deadline, a module stop) finishes the job; otherwise these are leftovers.
+    leftovers = !record.stopping;
+    if (leftovers) {
+      logger.main.warn(`[backendTerminals] headless "${record.key}" exited but processes it started are still running; stopping them`);
+    }
+    try {
+      groupGone = (await stopRecord(record, undefined)).groupGone;
+    } catch (error) {
+      logger.main.error(`[backendTerminals] failed to stop what headless "${record.key}" left behind:`, error);
+      groupGone = false;
+    }
+  }
+  if (headless.exitReported) return;
+  headless.exitReported = true;
+  emit(record, TERMINALS_EXIT_EVENT, {
+    terminalId: record.terminalId,
+    exitCode,
+    ...(signal ? { signal } : {}),
+    groupGone,
+    ...(leftovers ? { leftovers: true } : {}),
+  });
+}
+
+async function createHeadlessCommand(
+  ctx: OwnerContext,
+  args: Record<string, unknown>,
+  pending: PendingCreate
+): Promise<{ terminalId: string; pid: number }> {
+  const h = host();
+  const key = requireString(args.key, 'key');
+  const command = requireString(args.command, 'command');
+  if (command.length > MAX_COMMAND_LENGTH) throw new Error('command is too long');
+  const cwd = await resolveCwd(ctx.workspacePath, args.cwd);
+  if (pending.cancelled) throw new Error(CREATE_CANCELLED);
+  // Check and reserve the key in one synchronous block: no await between them, so two
+  // concurrent creates for one key cannot both pass. Released once the record is owned
+  // (set synchronously after `started`) or the create fails.
+  const sameOwner = (other: { extensionId: string; workspacePath: string; key: string }) =>
+    other.extensionId === ctx.extensionId && other.key === key && sameWorkspaceIdentity(other.workspacePath, ctx.workspacePath);
+  if ([...headlessReservations].some(sameOwner)) throw new Error(`"${key}" is still running; stop it before starting it again`);
+  for (const previous of owned.values()) {
+    if (!previous.headless || !sameOwner(previous)) continue;
+    if (groupAlive(previous)) throw new Error(`"${key}" is still running; stop it before starting it again`);
+    owned.delete(previous.terminalId);
+  }
+  const reservation = { extensionId: ctx.extensionId, workspacePath: ctx.workspacePath, key };
+  headlessReservations.add(reservation);
+  try {
+    return await spawnHeadlessRecord(ctx, args, pending, key, command, cwd);
+  } finally {
+    headlessReservations.delete(reservation);
+  }
+}
+
+async function spawnHeadlessRecord(
+  ctx: OwnerContext,
+  args: Record<string, unknown>,
+  pending: PendingCreate,
+  key: string,
+  command: string,
+  cwd: string
+): Promise<{ terminalId: string; pid: number }> {
+  const h = host();
+  const baseEnv = h.baseEnv();
+  const env = resolveEnv(baseEnv, args.env);
+  const { executable, args: shellArgs } = commandShellInvocation(command, baseEnv, h.platform ?? process.platform);
+  const terminalId = (h.newId ?? ulid)();
+  const record: OwnedTerminal = {
+    terminalId, extensionId: ctx.extensionId, moduleId: ctx.moduleId, workspacePath: ctx.workspacePath, key,
+    pid: 0, written: 0, exited: false, groupGone: false,
+    headless: { output: { buffer: '', base: 0 }, exitReported: false },
+  };
+  const output = record.headless!.output;
+  const child = (h.spawnHeadless ?? defaultSpawnHeadless)({
+    executable, args: shellArgs, cwd, env,
+    onData: (data) => {
+      record.written += data.length;
+      output.buffer += data;
+      if (output.buffer.length > HEADLESS_OUTPUT_MAX_CHARS) {
+        const drop = output.buffer.length - HEADLESS_OUTPUT_MAX_CHARS;
+        output.buffer = output.buffer.slice(drop);
+        output.base += drop;
+      }
+      emit(record, TERMINALS_OUTPUT_EVENT, { terminalId, data, cursor: record.written });
+    },
+    onExit: (exitCode, signal) => {
+      if (record.exited) return;
+      void settleHeadless(record, exitCode, signal);
+    },
+  });
+  const pid = await child.started;
+  if (typeof pid !== 'number' || pid <= 1) throw new Error('The command could not be started');
+  record.pid = pid;
+  owned.set(terminalId, record);
+  // The shell may have exited before the pid arrived.
+  if (record.exited && !record.headless!.exitReported) void settleHeadless(record, record.exitCode ?? 0, record.headless!.signal);
+  if (pending.cancelled) {
+    logger.main.info(`[backendTerminals] ${ctx.extensionId} headless "${key}" pid ${pid} started after its owner stopped; stopping it`);
+    await stopAndRelease(record, pending.graceMs);
+    throw new Error(CREATE_CANCELLED);
+  }
+  logger.main.info(`[backendTerminals] ${ctx.extensionId} started headless "${key}" (${terminalId}) pid ${pid} in ${cwd}`);
+  return { terminalId, pid };
 }
 
 async function createCommandTerminal(
@@ -429,7 +603,7 @@ export async function dispatchBackendTerminalsOp(
     case 'create': {
       if (shuttingDown) throw new Error('Nimbalyst is quitting; no command can be started');
       const pending: PendingCreate = { owner: ctx, cancelled: false, done: Promise.resolve() };
-      const creating = createCommandTerminal(ctx, args, pending);
+      const creating = args.headless === true ? createHeadlessCommand(ctx, args, pending) : createCommandTerminal(ctx, args, pending);
       pending.done = creating.then(
         () => {},
         () => {}
@@ -454,7 +628,8 @@ export async function dispatchBackendTerminalsOp(
     }
     case 'read': {
       const record = requireOwned(ctx, args.terminalId);
-      const state = host().manager.getOutputState(record.terminalId) ?? record.finalOutput ?? { buffer: '', base: 0 };
+      const state = record.headless?.output
+        ?? host().manager.getOutputState(record.terminalId) ?? record.finalOutput ?? { buffer: '', base: 0 };
       const result: BackendTerminalReadResult = readTerminalOutput(state, {
         tail: typeof args.tail === 'number' ? args.tail : undefined,
         since: typeof args.since === 'number' ? args.since : undefined,
@@ -464,6 +639,7 @@ export async function dispatchBackendTerminalsOp(
     }
     case 'reveal': {
       const record = requireOwned(ctx, args.terminalId);
+      if (record.headless) return {};
       host().store.setActiveTerminal(record.workspacePath, record.terminalId);
       host().broadcast(TERMINAL_REVEAL_CHANNEL, {
         workspacePath: record.workspacePath,
@@ -473,6 +649,7 @@ export async function dispatchBackendTerminalsOp(
     }
     case 'setStatus': {
       const record = requireOwned(ctx, args.terminalId);
+      if (record.headless) return {};
       const tone = args.tone ?? null;
       if (tone !== null && !STATUS_TONES.includes(tone as TerminalStatusTone)) {
         throw new Error(`Invalid status tone: ${String(tone)}`);
@@ -487,7 +664,11 @@ export async function dispatchBackendTerminalsOp(
       const record = requireOwned(ctx, args.terminalId);
       const stopped = await stopRecord(record, undefined);
       if (!stopped.groupGone) {
-        throw new Error(`"${record.key}" still has running processes after SIGKILL; its tab was kept`);
+        throw new Error(`"${record.key}" still has running processes after SIGKILL; ${record.headless ? 'it stays owned' : 'its tab was kept'}`);
+      }
+      if (record.headless) {
+        owned.delete(record.terminalId);
+        return {};
       }
       if (host().manager.isTerminalActive(record.terminalId)) {
         await host().manager.destroyTerminal(record.terminalId);
@@ -512,6 +693,7 @@ async function stopAndRelease(record: OwnedTerminal, graceMs: number | undefined
   // A group that survived stays on the books: forgetting it would leave
   // nothing able to stop it later (a retry, or the stop at app quit).
   if (groupGone) owned.delete(record.terminalId);
+  if (record.headless) return;
   try {
     // The owner that kept this dot current is gone.
     host().store.updateTerminalInstance(record.workspacePath, record.terminalId, { statusTone: undefined });
@@ -622,6 +804,7 @@ export function withLiveCommandTerminalStatus(state: WorkspaceTerminalState): Wo
 export function _resetBackendTerminals(): void {
   owned.clear();
   pendingCreates.clear();
+  headlessReservations.clear();
   shuttingDown = false;
   quitDrain = null;
   deps = null;

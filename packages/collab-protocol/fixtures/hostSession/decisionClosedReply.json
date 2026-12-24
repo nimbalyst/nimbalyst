@@ -1,0 +1,12 @@
+{
+  "type": "reply",
+  "reqId": "r20",
+  "ok": false,
+  "error": {
+    "code": "decisionClosed",
+    "message": "This decision was cancelled.",
+    "retry": "never",
+    "state": "cancelled",
+    "reason": "Turn ended before decision was answered"
+  }
+}

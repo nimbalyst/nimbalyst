@@ -336,4 +336,9 @@ export type { SerializedCitationNode } from './plugins/CitationPlugin/CitationNo
 export { CITATION_TRANSFORMER } from './plugins/CitationPlugin/CitationTransformer';
 export { setCitationHost } from './plugins/CitationPlugin/citationHost';
 export type { CitationHost } from './plugins/CitationPlugin/citationHost';
+export { setRunSheetHost, getRunSheetHost, subscribeRunSheetHost } from './plugins/RunSheetPlugin/runSheetHost';
+export type { RunSheetHost, RunSheetSessionLive, RunSheetSessionState } from './plugins/RunSheetPlugin/runSheetHost';
+export { setDecisionHost } from './plugins/DecisionPlugin/decisionHost';
+export type { DecisionHost, DecisionSealRequest, DecisionSealHostResult, DecisionSealInput } from './plugins/DecisionPlugin/decisionHost';
+export { decisionQuestionFingerprint } from './plugins/DecisionPlugin/decisionFence';
 export * from '../core/citationSyntax';

@@ -5,6 +5,7 @@ import { FEATURE_USAGE_KEYS } from '../../../shared/featureUsage';
 import { setWindowModeAtom } from '../../store/atoms/windowMode';
 import { tipCreateWorktreeSessionRequestAtom } from '../atoms';
 import type { TipDefinition } from '../types';
+import { TIP_BAND } from './bands';
 
 const BranchIcon = <MaterialSymbol icon="account_tree" size={16} />;
 
@@ -18,10 +19,10 @@ export const worktreeSessionTip: TipDefinition = {
       context.isGitRepo &&
       context.isWorktreesAvailable &&
       !context.workspacePath?.includes('_worktrees/') &&
-      context.hasReachedCount(FEATURE_USAGE_KEYS.SESSION_CREATED, 10) &&
+      context.hasReachedCount(FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS, 10) &&
       !context.hasBeenUsed(FEATURE_USAGE_KEYS.WORKTREE_CREATED),
     delay: 2500,
-    priority: 7,
+    priority: TIP_BAND.rotation,
   },
   content: {
     icon: BranchIcon,

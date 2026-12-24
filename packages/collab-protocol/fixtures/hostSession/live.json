@@ -1,0 +1,21 @@
+{
+  "type": "live",
+  "sessionId": "session-1",
+  "epoch": "m:2026-12-20 21:00:00",
+  "messages": [
+    {
+      "seq": 44,
+      "createdAt": 1797800000100,
+      "source": "claude-code",
+      "direction": "output",
+      "content": "Done.",
+      "metadata": {
+        "turn": 1
+      },
+      "hidden": false
+    }
+  ],
+  "prevSeq": 42,
+  "headSeq": 47,
+  "more": true
+}

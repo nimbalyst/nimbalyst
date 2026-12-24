@@ -13,6 +13,8 @@ export interface TextareaDictationState {
   start: number;
   /** The exact text we inserted for the current partial ('' when none). */
   pending: string;
+  /** Draft immediately after inserting this partial, for tracking edits around it. */
+  draft?: string;
 }
 
 export interface TextareaDictationResult {
@@ -33,9 +35,25 @@ const WHITESPACE = /\s/;
 
 /** Locate the range our pending text occupies, or null if the user removed it. */
 function locatePending(value: string, state: TextareaDictationState): number | null {
-  if (value.startsWith(state.pending, state.start)) return state.start;
-  const idx = value.indexOf(state.pending);
-  return idx >= 0 ? idx : null;
+  const { draft, start, pending } = state;
+  if (draft === undefined) return null;
+  if (draft === value) return start;
+
+  // An edit after the partial leaves the prefix through it intact. An edit
+  // before it leaves the suffix intact, shifting the range by the length delta.
+  // Never search the rest of the draft for words that might belong to the user.
+  const shifted = start + value.length - draft.length;
+  const prefix = value.startsWith(draft.slice(0, start + pending.length));
+  const suffix = value.endsWith(draft.slice(start));
+  if (prefix && suffix && shifted !== start) return null;
+  // Deleting one of two identical runs can also make a typed copy appear
+  // to be the shifted partial. Leave it alone if both explanations fit.
+  if (shifted < start && (
+    (suffix && draft.startsWith(value.slice(0, shifted + pending.length))) ||
+    (prefix && draft.endsWith(value.slice(start)))
+  )) return null;
+  if (prefix) return start;
+  return suffix ? shifted : null;
 }
 
 function resolveRange(
@@ -81,7 +99,7 @@ export function applyDictationText(
   const next = before + insert + after;
   const cursor = range.start + insert.length;
   if (kind === 'partial') {
-    return { value: next, state: { start: range.start, pending: insert }, cursor };
+    return { value: next, state: { start: range.start, pending: insert, draft: next }, cursor };
   }
   return { value: next, state: { start: cursor, pending: '' }, cursor };
 }

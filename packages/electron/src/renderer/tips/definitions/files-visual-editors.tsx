@@ -16,7 +16,7 @@ export const filesVisualEditorsTip: TipDefinition = {
   content: {
     icon: VisualEditorsIcon,
     title: 'Preview mockups and diagrams instantly',
-    body: 'Files like **.mockup.html**, **.excalidraw**, and **.mindmap** open in visual editors. Ask the agent to create one and it renders live as it writes.',
+    body: 'Files like **.mockup.html**, **.excalidraw** and **.csv** open in visual editors. Ask the agent to create one and it renders live as it writes.',
     action: {
       label: 'Try it',
       insertPrompt: 'Create a visual mockup for ',

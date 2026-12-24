@@ -34,12 +34,9 @@ export {
 export { registerConfirmDialog, type ConfirmDialogData } from './confirmDialogRegistration';
 export {
   registerOnboardingDialogs,
-  type WindowsClaudeCodeWarningData,
   type RosettaWarningData,
   type MigrationConsentData,
-  type UnifiedOnboardingData,
   type ExtensionProjectIntroData,
-  type OnboardingData,
 } from './onboardingDialogs';
 export {
   registerTeamDialogs,
@@ -75,7 +72,7 @@ export function initializeDialogs() {
   // Register data-carrying dialogs (system, alert)
   _registerDataDialogs();
 
-  // Register onboarding dialogs (Windows warning, unified onboarding)
+  // Register onboarding dialogs (Rosetta warning, migration consent, extension intro)
   _registerOnboardingDialogs();
 
   // Register team/collaboration dialogs

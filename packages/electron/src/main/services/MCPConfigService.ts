@@ -662,9 +662,10 @@ export class MCPConfigService {
       if (changed) {
         this.markRecentWrite(this.userConfigPath);
         await fs.writeFile(this.userConfigPath, JSON.stringify(config, null, 2), 'utf8');
+        const projectKey = resolveProjectConfigKey(config.projects, workspacePath) ?? normalizeProjectPathKey(workspacePath);
         logger.mcp.info(
           `[MCP] Synced disabledMcpServers for ${workspacePath}: ` +
-            `${config.projects?.[workspacePath]?.disabledMcpServers?.join(', ') || '(none)'}`
+            `${config.projects?.[projectKey]?.disabledMcpServers?.join(', ') || '(none)'}`
         );
       }
     } catch (error) {

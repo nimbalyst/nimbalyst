@@ -17,6 +17,7 @@ import {
 } from '../types';
 import { CLAUDE_MODELS, DEFAULT_MODELS } from '../../modelConstants';
 import { buildUserMessageAddition } from './documentContextUtils';
+import { decodeJsonStringPrefix, findJsonStringEnd } from './jsonStringFragment';
 
 const LOG_PREVIEW_LENGTH = 400;
 
@@ -91,8 +92,13 @@ export class ClaudeProvider extends BaseAIProvider {
       });
     }
 
-    // Create abort controller for this request
-    this.abortController = new AbortController();
+    // Create abort controller for this request. Keep a local reference:
+    // abort() clears the field, and later requests in the tool loop still
+    // need the aborted signal.
+    const abortController = new AbortController();
+    this.abortController = abortController;
+    const { signal } = abortController;
+    let editOpen = false;
 
     // Build messages array for Anthropic API
     const apiMessages: any[] = [];
@@ -375,15 +381,13 @@ export class ClaudeProvider extends BaseAIProvider {
       let conversationComplete = false;
 
       while (!conversationComplete) {
+        signal.throwIfAborted();
         const currentRequest = {
           ...apiRequest,
           messages: continuationMessages
         };
 
-        const stream = this.anthropic.messages.stream(currentRequest);
-
-        // Note: Cannot directly set abort controller on stream due to protected access
-        // The stream will be aborted through the provider's abort() method if needed
+        const stream = this.anthropic.messages.stream(currentRequest, { signal });
 
         let fullContent = '';
         let currentToolUse: any = null;
@@ -397,6 +401,8 @@ export class ClaudeProvider extends BaseAIProvider {
 
         // Stream the response
         for await (const rawChunk of stream as AsyncIterable<any>) {
+        // The SDK can have buffered an entire tool call before Stop arrives.
+        signal.throwIfAborted();
         const chunk = rawChunk as any;
 
         console.log('[ClaudeProvider] Chunk received:', {
@@ -478,10 +484,12 @@ export class ClaudeProvider extends BaseAIProvider {
 
                 console.log('[ClaudeProvider] 🚀 Emitting stream_edit_start with config:', JSON.stringify(streamConfig, null, 2));
 
+                editOpen = true;
                 yield {
                   type: 'stream_edit_start',
                   config: streamConfig
                 };
+                signal.throwIfAborted();
 
                 // Track how much of the content we've already streamed
                 streamContentBuffer = '';
@@ -489,33 +497,15 @@ export class ClaudeProvider extends BaseAIProvider {
 
               // Extract and stream content incrementally
               if (streamConfig) {
-                // Try to extract the content value from the accumulated buffer
-                // We're looking for the pattern: "content": "...actual content..."
-                // The content value starts after "content": " and ends before the next "
+                // The content value is the JSON string after "content": ; it
+                // ends at its first unescaped quote, which may not have arrived.
+                const contentStartMatch = toolInputBuffer.match(/"content"\s*:\s*"/);
 
-                // Find where content starts in the buffer
-                const contentStartMarker = '"content": "';
-                const contentStartIndex = toolInputBuffer.indexOf(contentStartMarker);
-
-                if (contentStartIndex !== -1) {
-                  // Calculate where the actual content starts
-                  const actualContentStart = contentStartIndex + contentStartMarker.length;
-
-                  // Find where content might end (look for ", " which would indicate next field)
-                  // But we need to be careful about escaped quotes
-                  let contentEndIndex = toolInputBuffer.length; // Default to end of buffer
-
-                  // Look for the end of the content field
-                  // This is tricky because we need to handle escaped quotes
-                  for (let i = actualContentStart; i < toolInputBuffer.length - 1; i++) {
-                    if (toolInputBuffer[i] === '"' && toolInputBuffer[i-1] !== '\\') {
-                      // Found an unescaped quote - this might be the end
-                      if (toolInputBuffer[i+1] === ',' || toolInputBuffer[i+1] === '}') {
-                        contentEndIndex = i;
-                        break;
-                      }
-                    }
-                  }
+                if (contentStartMatch && contentStartMatch.index !== undefined) {
+                  const actualContentStart = contentStartMatch.index + contentStartMatch[0].length;
+                  const closingQuote = findJsonStringEnd(toolInputBuffer, actualContentStart);
+                  const contentComplete = closingQuote !== -1;
+                  const contentEndIndex = contentComplete ? closingQuote : toolInputBuffer.length;
 
                   // Extract the content portion (might be incomplete)
                   const rawContent = toolInputBuffer.substring(actualContentStart, contentEndIndex);
@@ -524,13 +514,10 @@ export class ClaudeProvider extends BaseAIProvider {
                   if (rawContent.length > streamContentBuffer.length) {
                     const newRawContent = rawContent.substring(streamContentBuffer.length);
 
-                    // Unescape the new content
-                    const unescapedContent = newRawContent
-                      .replace(/\\n/g, '\n')
-                      .replace(/\\r/g, '\r')
-                      .replace(/\\t/g, '\t')
-                      .replace(/\\"/g, '"')
-                      .replace(/\\\\/g, '\\');
+                    // Decode up to the last complete escape; an escape split
+                    // across fragments is decoded once the rest arrives. Once
+                    // the closing quote is in, everything left is decoded.
+                    const { text: unescapedContent, consumed } = decodeJsonStringPrefix(newRawContent, contentComplete);
 
                     if (unescapedContent.length > 0) {
                       console.log('[ClaudeProvider] 📝 Streaming content:', unescapedContent.substring(0, 30));
@@ -541,7 +528,7 @@ export class ClaudeProvider extends BaseAIProvider {
                       };
 
                       // Update how much we've sent
-                      streamContentBuffer = rawContent;
+                      streamContentBuffer = rawContent.substring(0, streamContentBuffer.length + consumed);
                     }
                   }
                 }
@@ -692,6 +679,7 @@ export class ClaudeProvider extends BaseAIProvider {
 
               if (currentToolUse.name === 'streamContent' && isStreamingContent) {
                 // streamContent handled separately through streaming events
+                editOpen = false;
                 yield {
                   type: 'stream_edit_end'
                 };
@@ -714,6 +702,7 @@ export class ClaudeProvider extends BaseAIProvider {
 
               // If we were streaming, end with error
               if (isStreamingContent) {
+                editOpen = false;
                 yield {
                   type: 'stream_edit_end',
                   error: 'Failed to parse tool input'
@@ -744,8 +733,10 @@ export class ClaudeProvider extends BaseAIProvider {
             console.log('[ClaudeProvider] Usage data from finalMessage:', usageData);
           }
         } catch (e) {
+          signal.throwIfAborted();
           console.error('[ClaudeProvider] Failed to get final message:', e);
         }
+        signal.throwIfAborted();
 
         // Accumulate usage data
         if (usageData) {
@@ -903,8 +894,10 @@ export class ClaudeProvider extends BaseAIProvider {
       }
 
     } catch (error: any) {
-      if (error.name === 'AbortError') {
+      // The SDK reports a cancelled request as APIUserAbortError, not AbortError.
+      if (signal.aborted || error instanceof Anthropic.APIUserAbortError || error.name === 'AbortError') {
         console.log('Request was aborted');
+        if (editOpen) yield { type: 'stream_edit_end', error: 'Cancelled' };
         yield {
           type: 'complete',
           isComplete: true
@@ -921,7 +914,7 @@ export class ClaudeProvider extends BaseAIProvider {
         };
       }
     } finally {
-      this.abortController = null;
+      if (this.abortController === abortController) this.abortController = null;
     }
   }
 

@@ -1,10 +1,10 @@
 import { dialog, BrowserWindow } from 'electron';
 import { safeHandle, safeOn } from '../utils/ipcRegistry';
-import { getRecentItems, addToRecentItems } from '../utils/store';
-import { getWindowId, windowStates } from '../window/WindowManager';
+import { getRecentItems } from '../utils/store';
 import { loadFileIntoWindow } from '../file/FileOperations';
+import { openProjectWindow } from '../window/EmptyWindow';
+import { getWindowIdForWindow, windowStates } from '../window/windowState';
 import { logger } from '../utils/logger';
-import { basename } from 'path';
 import { getDialogDefaultPath, rememberDialogSelection } from '../utils/dialogPaths';
 
 export function registerProjectSelectionHandlers() {
@@ -52,26 +52,17 @@ export function registerProjectSelectionHandlers() {
         return { success: false, error: 'No window found' };
       }
 
-      // Update window state to use the selected workspace
-      const windowId = getWindowId(window);
-      if (windowId !== null) {
-        const state = windowStates.get(windowId);
-        if (state) {
-          state.workspacePath = workspacePath;
-          state.mode = 'workspace';
-        }
+      // Open the project the way every other path does (focus the window that
+      // has it, else bind the start page window, else create one), then hand
+      // it the file. The queued file makes a project with no saved mode open
+      // in Files mode. This document-only window has no project chrome and
+      // cannot become a project window, so it closes once the file is handed off.
+      const senderIsDocumentWindow = windowStates.get(getWindowIdForWindow(window) ?? -1)?.mode === 'document';
+      const opened = openProjectWindow(workspacePath);
+      loadFileIntoWindow(opened.window, filePath, opened.workspacePath);
+      if (senderIsDocumentWindow && opened.window !== window && !window.isDestroyed()) {
+        window.close();
       }
-
-      // Add to recent workspaces
-      addToRecentItems('workspaces', workspacePath, basename(workspacePath));
-
-      // Tell renderer to switch to workspace mode and initialize workspace UI
-      window.webContents.send('open-workspace-from-cli', workspacePath);
-
-      // Give the renderer time to initialize workspace mode, then load the file
-      setTimeout(async () => {
-        await loadFileIntoWindow(window, filePath);
-      }, 200);
 
       return { success: true };
     } catch (error: any) {

@@ -25,6 +25,8 @@ import {
 
 import type { FileWatchHealth } from '../../../shared/fileWatchHealth';
 import { errorNotificationService } from '../../services/ErrorNotificationService';
+import { handleBulkReview, handlePendingCleared } from '../../services/bulkReview';
+import { initPendingReviewListeners } from './fileStateListeners';
 
 let initialized = false;
 
@@ -35,6 +37,11 @@ export function initFileChangeListeners(): () => void {
   initialized = true;
 
   const cleanups: Array<() => void> = [];
+  // Main must hear from this window even before its first tab mounts.
+  const history = window.electronAPI?.history;
+  cleanups.push(initPendingReviewListeners());
+  if (history?.onBulkReview) cleanups.push(history.onBulkReview(handleBulkReview));
+  if (history?.onPendingCleared) cleanups.push(history.onPendingCleared(handlePendingCleared));
   const warnings = new Map<string, { timer?: ReturnType<typeof setTimeout>; shown: boolean; reason?: string }>();
   // A retry publishes `starting` while it scans; only `watching` ends the outage.
   const healthCleanup = window.electronAPI?.on?.('file:watch-health', (data: FileWatchHealth & { root: string }) => {

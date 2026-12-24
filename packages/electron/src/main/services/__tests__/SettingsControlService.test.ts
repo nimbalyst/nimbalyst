@@ -42,6 +42,10 @@ vi.mock('../StytchAuthService', () => ({
   getPersonalUserId: vi.fn(() => null),
 }));
 
+const holdProjects = vi.hoisted(() => vi.fn());
+vi.mock('../sync/transcriptBackfill', () => ({ transcriptBackfill: { holdProjects } }));
+vi.mock('../RepositoryManager', () => ({ repositoryManager: { reinitializeSyncWithNewConfig: vi.fn().mockResolvedValue(undefined) } }));
+
 vi.mock('../SessionNamingService', () => ({
   SessionNamingService: {
     getInstance: () => ({ setLanguage: vi.fn() }),
@@ -61,8 +65,8 @@ vi.mock('../../window/WindowManager', () => ({
   findWindowByWorkspace: vi.fn(() => null),
 }));
 
-vi.mock('../../window/reuseOpenWorkspaceWindow', () => ({
-  reuseOpenWorkspaceWindow: vi.fn(() => null),
+vi.mock('../../window/EmptyWindow', () => ({
+  openProjectWindow: vi.fn(),
 }));
 
 vi.mock('../../utils/logger', () => ({
@@ -85,7 +89,10 @@ vi.mock('../../extensions/backendModuleLifecycle', () => ({
 
 import { ALPHA_FEATURES } from '../../../shared/alphaFeatures';
 import { DEVELOPER_FEATURES } from '../../../shared/developerFeatures';
-import { getAppSetting, setAppSetting } from '../../utils/store';
+import { getAppSetting, getSessionSyncConfig, setAppSetting, setSessionSyncConfig, type SessionSyncConfig } from '../../utils/store';
+import { getPersonalOrgId, getPersonalUserId, isAuthenticated } from '../StytchAuthService';
+import { createProjectSyncScopeWrites } from '../sync/projectSyncScopeWrites';
+import { asPersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 import {
   ALLOWED_APP_KEYS,
   ALLOWED_WORKSPACE_KEYS,
@@ -94,7 +101,7 @@ import {
 } from '../SettingsControlService';
 import { getWorkspaceState, type WorkspaceState } from '../../utils/store';
 import { createWindow, findWindowByWorkspace } from '../../window/WindowManager';
-import { reuseOpenWorkspaceWindow } from '../../window/reuseOpenWorkspaceWindow';
+import { openProjectWindow } from '../../window/EmptyWindow';
 
 describe('SettingsControlService permission diagnostics', () => {
   it.each([
@@ -323,17 +330,84 @@ describe('SettingsControlService.toggleFeature', () => {
 });
 
 describe('SettingsControlService.openWorkspace', () => {
-  // The window holding the project in its rail may be showing another rail
-  // project; focusing it alone leaves the wrong project on screen.
-  it('switches the window that holds the project instead of only focusing it', async () => {
-    const focus = vi.fn();
-    vi.mocked(findWindowByWorkspace).mockReturnValue({ isDestroyed: () => false, focus } as never);
-    vi.mocked(reuseOpenWorkspaceWindow).mockReturnValue({ matchedPath: process.cwd() } as never);
-
+  // The agent's workspace_open tool opens projects like every other path: the
+  // shared helper focuses (and switches) the window that has it, else binds the
+  // start page window, else creates one.
+  it('opens through the shared project-window helper rather than creating a window itself', async () => {
     const result = await SettingsControlService.getInstance().openWorkspace('session-open', { workspacePath: process.cwd() });
 
     expect(result.ok).toBe(true);
-    expect(reuseOpenWorkspaceWindow).toHaveBeenCalledWith(process.cwd());
+    expect(openProjectWindow).toHaveBeenCalledWith(process.cwd());
     expect(createWindow).not.toHaveBeenCalled();
+  });
+});
+
+describe('SettingsControlService.setProjectSync (sync_set_for_project)', () => {
+  function run(stored: SessionSyncConfig, enableSessionSync: boolean, sessionId: string) {
+    vi.mocked(isAuthenticated).mockReturnValue(true);
+    vi.mocked(getSessionSyncConfig).mockReturnValue(stored);
+    vi.mocked(setSessionSyncConfig).mockClear();
+    holdProjects.mockClear();
+    return SettingsControlService.getInstance().setProjectSync(sessionId, { workspacePath: '/p', enableSessionSync });
+  }
+
+  it('under all mode, disabling excludes the project and enabling removes the exclusion', async () => {
+    const all: SessionSyncConfig = { enabled: true, serverUrl: '', enabledProjects: [], projectMode: 'all', excludedProjects: [] };
+    const off = await run(all, false, 'sync-all-off');
+    expect(off.ok).toBe(true);
+    expect(vi.mocked(setSessionSyncConfig).mock.calls[0][0]).toMatchObject({ enabled: true, excludedProjects: ['/p'], enabledProjects: [] });
+    expect(holdProjects).not.toHaveBeenCalled();
+
+    await run({ ...all, excludedProjects: ['/p'] }, true, 'sync-all-on');
+    expect(vi.mocked(setSessionSyncConfig).mock.calls[0][0]).toMatchObject({ enabled: true, excludedProjects: [] });
+    expect(holdProjects).toHaveBeenCalledWith(['/p']);
+  });
+
+  it('under selected mode edits the enabled list as before', async () => {
+    await run({ enabled: false, serverUrl: '', enabledProjects: [] }, true, 'sync-selected-on');
+    expect(vi.mocked(setSessionSyncConfig).mock.calls[0][0]).toMatchObject({ enabled: true, enabledProjects: ['/p'] });
+    expect(holdProjects).toHaveBeenCalledWith(['/p']);
+    await run({ enabled: true, serverUrl: '', enabledProjects: ['/p'] }, false, 'sync-selected-off');
+    const written = vi.mocked(setSessionSyncConfig).mock.calls[0][0];
+    expect(written).toMatchObject({ enabled: false, enabledProjects: [] });
+    expect(written?.excludedProjects).toBeUndefined();
+  });
+
+  it('M1: enabled then disabled through the tool, the Mobile App page leaves sync off instead of starting All', async () => {
+    let stored: SessionSyncConfig | undefined = { enabled: false, serverUrl: '', enabledProjects: [] }; // sign-in bootstrap
+    vi.mocked(isAuthenticated).mockReturnValue(true);
+    vi.mocked(getPersonalOrgId).mockReturnValue('org-1');
+    vi.mocked(getPersonalUserId).mockReturnValue(asPersonalMemberId('member-1'));
+    vi.mocked(getSessionSyncConfig).mockImplementation(() => stored);
+    vi.mocked(setSessionSyncConfig).mockImplementation(config => { stored = config; });
+    try {
+      expect((await SettingsControlService.getInstance().setProjectSync('m1-on', { workspacePath: '/p', enableSessionSync: true })).ok).toBe(true);
+      expect((await SettingsControlService.getInstance().setProjectSync('m1-off', { workspacePath: '/p', enableSessionSync: false })).ok).toBe(true);
+      expect(stored).toMatchObject({ enabled: false, enabledProjects: [] });
+      expect(stored?.projectMode).toBeUndefined();
+      expect(stored?.mobileProjectPreselectDone).toBeUndefined();
+
+      const page = createProjectSyncScopeWrites({
+        getConfig: () => stored, setConfig: config => { stored = config; }, holdProjects: vi.fn(), listCoverageCandidates: async () => ['/p', '/q'],
+        resolve: path => path, refreshProjectConfig: vi.fn(), applySync: vi.fn(async () => {}), log: vi.fn(),
+        hasSyncHistory: () => false, // even if sync never ran long enough to leave other traces
+      });
+      expect(await page.preselectOnce('/p')).toMatchObject({ success: true, selected: false });
+      expect(stored).toMatchObject({ enabled: false, enabledProjects: [], mobileProjectPreselectDone: true });
+      expect(stored?.projectMode).toBeUndefined();
+    } finally {
+      vi.mocked(getSessionSyncConfig).mockReset().mockReturnValue(undefined);
+      vi.mocked(setSessionSyncConfig).mockReset();
+      vi.mocked(getPersonalOrgId).mockReturnValue(null);
+      vi.mocked(getPersonalUserId).mockReturnValue(null);
+    }
+  });
+
+  it('reports the mode and exclusions in the overview', () => {
+    vi.mocked(getSessionSyncConfig).mockReturnValue({ enabled: true, serverUrl: '', projectMode: 'all', excludedProjects: ['/x'] });
+    const overview = SettingsControlService.getInstance().getOverview('/p');
+    // Holding uploads for a phone is not reported as sync being off.
+    expect(overview.sessionSync).toMatchObject({ enabled: true, awaitingOtherDevice: true, projectMode: 'all', excludedProjects: ['/x'], enabledProjects: [] });
+    expect(overview.workspace).toMatchObject({ sessionSyncEnabled: true });
   });
 });

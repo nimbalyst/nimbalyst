@@ -1,0 +1,46 @@
+{
+  "sourceTime": "2026-12-18T14:00:00Z",
+  "complete": true,
+  "rows": [
+    {
+      "kind": "source",
+      "target": "lockfile:pnpm-lock.yaml"
+    },
+    {
+      "kind": "package",
+      "name": "@anthropic-ai/claude-agent-sdk",
+      "locked": "0.2.140",
+      "lockedVersions": "0.2.140",
+      "lockedPublishedAt": "2026-12-05T10:00:00Z",
+      "stable": "0.2.142",
+      "stablePublishedAt": "2026-12-17T18:00:00Z",
+      "behind": 2,
+      "status": "behind",
+      "notesUrl": "https://github.com/example-org/agent-sdk/releases"
+    },
+    {
+      "kind": "package",
+      "name": "@openai/codex-sdk",
+      "locked": "0.159.0",
+      "lockedVersions": "0.159.0",
+      "lockedPublishedAt": "2026-12-08T10:00:00Z",
+      "stable": "0.160.0",
+      "stablePublishedAt": "2026-12-16T10:00:00Z",
+      "behind": 1,
+      "status": "behind",
+      "notesUrl": "https://github.com/example-org/codex/releases"
+    },
+    {
+      "kind": "package",
+      "name": "@modelcontextprotocol/sdk",
+      "locked": "1.24.1",
+      "lockedVersions": "1.24.1",
+      "lockedPublishedAt": "2026-12-02T10:00:00Z",
+      "stable": "1.24.1",
+      "stablePublishedAt": "2026-12-02T10:00:00Z",
+      "behind": 0,
+      "status": "current",
+      "notesUrl": null
+    }
+  ]
+}

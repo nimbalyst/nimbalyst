@@ -353,7 +353,7 @@ export function AccountLoginForm({ mode, account, variant = 'card', reason }: Ac
       {!embedded && (
         <div className="account-login-security mt-5 flex items-start gap-2 text-[11px] leading-relaxed text-[var(--nim-text-faint)]">
           <MaterialSymbol icon="lock" size={14} className="shrink-0 text-[var(--nim-success)]" />
-          Personal sync is end-to-end encrypted with keys that never leave your devices.
+          Sessions synced to your phone are end-to-end encrypted with a key that never reaches our servers.
         </div>
       )}
     </section>

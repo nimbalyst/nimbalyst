@@ -11,7 +11,7 @@ import {
   parseModelInfo,
 } from '@nimbalyst/runtime/ai/modelLabels';
 import { CLAUDE_MODELS, OPENAI_MODELS, CLAUDE_CODE_VARIANTS_WITH_1M } from '@nimbalyst/runtime/ai/modelConstants';
-import { AI_PROVIDER_TYPES, CLAUDE_CODE_VARIANTS, isAgentProvider } from '@nimbalyst/runtime/ai/server/types';
+import { AI_PROVIDER_TYPES, getClaudeCodeVariants, isAgentProvider } from '@nimbalyst/runtime/ai/server/types';
 import { normalizeCodexProviderConfig, stripTransientProviderFields } from '@nimbalyst/runtime/ai/server/utils/modelConfigUtils';
 import type { SyncedAvailableModel, SyncedProviderInfo } from '@nimbalyst/runtime/sync/types';
 
@@ -86,7 +86,7 @@ export function buildModelLabels(
 
   for (const family of ['claude-code', 'claude-code-cli'] as const) {
     if (!providers[family]?.enabled) continue;
-    for (const variant of CLAUDE_CODE_VARIANTS) {
+    for (const variant of getClaudeCodeVariants()) {
       add(`${family}:${variant}`, getClaudeCodeModelShortLabel(`${family}:${variant}`));
     }
     for (const variant of CLAUDE_CODE_VARIANTS_WITH_1M) {

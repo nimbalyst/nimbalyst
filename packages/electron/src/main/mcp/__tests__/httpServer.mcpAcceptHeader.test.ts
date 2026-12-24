@@ -10,6 +10,11 @@ import * as metaAgent from "../metaAgentServer";
 import { resolveMcpEndpoint } from "../mcpEndpointRouting";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { createSharedMcpServer, ensureMcpAcceptHeader } from "../httpServer";
+import { getExtensionLoader } from "@nimbalyst/runtime/extensions/ExtensionLoader";
+import { getMCPToolDefinitions } from "@nimbalyst/runtime/extensions/ExtensionAIToolsBridge";
+import { setExtensionPlatformService } from "@nimbalyst/runtime/extensions/ExtensionPlatformService";
+import { getRegisteredTranscriptToolNames } from "@nimbalyst/runtime/ui/AgentTranscript/contributions/TranscriptToolWidgetContributions";
+import { extensionServerConfigKey } from "@nimbalyst/runtime/ai/server/services/mcpTopology";
 
 describe("ensureMcpAcceptHeader", () => {
   it("passes through an already-compliant header", () => {
@@ -61,9 +66,75 @@ async function searchTools(client: Client, query: string): Promise<Array<{ name:
   return JSON.parse((result.content as Array<{ text: string }>)[0].text);
 }
 
-function callTool(client: Client, name: string, args: object = {}) {
-  return client.callTool({ name: "call_tool", arguments: { name, arguments_json: JSON.stringify(args) } });
+function callTool(client: Client, name: string, args: object = {}, meta?: Record<string, string>) {
+  return client.callTool({ name: "call_tool", arguments: { name, arguments_json: JSON.stringify(args) }, _meta: meta });
 }
+
+it.each([undefined, { timeoutMs: 25_000 }])(
+  "advertises a renderer tool's widget to main and uses the endpoint's MCP name (interactive: %o)", async interactive => {
+  const loader = getExtensionLoader();
+  const id = "example.fixture";
+  setExtensionPlatformService({
+    getExtensionsDirectory: async () => "/extensions",
+    getAllExtensionsDirectories: async () => ["/extensions"],
+    listDirectories: async () => [],
+    readFile: async () => "",
+    writeFile: async () => {},
+    fileExists: async () => true,
+    loadModule: async () => ({
+      aiTools: [{
+        name: "inspect",
+        description: "Fixture tool",
+        handler: async () => ({ success: true }),
+        transcriptWidget: () => null,
+        interactive,
+      }],
+    }),
+    injectStyles: () => () => {},
+    resolvePath: (root, relative) => `${root}/${relative}`,
+    findFiles: async () => [],
+    isExtensionVisibleForChannel: async () => true,
+  });
+  const prior = getRegisteredTranscriptToolNames();
+  try {
+    expect((await loader.loadExtension({
+      path: "/extensions/fixture",
+      manifest: { id, name: "Fixture", version: "1.0.0", main: "index.js" },
+    })).success).toBe(true);
+    const definitions = getMCPToolDefinitions();
+    expect(definitions).toContainEqual(expect.objectContaining({ extensionId: id, hasTranscriptWidget: true }));
+    expect(definitions.find(definition => definition.extensionId === id)?.interactive).toEqual(interactive);
+    vi.spyOn(workspaceTools, "getAvailableExtensionTools").mockResolvedValue(definitions);
+    const server = createSharedMcpServer("/project", undefined, { kind: "extension", extensionShortName: "fixture" });
+    const { tools } = await withMcpClient(server, client => client.listTools());
+    expect(tools).toHaveLength(1);
+    expect(getRegisteredTranscriptToolNames().filter(name => !prior.includes(name))).toEqual(
+      tools.map(tool => `mcp__${extensionServerConfigKey("fixture")}__${tool.name}`),
+    );
+  } finally {
+    await loader.unloadExtension(id);
+    vi.restoreAllMocks();
+  }
+});
+
+it("forwards provider call metadata and abort to the direct extension tool handler", async () => {
+  const dispatch = vi.spyOn(rendererTools, "handleExtensionTool")
+    .mockResolvedValue({ content: [{ type: "text", text: "done" }], isError: false });
+  const server = createSharedMcpServer("/project", "origin", { kind: "extension", extensionShortName: "fixture" });
+  const meta = { "claudecode/toolUseId": "toolu_direct", progressToken: "progress-direct" };
+  try {
+    await withMcpClient(server, async client => {
+      await client.callTool({ name: "fixture_choose", arguments: {}, _meta: meta });
+    });
+    expect(dispatch).toHaveBeenCalledWith(
+      "fixture_choose", "fixture_choose", {}, "origin", "/project", undefined,
+      expect.objectContaining({ method: "tools/call", params: expect.objectContaining({ _meta: meta }) }),
+      expect.objectContaining({ signal: expect.anything(), sendNotification: expect.any(Function) }),
+    );
+  } finally {
+    dispatch.mockRestore();
+  }
+});
 
 describe("Gemini tool proxy", () => {
   afterEach(() => {
@@ -113,8 +184,13 @@ describe("Gemini tool proxy", () => {
       expect(await search("mcp__nimbalyst-first__send_prompt")).toEqual([]);
       expect(await search("tracker_ready")).toEqual([]);
       expect(await search("settings_get_overview")).toEqual([]);
-      expect((await callTool(client, name)).isError).toBe(false);
-      expect(dispatch).toHaveBeenCalledWith("send_prompt", name, {}, "origin", "/project", "example.second");
+      const meta = { "claudecode/toolUseId": "toolu_fixture", progressToken: "progress-fixture" };
+      expect((await callTool(client, name, {}, meta)).isError).toBe(false);
+      expect(dispatch).toHaveBeenCalledWith(
+        "send_prompt", name, {}, "origin", "/project", "example.second",
+        expect.objectContaining({ method: "tools/call", params: expect.objectContaining({ _meta: meta }) }),
+        expect.objectContaining({ signal: expect.anything(), sendNotification: expect.any(Function) }),
+      );
       listed.mockResolvedValue([]);
       expect((await callTool(client, name)).isError).toBe(true);
       expect(dispatch).toHaveBeenCalledTimes(1);
@@ -135,7 +211,7 @@ describe("Gemini tool proxy", () => {
       expect(await searchTools(client, "fixture_dev")).toEqual([expect.objectContaining({ name })]);
       expect((await callTool(client, name)).isError).toBe(true);
       expect((await callTool(client, name, { value: "test" })).content).toEqual([{ type: "text", text: "done" }]);
-      expect(factory).toHaveBeenCalledWith("/project");
+      expect(factory).toHaveBeenLastCalledWith("/project", "origin");
       expect(callDev).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({
         name: "fixture_dev", arguments: { value: "test" },
       }) }));

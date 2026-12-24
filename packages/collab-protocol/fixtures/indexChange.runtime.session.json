@@ -62,6 +62,7 @@
     "hasPendingPrompt": true,
     "encryptedClientMetadata": "c3ludGhldGljLWVuY3J5cHRlZENsaWVudE1ldGFkYXRh",
     "clientMetadataIv": "19lPpw1kfStVEIC5",
-    "lastReadAt": 1789232407000
+    "lastReadAt": 1789232407000,
+    "transcriptSyncDisabled": true
   }
 }

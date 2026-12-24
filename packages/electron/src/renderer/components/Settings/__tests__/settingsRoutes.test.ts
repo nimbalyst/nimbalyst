@@ -54,7 +54,7 @@ describe('settings route registry', () => {
   it('exposes exactly the three approved settings scopes with deterministic defaults', () => {
     expect(getDefaultSettingsCategory('application')).toBe('notifications');
     expect(getDefaultSettingsCategory('account')).toBe('account');
-    expect(getDefaultSettingsCategory('project')).toBe('project-sharing');
+    expect(getDefaultSettingsCategory('project')).toBe('project-appearance');
   });
 
   it('keeps project-level MCP server configuration reachable', () => {
@@ -201,10 +201,10 @@ describe('settings route registry', () => {
 
   it('translates legacy deep links without crossing identity lanes', () => {
     // 'sync' is the mobile tips' deep link (pairing / prevent-sleep), so it
-    // resolves to the Mobile App panel rather than the accounts list.
+    // resolves to the Mobile App page rather than the accounts list.
     expect(normalizeSettingsDestination({ category: 'sync', scope: 'user' })).toEqual({
-      scope: 'account',
-      category: 'account-mobile',
+      scope: 'application',
+      category: 'mobile-app',
     });
     expect(normalizeSettingsDestination({ category: 'org', scope: 'organization', orgId: 'org-1' })).toBeNull();
     expect(normalizeSettingsDestination({
@@ -214,6 +214,13 @@ describe('settings route registry', () => {
     })).toEqual({
       scope: 'project',
       category: 'project-sharing',
+      target: { kind: 'workspace', workspacePath: '/workspace' },
+    });
+    // "Open Project Settings" carries no category. It gets the project
+    // default; only an explicit legacy team id still means Sharing.
+    expect(normalizeSettingsDestination({ scope: 'project', workspacePath: '/workspace' })).toEqual({
+      scope: 'project',
+      category: 'project-appearance',
       target: { kind: 'workspace', workspacePath: '/workspace' },
     });
     // The legacy 'github' project link must resolve to the GitHub page, not

@@ -39,6 +39,7 @@ import {
   sessionStoreAtom,
   setSelectedWorkstreamAtom,
   selectedWorkstreamAtom,
+  viewedWorkstreamAtom,
   setSessionDraftInputAtom,
   loadSessionChildrenAtom,
   setActiveSessionInWorkstreamAtom,
@@ -47,7 +48,11 @@ import {
 } from '../index';
 import { activeWorkspacePathAtom } from '../atoms/openProjects';
 import { forgetDeletedSessionsInManualOrderAtom } from '../atoms/agentMode';
-import { refreshSessionCountsAtom } from '../atoms/sessions';
+import {
+  refreshSessionCountsAtom,
+  sessionListLoadedWorkspaceAtom,
+  sessionListWorkspaceAtom,
+} from '../atoms/sessions';
 import { openSessionInOwningProject } from './sessionNotificationNavigation';
 import { activeFileRepoPathAtom } from '../atoms/workspaceRepos';
 import { defaultAgentModelAtom, worktreesFeatureAvailableAtom, alphaFeatureEnabledAtom } from '../atoms/appSettings';
@@ -135,7 +140,9 @@ export interface CreateNewSessionOptions {
  * new session must not land in it and make it reappear.
  */
 export function selectedWorkstreamContainerId(get: Getter, workspacePath: string): string | null {
-  const selection = get(selectedWorkstreamAtom(workspacePath));
+  // The workstream on screen: none while a remote host session is shown, so a
+  // new session never lands in the hidden local workstream.
+  const selection = get(viewedWorkstreamAtom(workspacePath));
   if (!selection) return null;
   const registry = get(sessionRegistryAtom);
   const rootId = sessionTreeRootId(selection.id, registry);
@@ -603,6 +610,36 @@ export const createNewSessionActionAtom = atom(
       console.error('[sessionHistoryActions] Failed to create session:', error);
     }
     return undefined;
+  },
+);
+
+/** Projects this renderer has already opened a first session for. */
+const firstSessionOpenedFor = new Set<string>();
+
+/**
+ * Agent mode in a project with no sessions opens a new session, so the first
+ * thing a new user sees is the ordinary session view with its composer and
+ * tips, not a separate screen. Once per project per window: after the user
+ * archives or deletes that session, Agent mode shows its "no session selected"
+ * state instead of making another.
+ *
+ * Does nothing until this project's list has loaded, so a project whose
+ * sessions have not arrived yet (or failed to load) never gets a stray one.
+ * Returns the new session id, or undefined when nothing was created.
+ */
+export const openFirstSessionInEmptyProjectActionAtom = atom(
+  null,
+  async (get, set, workspacePath: string): Promise<string | undefined> => {
+    if (getWorkspacePath(get) !== workspacePath) return undefined;
+    if (get(sessionListWorkspaceAtom) !== workspacePath) return undefined;
+    if (get(sessionListLoadedWorkspaceAtom) !== workspacePath) return undefined;
+    if (get(sessionRegistryAtom).size > 0) return undefined;
+    if (get(selectedWorkstreamAtom(workspacePath))) return undefined;
+    if (firstSessionOpenedFor.has(workspacePath)) return undefined;
+    firstSessionOpenedFor.add(workspacePath);
+    // The app opened it, not the user: `app_startup` reports initiator `app`,
+    // which is what separates this from a session someone asked for.
+    return set(createNewSessionActionAtom, { launchSource: 'app_startup' });
   },
 );
 

@@ -63,6 +63,9 @@ internal class SessionStatePublisher(
             awaitingBlob += sessionId
             return null
         }
+        // The resolved mark is authoritative; a stale legacy key in the stored blob must not
+        // be resent to older desktops that still read it. Same as iOS.
+        if (session.transcriptSyncDisabled) base.addProperty("transcriptSyncDisabled", true) else base.remove("transcriptSyncDisabled")
         val update = indexUpdates.draft(
             session = session,
             draft = session.draftInput.orEmpty(),

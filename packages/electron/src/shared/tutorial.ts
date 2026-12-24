@@ -5,6 +5,7 @@
 export type TutorialEntryPoint =
   | 'onboarding'
   | 'welcome_pane'
+  | 'start_page'
   | 'project_manager_sidebar'
   | 'help_menu'
   | 'unknown';

@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * Regression tests for the Codex usage rate-limit expiry filter (#120).
  *
@@ -18,6 +19,7 @@ import {
   convertAccountRateLimitsResponse,
   filterRateLimitsByExpiry,
 } from '../CodexUsageService';
+import { codexUsageSnapshot, CODEX_LIMITS_UNAVAILABLE_NOTICE } from '../../../shared/codexUsage';
 
 // 2026-05-14T12:00:00Z, in Unix seconds. Each test pins a specific "now"
 // relative to this anchor so resets_at math is human-readable.
@@ -213,5 +215,48 @@ describe('convertAccountRateLimitsResponse', () => {
       ['codex_bengalfox', 1],
     ]);
     expect(usage.rateLimitResetCredits?.availableCount).toBe(4);
+  });
+});
+
+describe('codexUsageSnapshot', () => {
+  it('maps every limit window to a meter, rings the most constrained one and marks the account limit primary', () => {
+    const usage = convertAccountRateLimitsResponse({
+      rateLimits: {
+        limitId: 'codex', limitName: null, planType: 'pro', credits: null, individualLimit: null, rateLimitReachedType: null,
+        primary: { usedPercent: 18, windowDurationMins: 300, resetsAt: 1_784_666_300 },
+        secondary: { usedPercent: 62, windowDurationMins: 10_080, resetsAt: 1_784_666_300 },
+      },
+      rateLimitsByLimitId: {
+        spark: {
+          limitId: 'codex_bengalfox', limitName: 'GPT-5.3-Codex-Spark', planType: 'pro', credits: null, individualLimit: null, rateLimitReachedType: null,
+          primary: { usedPercent: 4, windowDurationMins: 10_080, resetsAt: null }, secondary: null,
+        },
+      },
+      rateLimitResetCredits: { availableCount: 2, credits: null },
+    } as never);
+    const snapshot = codexUsageSnapshot(usage);
+    expect(snapshot.meters.map(m => [m.id, m.label, m.subtitle, m.windowMs, m.utilization, !!m.primary])).toEqual([
+      ['codex:codex:primary', 'Session', '5-hour window', 300 * 60_000, 18, true],
+      ['codex:codex:secondary', 'Weekly', '7-day window', 10_080 * 60_000, 62, true],
+      ['codex:codex_bengalfox:primary', 'GPT-5.3-Codex-Spark · Weekly', '7-day window', 10_080 * 60_000, 4, false],
+    ]);
+    expect(snapshot.ringMeterId).toBe('codex:codex:secondary');
+    expect(snapshot.extras?.codex?.rateLimitResetCredits?.availableCount).toBe(2);
+    expect(snapshot.notice).toBeUndefined();
+  });
+
+  it('says limits are unavailable when only token usage was found, and has no meters on error', () => {
+    const tokensOnly = codexUsageSnapshot({ limits: [], tokenUsage: { totalTokens: 50, lastTokens: null }, limitsAvailable: false, source: 'session', lastUpdated: 1 });
+    expect(tokensOnly.meters).toEqual([]);
+    expect(tokensOnly.ringMeterId).toBeNull();
+    expect(tokensOnly.notice).toBe(CODEX_LIMITS_UNAVAILABLE_NOTICE);
+    expect(tokensOnly.extras?.codex?.tokenUsage?.totalTokens).toBe(50);
+
+    // Payloads from a cached pre-`limits` snapshot, or limits without windows.
+    expect(codexUsageSnapshot({ lastUpdated: 1 } as never).meters).toEqual([]);
+    expect(codexUsageSnapshot({ lastUpdated: 1, limits: [{ id: 'a' }] } as never).meters).toEqual([]);
+
+    const failed = codexUsageSnapshot({ limits: [], lastUpdated: 1, error: 'No Codex usage data found.' });
+    expect(failed).toMatchObject({ meters: [], ringMeterId: null, error: 'No Codex usage data found.' });
   });
 });

@@ -1,6 +1,6 @@
 import { execFile } from 'child_process';
 import log from 'electron-log/main';
-import { existsSync, readdirSync, rmSync, statSync } from 'fs';
+import { existsSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs';
 import { isAbsolute, join, relative, resolve, sep } from 'path';
 import type { SimpleGit } from 'simple-git';
 import { createGit } from './gitClient';
@@ -143,6 +143,7 @@ export function toRepositoryRelativePath(workspacePath: string, filePath: string
  */
 const TEMP_INDEX_PREFIX = 'nimbalyst-commit-';
 const TEMP_INDEX_SUFFIX = '.index';
+const TEMP_PATHSPEC_SUFFIX = '.pathspec';
 /** No commit runs for an hour, so anything older was abandoned by a crash. */
 const STALE_TEMP_INDEX_AGE_MS = 60 * 60 * 1000;
 
@@ -173,7 +174,8 @@ function sweepStaleTempIndexes(gitDir: string, logContext: string): void {
     for (const entry of readdirSync(gitDir)) {
       const isTempIndex =
         entry.startsWith(TEMP_INDEX_PREFIX) &&
-        (entry.endsWith(TEMP_INDEX_SUFFIX) || entry.endsWith(`${TEMP_INDEX_SUFFIX}.lock`));
+        (entry.endsWith(TEMP_INDEX_SUFFIX) || entry.endsWith(`${TEMP_INDEX_SUFFIX}.lock`)
+          || entry.endsWith(`${TEMP_INDEX_SUFFIX}${TEMP_PATHSPEC_SUFFIX}`));
       if (!isTempIndex) continue;
 
       const candidate = join(gitDir, entry);
@@ -193,9 +195,34 @@ function removeTempIndex(tempIndexPath: string): void {
   try {
     rmSync(tempIndexPath, { force: true });
     rmSync(`${tempIndexPath}.lock`, { force: true });
+    rmSync(`${tempIndexPath}${TEMP_PATHSPEC_SUFFIX}`, { force: true });
   } catch (error) {
     log.warn(`[git:commit] Could not remove the temporary commit index:`, error);
   }
+}
+
+/** Both add and reset support NUL-delimited pathspec files starting in Git 2.25. */
+async function supportsLargePathspec(git: SimpleGit, paths: string[]): Promise<boolean> {
+  // Leave small selections on the existing argv path without another Git process.
+  if (paths.reduce((sum, file) => sum + file.length + 3, 0) < 16 * 1024) return false;
+  try {
+    const version = /git version (\d+)\.(\d+)/.exec(await git.raw(['--version']));
+    if (!version) return false;
+    const [, major, minor] = version.map(Number);
+    return major > 2 || (major === 2 && minor >= 25);
+  } catch {
+    // A failed capability probe should not prevent the existing argv route.
+    return false;
+  }
+}
+
+function literalPathspecArgs(tempIndexPath: string | undefined, paths: string[]): string[] {
+  // Older Git keeps its previous single invocation. Never split a real-index
+  // refresh into multiple commands that could leave only some paths reset.
+  if (!tempIndexPath) return ['--', ...paths];
+  const pathspecPath = `${tempIndexPath}${TEMP_PATHSPEC_SUFFIX}`;
+  writeFileSync(pathspecPath, `${paths.join('\0')}\0`, { encoding: 'utf8', mode: 0o600 });
+  return [`--pathspec-from-file=${pathspecPath}`, '--pathspec-file-nul'];
 }
 
 /**
@@ -262,6 +289,7 @@ function selectedCaseRenames(workspacePath: string, paths: string[]): Map<string
 async function refreshCommittedPathsInRealIndex(
   git: SimpleGit,
   relativePaths: string[],
+  tempIndexPath: string | undefined,
   retry: { maxRetries: number; baseDelayMs: number },
   logContext: string
 ): Promise<boolean> {
@@ -270,7 +298,7 @@ async function refreshCommittedPathsInRealIndex(
       await delay(retry.baseDelayMs * 2 ** (attempt - 1));
     }
     try {
-      await git.raw(['--literal-pathspecs', 'reset', 'HEAD', '--', ...relativePaths]);
+      await git.raw(['--literal-pathspecs', 'reset', 'HEAD', ...literalPathspecArgs(tempIndexPath, relativePaths)]);
       return true;
     } catch (error) {
       if (!isIndexLockError(error)) {
@@ -529,6 +557,7 @@ export async function executeGitCommit(
         const gitDir = await resolveGitDir(git);
         sweepStaleTempIndexes(gitDir, logContext);
         tempIndexPath = createTempIndexPath(gitDir);
+        const pathspecIndex = await supportsLargePathspec(git, filesToStageRelative) ? tempIndexPath : undefined;
 
         // `sanitizeGitRepositoryEnv` above already dropped any inherited
         // GIT_INDEX_FILE, which would otherwise redirect the index the way a
@@ -563,7 +592,9 @@ export async function executeGitCommit(
               for (const file of trackedDestinations) remaining.delete(file);
             }
           }
-          if (remaining.size) await stagingGit.raw(['--literal-pathspecs', 'add', '--all', '--', ...remaining]);
+          if (remaining.size) {
+            await stagingGit.raw(['--literal-pathspecs', 'add', '--all', ...literalPathspecArgs(pathspecIndex, [...remaining])]);
+          }
         }
 
         // Partially-staged files go in as patches against the private index,
@@ -628,6 +659,7 @@ export async function executeGitCommit(
         const indexRefreshed = await refreshCommittedPathsInRealIndex(
           git,
           filesToStageRelative,
+          pathspecIndex,
           {
             maxRetries: options?.lockRetry?.maxRetries ?? DEFAULT_INDEX_REFRESH_MAX_RETRIES,
             baseDelayMs: lockBaseDelayMs,

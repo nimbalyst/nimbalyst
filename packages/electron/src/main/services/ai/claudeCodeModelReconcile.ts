@@ -1,18 +1,20 @@
-import { CLAUDE_CODE_VARIANTS, ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
+import { CLAUDE_CODE_VARIANTS, ModelIdentifier, getClaudeCodeVariants } from '@nimbalyst/runtime/ai/server/types';
 
 /**
- * The full set of shipped Claude Code base-variant model ids, derived from the
- * single source of truth (`CLAUDE_CODE_VARIANTS`). This is the canonical enabled
- * list for a fresh install, and the catalog the saved allow-list is reconciled
- * against — so a newly-added variant can never be silently dropped from the
- * picker again (the drift that hid Fable 5 and sonnet-4-6).
+ * The full set of Claude Code base-variant model ids: the SDK's model list once
+ * loaded (`getClaudeCodeVariants`), else the static fallback. This is the
+ * catalog the saved allow-list is reconciled against — so a newly-added
+ * variant can never be silently dropped from the picker again (the drift that
+ * hid Fable 5 and sonnet-4-6). Reconciliation runs again whenever the SDK
+ * catalog changes, so a model a new SDK adds is enabled by default.
  */
 export function claudeCodeCatalogModelIds(): string[] {
-  return CLAUDE_CODE_VARIANTS.map((v) => ModelIdentifier.create('claude-code', v).combined);
+  return getClaudeCodeVariants().map((v) => ModelIdentifier.create('claude-code', v).combined);
 }
 
-/** Default enabled claude-code models for a fresh install (whole catalog). */
-export const DEFAULT_CLAUDE_CODE_MODELS: string[] = claudeCodeCatalogModelIds();
+/** Default enabled claude-code models for a fresh install (whole static catalog). */
+export const DEFAULT_CLAUDE_CODE_MODELS: string[] =
+  CLAUDE_CODE_VARIANTS.map((v) => ModelIdentifier.create('claude-code', v).combined);
 
 export interface ReconcileResult {
   /** The user's allow-list after back-filling any newly-shipped variants. */

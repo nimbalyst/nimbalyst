@@ -1,0 +1,5 @@
+[
+  {"databaseId":9001,"workflowName":"CI","displayTitle":"Fix flaky <test>","conclusion":"failure","status":"completed","event":"push","headBranch":"main","createdAt":"2026-12-17T10:00:00Z","updatedAt":"2026-12-17T10:12:30Z","url":"https://github.com/example/other/actions/runs/9001"},
+  {"databaseId":9002,"workflowName":"CI","displayTitle":"Fix flaky <test>","conclusion":"success","status":"completed","event":"push","headBranch":"main","createdAt":"2026-12-17T11:00:00Z","updatedAt":"2026-12-17T11:09:00Z","url":"https://github.com/example/other/actions/runs/9002"},
+  {"databaseId":9003,"workflowName":"Release","displayTitle":"v1.2.0","conclusion":"","status":"in_progress","event":"workflow_dispatch","headBranch":"main","createdAt":"2026-12-18T07:30:00Z","updatedAt":"2026-12-18T07:40:00Z","url":"https://evil.example/runs/9003"}
+]

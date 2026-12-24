@@ -64,7 +64,7 @@ suspend fun DocumentSyncManager.openDocumentByPath(
  * file…" while the file is fetched, then the editor, or why it cannot open.
  */
 @Composable
-fun DocumentFileSheet(projectId: String, filePath: String, onDismiss: () -> Unit) {
+fun DocumentFileSheet(projectId: String, filePath: String, onDismiss: () -> Unit, answerOnly: Boolean = false) {
     val context = LocalContext.current
     val manager = remember { Documents.manager(context) }
     var result by remember(projectId, filePath) { mutableStateOf<OpenDocumentResult?>(null) }
@@ -79,7 +79,7 @@ fun DocumentFileSheet(projectId: String, filePath: String, onDismiss: () -> Unit
     ) {
         Box(modifier = Modifier.fillMaxSize().background(NimbalystColors.backgroundSecondary)) {
             when (val current = result) {
-                is OpenDocumentResult.Ready -> DocumentEditorScreen(projectId, current.relativePath, onBack = onDismiss)
+                is OpenDocumentResult.Ready -> DocumentEditorScreen(projectId, current.relativePath, onBack = onDismiss, answerOnly = answerOnly)
                 null -> Status(stringResource(R.string.open_file_syncing), progress = true, onDismiss)
                 OpenDocumentResult.NotSynced -> Status(stringResource(R.string.open_file_not_synced), progress = false, onDismiss)
                 OpenDocumentResult.OutsideProject -> Status(stringResource(R.string.open_file_outside_project), progress = false, onDismiss)

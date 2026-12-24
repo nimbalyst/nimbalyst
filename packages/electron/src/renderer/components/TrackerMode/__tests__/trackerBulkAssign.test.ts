@@ -17,7 +17,12 @@ import {
   type TrackerRelationshipValue,
 } from '@nimbalyst/runtime/plugins/TrackerPlugin/models';
 import { resolveMilestoneAssignmentWrites } from '../trackerBulkAssign';
-import { saveTrackerFieldsBatch } from '../trackerFieldSave';
+import { saveTrackerFields, saveTrackerFieldsBatch } from '../trackerFieldSave';
+import { errorNotificationService } from '../../../services/ErrorNotificationService';
+
+vi.mock('../../../services/ErrorNotificationService', () => ({
+  errorNotificationService: { showError: vi.fn() },
+}));
 
 beforeAll(() => {
   loadBuiltinTrackers();
@@ -229,5 +234,48 @@ describe('batched writes', () => {
     ]);
 
     expect(result).toEqual({ written: 1, failed: 1 });
+    expect(errorNotificationService.showError).toHaveBeenCalledWith('Could not save 1 of 2 tracker items', 'nope');
+  });
+
+  it('counts every item failed when main rejects the whole batch', async () => {
+    updateTrackerItems.mockResolvedValueOnce({ success: false, error: 'Batch is empty' } as unknown as BatchResult);
+
+    const result = await saveTrackerFieldsBatch([
+      { item: record('a', 'bug'), updates: { status: 'done' } },
+      { item: record('b', 'bug'), updates: { status: 'done' } },
+    ]);
+
+    expect(result).toEqual({ written: 0, failed: 2 });
+    expect(errorNotificationService.showError).toHaveBeenCalledWith('Could not save 2 tracker items', 'Batch is empty');
+  });
+});
+
+describe('refused writes', () => {
+  const invoke = vi.fn(async () => ({ success: true }));
+
+  function stubDocumentService(documentService: Record<string, unknown>): void {
+    (globalThis as unknown as { window: unknown }).window = {
+      electronAPI: { invoke, documentService },
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  // NIM-8001: main answers a refused write with { success: false } instead of
+  // rejecting, so a kanban drag that main refused used to change nothing and say nothing.
+  it('shows the reason when main refuses a single field save', async () => {
+    const updateTrackerItem = vi.fn(async () => ({ success: false, error: 'Tracker item not found: t1' }));
+    stubDocumentService({ updateTrackerItem });
+
+    await saveTrackerFields(record('t1', 'task'), { status: 'done' });
+
+    expect(updateTrackerItem).toHaveBeenCalledTimes(1);
+    expect(errorNotificationService.showError).toHaveBeenCalledWith(
+      'Could not save the tracker item',
+      'Tracker item not found: t1',
+    );
+    expect(invoke).not.toHaveBeenCalled();
   });
 });

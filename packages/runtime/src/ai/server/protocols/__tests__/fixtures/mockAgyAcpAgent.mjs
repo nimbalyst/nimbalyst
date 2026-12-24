@@ -2,7 +2,7 @@
 
 /**
  * Mock ACP agent modeling the Antigravity CLI (`agy acp`) wire behavior for
- * CodexACPProtocol and GeminiAntigravityProvider tests.
+ * CodexACPProtocol and GeminiCodingAgentProvider tests.
  */
 
 import { randomUUID } from 'node:crypto';

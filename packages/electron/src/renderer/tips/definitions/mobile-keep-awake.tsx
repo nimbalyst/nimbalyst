@@ -11,6 +11,7 @@ import { store } from '@nimbalyst/runtime/store';
 import { syncConfigAtom, setSyncConfigAtom } from '../../store/atoms/appSettings';
 import { openSettingsCommandAtom } from '../../store/atoms/settingsNavigation';
 import type { TipDefinition } from '../types';
+import { TIP_BAND } from './bands';
 
 const PowerIcon = (
   <svg
@@ -39,10 +40,10 @@ export const mobileKeepAwakeTip: TipDefinition = {
       const effectivePreventSleepMode =
         syncConfig.preventSleepMode ?? (syncConfig.preventSleepWhenSyncing ? 'always' : 'off');
 
-      return syncConfig.enabled && effectivePreventSleepMode === 'off';
+      return !!syncConfig.enabled && effectivePreventSleepMode === 'off';
     },
     delay: 3000,
-    priority: 10,
+    priority: TIP_BAND.rotation,
   },
   content: {
     icon: PowerIcon,
@@ -61,7 +62,7 @@ export const mobileKeepAwakeTip: TipDefinition = {
     secondaryAction: {
       label: 'Mobile App Settings',
       onClick: () => {
-        store.set(openSettingsCommandAtom, { category: 'sync', timestamp: Date.now() });
+        store.set(openSettingsCommandAtom, { category: 'mobile-app', scope: 'application', timestamp: Date.now() });
       },
       variant: 'link',
     },

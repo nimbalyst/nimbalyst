@@ -69,7 +69,7 @@ export class CopilotACPProtocol implements AgentProtocol {
   private command: string;
   private baseArgs: string[];
   private processEnv: Record<string, string> | undefined;
-  private initialized = false;
+  private initialization: Promise<void> | null = null;
 
   constructor(copilotPath?: string) {
     this.command = copilotPath || 'copilot';
@@ -94,6 +94,9 @@ export class CopilotACPProtocol implements AgentProtocol {
     if (this.process && !this.process.killed) {
       return this.process;
     }
+    // kill() can precede the exit event. Retire that child before its late
+    // exit can reject requests or clear the handshake of the replacement.
+    if (this.process) this.destroy();
 
     // The `?? process.env` fallback (taken whenever the provider could not
     // build an environment) hands the child the user's shell verbatim, so the
@@ -124,6 +127,8 @@ export class CopilotACPProtocol implements AgentProtocol {
       this.rejectAllPending(new Error(`Copilot process exited (code=${code})`));
       this.process = null;
       this.readline = null;
+      // The handshake belonged to that process; the next one needs its own.
+      this.initialization = null;
     };
     proc.on('exit', this.onProcessExit);
 
@@ -184,19 +189,22 @@ export class CopilotACPProtocol implements AgentProtocol {
     this.pendingRequests.clear();
   }
 
-  private async ensureInitialized(): Promise<void> {
-    if (this.initialized) return;
-    this.ensureProcess();
+  private ensureInitialized(): Promise<void> {
+    const proc = this.ensureProcess();
+    // Concurrent sessions share both the in-flight and completed handshake.
+    return this.initialization ??= this.initialize(proc);
+  }
 
+  private async initialize(proc: ChildProcess): Promise<void> {
     try {
       await this.sendRequest('initialize', {
         protocolVersion: 1,
         clientInfo: { name: 'nimbalyst', version: '1.0.0' },
         capabilities: {},
       });
-      this.initialized = true;
       console.log('[COPILOT-ACP] Protocol initialized');
     } catch (error) {
+      if (this.process === proc) this.initialization = null;
       const msg = error instanceof Error ? error.message : String(error);
       if (/auth|login|token|unauthorized|forbidden/i.test(msg)) {
         throw new Error(
@@ -389,16 +397,16 @@ export class CopilotACPProtocol implements AgentProtocol {
   }
 
   destroy(): void {
-    if (this.process && !this.process.killed) {
+    if (this.process) {
       if (this.onProcessExit) {
         this.process.off('exit', this.onProcessExit);
       }
-      this.process.kill();
+      if (!this.process.killed) this.process.kill();
     }
     this.onProcessExit = null;
     this.process = null;
     this.readline = null;
-    this.initialized = false;
+    this.initialization = null;
     this.rejectAllPending(new Error('Protocol destroyed'));
     this.notificationHandlers = [];
   }

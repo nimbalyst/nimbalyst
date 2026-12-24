@@ -1,43 +1,49 @@
 ### New Features
 
-- Gemini sessions can use Google's Antigravity CLI agent, with tool approvals and conversations that reopen after a restart. Gemini CLI chats also show tracker results, session metadata, links, and screenshots, and offer command and skill autocomplete.
-- Sign in with Google, switch accounts, and sign out from Settings > Gemini (#2044, contributed by @klaasvk).
-- Settings > Extensions > Tools & Token Cost lets you view, edit, turn off, or restore the instructions Nimbalyst adds to new Claude sessions.
-- Set a default effort per model for Claude Agent, Claude Code CLI, Codex, and Gemini.
-- Send chat messages with Cmd+Enter (Ctrl+Enter on Windows and Linux) via a setting in Settings > Advanced.
-- On macOS, Cmd+K clears the terminal while it has focus.
+- Claude Opus 5.6 and Sonnet 5.6 are available in Claude Agent, Claude Code CLI and Claude API sessions. Sessions and defaults set to Opus or Sonnet run 5.6 from their next turn, and 5.5 remains selectable. The Claude Agent and Claude Code CLI model lists now come from the bundled Claude SDK (#2304, contributed by @fmillansgame).
+- Agent Mode shows Changes, Review and Chat in the right pane, plus Files when tabs are on the right. With Planning enabled, a Progress view opens a shared checklist where you can follow active steps, answer questions, correct a requirement or change priorities.
+- Choose Fast or Standard speed for each Codex session on supported models, or leave it on Config to follow your Codex settings (#1854, contributed by @egsok).
+- Send a text message into a running turn in Codex app-server sessions. If delivery is uncertain you get a warning and a copy of your text (#1192, contributed by @egsok).
+- Claude Code sessions show an MCP tool's app inside its tool card. The app can call its own server's tools, send messages to the session and open in its own tab.
+- Extensions can show their own tool widgets in the transcript, wait for your answer in them, and add their own mode to the Agent mode right panel.
+- Themes can set the terminal's font family, size, weights, line height and letter spacing (#2201, contributed by @grtshw).
+- Dashboards (alpha): open `*.dashboard.html` files in an isolated preview, connect prepared data sources, and refresh them on demand or on a schedule.
+- Remote hosts (alpha): Settings > Remote hosts shows Claude Code and Codex sessions from a machine you add over SSH. The host installer will be released soon.
 
 ### Improvements
 
-- Launching and opening a project do less repeated database and disk work.
-- Adding or deleting a file re-reads only that folder in the file tree.
-- Listing or archiving sessions in large workstreams is faster.
-- Markdown images can reference a parent folder, and line links into tables and lists scroll to the row or item.
-- Spreadsheets open large CSV files, keep TSV columns with quoted commas, and recognize headers such as `3D model`.
-- Memory search matches non-ASCII words and bare numbers.
-- Meta-agent sessions load MCP tools on demand (#2065, contributed by @Knifiel).
+- New Agent sessions start with the right pane open or closed as you last chose (#2214, contributed by @grtshw).
+- Looping status indicators now step at about 10 frames per second and pause when the window is unfocused or minimized, to reduce GPU use while sessions run (#2191, contributed by @douglasg14b).
+- Gemini runs only on the Antigravity CLI, which you can install and sign in to from Settings > Gemini or a Gemini chat. The older desktop server option and its Google sign-in and account switcher are removed.
+- The Gemini usage popover shows weekly history, and the Claude, Codex and Gemini popovers share one layout.
+- Run Manager no longer requires developer mode.
+- Electron updated to 45.7.0 for Chromium security fixes.
 
 ### Fixed
 
-- The Linux AppImage and .deb start again on distributions with glibc older than 2.42, such as Ubuntu 24.04 (#1949, contributed by @sweetld).
-- The file watcher stays open when its event backlog overflows, and folders excluded by `.git/info/exclude` are no longer watched (#2022, #2046, contributed by @Knifiel).
-- Sync no longer deletes or overwrites a doc that cannot be read, or one with a newer phone edit it could not write (#2088, contributed by @Knifiel).
-- A remote update no longer overwrites a local save in progress.
-- `nim-asset://` video streaming, Windows media paths, and some video formats work again (#2090, contributed by @klaasvk).
-- The macOS menu bar island no longer blocks Space switching or bounces out of fullscreen (#2091, contributed by @klaasvk).
-- Transcript links keep `file://` URLs (#2092, contributed by @klaasvk).
-- The browser tool no longer shows a headless host window on macOS (#2038, contributed by @klaasvk).
-- A restored terminal tab no longer types mouse codes into the new shell.
-- Terminal themes that set pure black now draw it (#2078).
-- Extension editors wait up to 30 seconds for a starting backend instead of failing (#2074).
-- Reports and status updates can start a turn in an idle session (#2024, contributed by @Yogitmeister).
-- A scheduled wakeup replaces any earlier queued wakeup in a busy session.
-- With more than 16 sessions in use, a new message no longer re-sends the whole transcript to every window (#2063).
-- On Windows, a failed update install shows the installer window on the next Relaunch (#2059).
-- Windows commit proposals can commit case-only renames (#2031, contributed by @egsok).
-- Opening an MP4 tab no longer loads the whole video into memory (#2035, contributed by @egsok).
-- Moving an older session with sync enabled no longer blocks later session tree changes (#2033, contributed by @egsok).
-- Long lines in a created-file preview scroll inside the card (#1723, contributed by @egsok).
-- Local wiki documents in Tracker open Windows drive-letter and network-share paths (#2053).
-- Gemini chats continue when Google retires their saved Flash tier.
-- Recursive file masks in Quick Open and Git Changes match files directly in the named folder.
+- Closing a window with unsaved changes asks to save them again (#2154, contributed by @CaptainMittens).
+- Keep All preserves your edits to Markdown, including new sections and changes to green text.
+- Project file sync no longer deletes synced docs when the workspace folder or a linked folder is replaced at its path, when a file is evicted to an iCloud placeholder, or when a newer version from another device could not be written here (#2227, contributed by @Knifiel).
+- File links in transcripts open the file, including relative links and links in meta-agent sessions (#2229, #2228, contributed by @Knifiel).
+- Claude Code subagent replies stay in their own transcript cards instead of interrupting the lead reply (#2245, contributed by @egsok).
+- Answering a tool permission no longer brings back the waiting badge, and scrolling back to a pending permission request no longer makes the transcript jump (#2234, #2244, contributed by @egsok).
+- Agent cards and tool cards keep their collapsed or expanded state, and an open transcript keeps its rows in place during activity in other sessions.
+- Committing a large selection of files on Windows no longer fails on the command-line length limit (#1769, contributed by @egsok).
+- Moving or renaming a project keeps its scheduled wakeups and queued tracker changes, and a move that fails partway restores records for folders that return to their original location (#2253, #2282, contributed by @CaptainMittens).
+- Installing a Claude Code plugin no longer erases other installed plugins when their list file cannot be read (#2259, contributed by @CaptainMittens).
+- On Windows, turning an MCP server off for Claude Code now applies to the CLI without hiding the project's other servers (#2255, contributed by @CaptainMittens).
+- Voice mode no longer stays on when the connection drops after you switch sessions during a call, and dictation no longer replaces text you typed in front of it (#2269, #2251, contributed by @CaptainMittens).
+- File pickers show results for your latest query, a search with no matches returns empty instead of an error, and files with non-ASCII names show their git status (#2249, #2231, #2225, contributed by @CaptainMittens).
+- The Files Edited list no longer goes empty when loading file links fails, and AI edit diffs on SQLite compare against the file's real starting version (#2221, #2223, contributed by @CaptainMittens).
+- Stop cancels the request in Claude chats that use an API key (#2180, contributed by @CaptainMittens).
+- LM Studio and Claude API agents keep backslashes and special characters in text they write to documents (#2237, contributed by @CaptainMittens).
+- The GitHub Copilot CLI works again after it restarts between turns (#2247, contributed by @CaptainMittens).
+- Team trackers: items that fail to save during sync are fetched again, deleted items stay deleted, refused edits are replaced with the team's version, schema changes are resent after a dropped connection and checked against the right project, and failed edits show an error (#2192, #2194, #2196, #2187, #2175, contributed by @CaptainMittens).
+- Shared documents and project sync recover after a reconnect or a failed sign-in token fetch, and links to teammates' tracker items are kept (#2182, #2178, #2216, contributed by @CaptainMittens).
+- Built-in themes stay available after installing or removing a theme, and double-clicking a local image in the editor opens it (#2210, #2207, contributed by @CaptainMittens).
+- Installed builds no longer open the Chrome DevTools debugging port unless `NIMBALYST_CDP_PORT` is set (#2206, contributed by @benoitperrin).
+- Codex sessions no longer show the same question twice in a row.
+- Sessions waiting on you show in orange in the macOS menu bar strip.
+- Decision and 2x2 blocks keep their ids and no longer overwrite newer changes, and unsaved typing in a Local wiki page is kept when an agent edits it.
+- Changing model visibility or default effort no longer refreshes the model list unnecessarily (#2171, contributed by @SYacuCLoud).
+- Remote sandbox (alpha): Stop sent before a turn starts now keeps that turn from running.

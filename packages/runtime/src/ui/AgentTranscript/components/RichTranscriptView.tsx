@@ -17,6 +17,7 @@ import { useElapsedTimeRef } from './CustomToolWidgets/useElapsedTime';
 import type { SubagentChildContext, TranscriptToolShared } from './TranscriptToolCard';
 import { TranscriptMessageRow, computeTranscriptRowInfos, type TranscriptRowInfo } from './TranscriptMessageRow';
 import { TranscriptImageGalleryProvider } from './TranscriptImageGallery';
+import { ExtensionToolFallbackFooter, ExtensionToolWidgetProvider, getExtensionToolTurnStartSequence } from '../contributions/ExtensionToolWidgetContext';
 import { PendingQuestionFallback, type PendingQuestionPrompt } from './CustomToolWidgets/PendingQuestionFallback';
 import { formatApiRetryText } from '../utils/apiRetryText';
 import type { ApiRetryInfo } from '../../../ai/server/providers/claudeCode/apiRetry';
@@ -180,7 +181,8 @@ const injectRichTranscriptStyles = () => {
       }
     }
     .rich-transcript-waiting-dot {
-      animation: thinking-pulse 1.4s ease-in-out infinite;
+      /* Stepped to ~10 fps: a smooth loop presents a frame every vsync (#2191). */
+      animation: thinking-pulse 1.4s steps(7) infinite;
     }
     .rich-transcript-waiting-dot:nth-child(1) { animation-delay: 0s; }
     .rich-transcript-waiting-dot:nth-child(2) { animation-delay: 0.2s; }
@@ -367,6 +369,8 @@ interface RichTranscriptViewProps {
   sessionId: string;
   sessionStatus?: string;
   isProcessing?: boolean; // Whether the session is currently processing a request
+  /** The session's project belongs to this desktop window. */
+  ownsExtensionToolTurn?: boolean;
   /** When true, session is waiting for user input — suppresses the "Thinking..." indicator */
   hasPendingInteractivePrompt?: boolean;
   /**
@@ -551,7 +555,7 @@ const getTranscriptMessageKey = (
 export const RichTranscriptView = React.forwardRef<
   { scrollToMessage: (index: number, toolCallId?: string) => void; scrollToTop: () => void },
   RichTranscriptViewProps
->(({ sessionId, sessionStatus, isProcessing, hasPendingInteractivePrompt, pendingQuestionPrompts, apiRetry, messages: ownMessages, forkHistory, onForkFromMessage, provider, settings: propsSettings, onSettingsChange, showSettings, documentContext, workspacePath, renderEmptyExtra, hideEmptyHelp, readFile, onOpenFile, onOpenSession, onCompact, promptAdditions, currentTeammates, waitingForNoun, backgroundTasks, appStartTime, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, onSearchBarVisibilityChange, persistScrollState = true }, ref) => {
+>(({ sessionId, sessionStatus, isProcessing, ownsExtensionToolTurn, hasPendingInteractivePrompt, pendingQuestionPrompts, apiRetry, messages: ownMessages, forkHistory, onForkFromMessage, provider, settings: propsSettings, onSettingsChange, showSettings, documentContext, workspacePath, renderEmptyExtra, hideEmptyHelp, readFile, onOpenFile, onOpenSession, onCompact, promptAdditions, currentTeammates, waitingForNoun, backgroundTasks, appStartTime, renderEmbeddedFile, canEmbedFile, loadToolCallDiffs, onSearchBarVisibilityChange, persistScrollState = true }, ref) => {
   // A fork shows its ancestors' rows first; they are never part of `ownMessages` (#2117).
   const messages = useMemo(
     () => (forkHistory && forkHistory.length > 0 ? [...forkHistory, ...ownMessages] : ownMessages),
@@ -559,6 +563,7 @@ export const RichTranscriptView = React.forwardRef<
   );
   const [collapsedMessages, setCollapsedMessages] = useState<Set<number>>(new Set());
   const [expandedTools, setExpandedTools] = useState<Set<string>>(new Set());
+  const autoExpandedAgents = useRef({ sessionId, ids: new Set<string>() });
   const scrollButtonRef = useRef<HTMLDivElement>(null);
   const scrollButtonElementRef = useRef<HTMLButtonElement>(null);
   const [copiedMessageIndex, setCopiedMessageIndex] = useState<number | null>(null);
@@ -1105,24 +1110,14 @@ export const RichTranscriptView = React.forwardRef<
     }
   }, []);
 
-  // Auto-expand sub-agent (Task) tools. Keep the same Set when every id is
-  // already expanded: a new Set re-renders every row holding a tool card.
-  useEffect(() => {
-    setExpandedTools(prev => {
-      let next: Set<string> | null = null;
-      for (const msg of messages) {
-        if (msg.type === 'subagent' && msg.subagentId && !prev.has(msg.subagentId)) {
-          next ??= new Set(prev);
-          next.add(msg.subagentId);
-        }
-      }
-      return next ?? prev;
-    });
-  }, [messages]);
-
   const subagentContext = useMemo<SubagentChildContext>(
-    () => ({ expandedTools, skippedQuestionIds, currentTeammates }),
-    [expandedTools, skippedQuestionIds, currentTeammates]
+    () => ({ expandedTools, skippedQuestionIds, currentTeammates, showThinking: settings.showThinking }),
+    [expandedTools, skippedQuestionIds, currentTeammates, settings.showThinking]
+  );
+
+  const liveTurnStartSequence = useMemo(
+    () => getExtensionToolTurnStartSequence(ownMessages, isProcessing, ownsExtensionToolTurn),
+    [isProcessing, ownMessages, ownsExtensionToolTurn],
   );
 
   const toolShared = useMemo<TranscriptToolShared>(
@@ -1162,6 +1157,25 @@ export const RichTranscriptView = React.forwardRef<
     return next;
   }, [messages, settings.showToolCalls, expandedTools, supersededToolIndices, skippedQuestionIds, subagentContext, isWaitingForResponse, restartAfterIndex]);
 
+  // Use the rendered top-level ids, including suffixes for duplicate calls.
+  // Once a card has opened, streaming updates must respect a manual collapse.
+  useEffect(() => {
+    if (autoExpandedAgents.current.sessionId !== sessionId) {
+      autoExpandedAgents.current = { sessionId, ids: new Set<string>() };
+    }
+    const seen = autoExpandedAgents.current.ids;
+    const arriving: string[] = [];
+    for (const { toolEntries } of rowInfos) {
+      if (!toolEntries) continue;
+      for (const { message, toolId, isExpanded } of toolEntries) {
+        if (message.type !== 'subagent' || seen.has(toolId)) continue;
+        seen.add(toolId);
+        if (!isExpanded) arriving.push(toolId);
+      }
+    }
+    if (arriving.length) setExpandedTools(prev => new Set([...prev, ...arriving]));
+  }, [rowInfos, sessionId]);
+
   // Forms for questions main is waiting on that no row widget is showing
   // (#2126). Rendered in both the empty state and the message list.
   const pendingQuestionFallback = pendingQuestionPrompts && pendingQuestionPrompts.length > 0 ? (
@@ -1200,6 +1214,7 @@ export const RichTranscriptView = React.forwardRef<
   ));
 
   return (
+    <ExtensionToolWidgetProvider sessionId={sessionId} workspacePath={workspacePath} turnStartSequence={liveTurnStartSequence}>
     <TranscriptImageGalleryProvider messages={messages} readFile={readFile}>
       <div ref={viewRootRef} className="rich-transcript-view h-full flex flex-col bg-[var(--nim-bg)] relative overflow-x-hidden select-text">
         {/* Search Bar */}
@@ -1407,6 +1422,7 @@ export const RichTranscriptView = React.forwardRef<
             </button>
           </div>
         </div>
+        <ExtensionToolFallbackFooter />
         {pendingQuestions.length > 0 && (
           <div className="rich-transcript-question-navigation shrink-0 flex justify-end border-t border-[var(--nim-border)] bg-[var(--nim-bg)] px-3 py-2">
             <button
@@ -1424,6 +1440,7 @@ export const RichTranscriptView = React.forwardRef<
         )}
       </div>
     </TranscriptImageGalleryProvider>
+    </ExtensionToolWidgetProvider>
   );
 });
 

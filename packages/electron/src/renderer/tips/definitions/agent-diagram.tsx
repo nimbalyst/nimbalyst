@@ -1,7 +1,7 @@
 /**
  * Tip: Let the agent draw the diagram
  *
- * Targets users who run heavy tool-use sessions but have never had the agent
+ * Targets users with a few tool-use sessions who have never had the agent
  * drive Excalidraw via its tools. Demonstrates the per-tool usage signal
  * (`hasUsedTool`), which reads the rolled-up `mcp:<server>` key backed by the
  * tool_usage_counters table.
@@ -16,6 +16,7 @@ import React from 'react';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { FEATURE_USAGE_KEYS } from '../../../shared/featureUsage';
 import type { TipDefinition } from '../types';
+import { TIP_BAND } from './bands';
 
 const DiagramIcon = <MaterialSymbol icon="schema" size={16} />;
 
@@ -26,10 +27,10 @@ export const agentDiagramTip: TipDefinition = {
   trigger: {
     screen: '*',
     condition: (context) =>
-      context.hasReachedCount(FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS, 8) &&
+      context.hasReachedCount(FEATURE_USAGE_KEYS.SESSION_COMPLETED_WITH_TOOLS, 3) &&
       !context.hasUsedTool('mcp:nimbalyst-excalidraw'),
     delay: 2500,
-    priority: 3,
+    priority: TIP_BAND.rotation,
   },
   content: {
     icon: DiagramIcon,

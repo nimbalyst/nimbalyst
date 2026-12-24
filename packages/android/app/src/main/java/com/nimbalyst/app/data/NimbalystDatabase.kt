@@ -34,7 +34,7 @@ abstract class NimbalystDatabase : RoomDatabase() {
     abstract fun indexReplicationDao(): IndexReplicationDao
 
     companion object {
-        const val VERSION = 7
+        const val VERSION = 8
         const val DATABASE_NAME = "nimbalyst-android.db"
 
         @Volatile

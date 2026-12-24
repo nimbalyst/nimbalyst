@@ -9,6 +9,7 @@
  *   - to_jsonb wrapping (and nested wrappers)
  *   - ANY($N) array expansion (including empty arrays and ::text[] casts)
  *   - jsonb_build_object -> json_object
+ *   - expr IS JSON -> json_valid(expr)
  */
 
 import { describe, expect, it } from 'vitest';
@@ -91,6 +92,22 @@ describe('translateSql - type casts', () => {
     const r = translateSql('SELECT * FROM t WHERE id = ANY($1::text[])');
     expect(r.sql).toContain('IN (');
     expect(r.sql).not.toContain('::');
+  });
+});
+
+describe('translateSql - IS JSON', () => {
+  it('translates bare and table-qualified IS JSON predicates to json_valid', () => {
+    const r = translateSql(
+      "SELECT id FROM queued_prompts q WHERE CASE WHEN q.document_context IS JSON THEN 1 ELSE 0 END = 1 AND document_context is json",
+    );
+    expect(r.sql).toBe(
+      "SELECT id FROM queued_prompts q WHERE CASE WHEN json_valid(q.document_context) THEN 1 ELSE 0 END = 1 AND json_valid(document_context)",
+    );
+  });
+
+  it('leaves IS JSONB and other identifiers containing JSON alone', () => {
+    const sql = "SELECT json_column FROM t WHERE kind IS JSONB_THING";
+    expect(translateSql(sql).sql).toBe(sql);
   });
 });
 

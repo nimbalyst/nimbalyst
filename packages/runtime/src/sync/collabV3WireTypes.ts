@@ -24,6 +24,8 @@ import type {
   FileIndexDeleteBroadcastMessage,
   FleetActivitySnapshot,
   IndexDeleteBroadcastMessage,
+  IndexTranscriptSyncAckMessage,
+  IndexTranscriptSyncBatchMessage,
   PushRejectionCause,
 } from '@nimbalyst/collab-protocol';
 import type { IndexPageRequestInput } from './indexReplicationClient';
@@ -200,6 +202,12 @@ export interface SessionIndexEntry {
   clientMetadataIv?: string;
   /** Unix timestamp ms when this session was last read by any device */
   lastReadAt?: number;
+  /**
+   * Host-owned "transcript not synced" mark, a plaintext server column.
+   * Present is authoritative; absent means fall back to the blob's legacy key.
+   * Writers omit it to keep the stored value.
+   */
+  transcriptSyncDisabled?: boolean;
 }
 
 /** Decrypted session index entry with required title and projectId - used for return values */
@@ -288,6 +296,8 @@ export interface IndexClientMetadataPatch {
   clientMetadataIv?: string;
   isExecuting?: boolean;
   lastReadAt?: number;
+  /** Host-owned mark; omitted keeps the stored value. */
+  transcriptSyncDisabled?: boolean;
 }
 
 export type ClientMessage =
@@ -299,6 +309,7 @@ export type ClientMessage =
   | { type: 'indexUpdate'; session: SessionIndexEntry }
   | { type: 'indexClientMetadataPatch'; patch: IndexClientMetadataPatch }
   | { type: 'indexBatchUpdate'; sessions: SessionIndexEntry[] }
+  | IndexTranscriptSyncBatchMessage
   | { type: 'indexDelete'; sessionId: string }
   | { type: 'deviceAnnounce'; device: DeviceInfo }
   | { type: 'createSessionRequest'; request: EncryptedCreateSessionRequest; targetDeviceId?: string }
@@ -370,6 +381,8 @@ export interface IndexPageResponseWire {
   cursor?: number;
   complete: boolean;
   resetRequired?: boolean;
+  /** Server accepts indexTranscriptSyncBatch. Absent on servers that predate it. */
+  supportsTranscriptSyncBatch?: boolean;
 }
 
 /**
@@ -431,6 +444,7 @@ export type ServerMessage =
   // frames and never decodes a JSON pong, so there is no second side to pin.
   | { type: 'pong' }
   | IndexDeleteBroadcastMessage
+  | IndexTranscriptSyncAckMessage
   | FileIndexBroadcastMessage
   | FileIndexDeleteBroadcastMessage
   | { type: 'projectBroadcast'; project: ServerProjectEntry; fromConnectionId?: string }

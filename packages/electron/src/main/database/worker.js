@@ -3668,6 +3668,9 @@ class PGLiteWorker {
       CREATE INDEX IF NOT EXISTS idx_ai_agent_messages_provider_identity
         ON ai_agent_messages (session_id, source, direction, provider_message_id)
         WHERE provider_message_id IS NOT NULL;
+      -- SQLite 0058: seek only extension presentations during restart reconciliation.
+      CREATE INDEX IF NOT EXISTS idx_ai_agent_messages_extension_tool_presented
+        ON ai_agent_messages (source, id) WHERE source = 'extension-tool-presented';
 
       CREATE TABLE IF NOT EXISTS external_session_cursors (
         provider TEXT NOT NULL,

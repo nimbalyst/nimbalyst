@@ -27,6 +27,7 @@ import './styles/components.css';
 import { initMonacoEditor } from './utils/monacoConfig';
 import { store } from '@nimbalyst/runtime/store';
 import { initAgentFilePlacement } from './store/atoms/agentFilePlacement';
+import { initAgentRightPanelVisibility } from './store/atoms/agentRightPanelVisibility';
 import { registerLocalAssetUrlConverter } from '@nimbalyst/runtime';
 import { nimAssetUrl } from './utils/assetUrl';
 import { initializeTheme } from './hooks/useTheme';
@@ -55,7 +56,6 @@ import {
 } from './store/atoms/appSettings';
 import { initVoiceModeListeners } from './store/listeners/voiceModeListeners';
 import { dictationSettingsAtom, initDictationSettings } from './store/atoms/dictation';
-import { initDeepLinkNoticeListeners } from './store/listeners/deepLinkNoticeListeners';
 import {
   autoCommitEnabledAtom,
   initAutoCommitSetting,
@@ -203,6 +203,7 @@ await Promise.allSettled([
     store.set(aiProviderSettingsAtom, settings);
   }),
   initAgentFilePlacement(),
+  initAgentRightPanelVisibility(),
   initAgentModeSettings().then((settings) => {
     store.set(agentModeSettingsAtom, settings);
   }),
@@ -247,12 +248,6 @@ if (isDevMode && !(window as any).PLAYWRIGHT) {
   document.body.style.setProperty('--dev-mode-label', `'${devLabel}'`);
 }
 
-// With no project open the Project Manager is the only window, so it shows deep
-// links main could not route. Project windows start the same listener through
-// `initDeepLinkListeners`.
-if (new URLSearchParams(window.location.search).get('mode') === 'workspace-manager') {
-  initDeepLinkNoticeListeners();
-}
 
 // IPC listeners (including ai:promptClaimed) live in store/listeners/* and
 // are initialized inside App.tsx once React mounts.

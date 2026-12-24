@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { DocumentModel } from '../DocumentModel';
+import { acceptAgentEditForWikiPage } from '../../../components/TabEditor/acceptAgentEditForWikiPage';
 import type {
   DocumentBackingStore,
   DocumentModelEditorHandle,
@@ -9,6 +10,8 @@ import type {
 } from '../types';
 import {
   lexicalReviewResolution,
+  saveLexicalReview,
+  verifyReviewDraft,
   resolveLexicalReview,
   captureRenderedReview,
 } from '../../../components/TabEditor/lexicalReviewResolution';
@@ -21,6 +24,7 @@ import {
   applyMarkdownReplace,
   $approveDiffs,
   $rejectDiffs,
+  groupDiffChanges,
 } from '@nimbalyst/runtime/editor/plugins/DiffPlugin/core/exports';
 import {
   $convertFromEnhancedMarkdownString,
@@ -706,15 +710,16 @@ describe('DocumentModel', () => {
       await vi.waitFor(() => expect(diffCb).toHaveBeenCalledTimes(1));
       handle.markDiffApplied();
 
-      handle.completePartialResolve({
-        newTagId: 'tag-2',
-        newBaseline: 'partial-accepted-baseline',
+      await handle.resolveDiff(true, {
+        generation: diffModel.getCurrentDiffGeneration()!,
+        finalContent: 'ai edit',
+        partial: { newBaseline: 'partial-accepted-baseline', rotateTag: async () => 'tag-2' },
       });
 
       const snap = diffModel.getDiffSessionSnapshot();
       expect(snap?.tagId).toBe('tag-2');
       expect(snap?.baselineContent).toBe('partial-accepted-baseline');
-      // appliedContent unchanged -- the un-resolved groups stay on screen.
+      // Keeping a group may leave the approved bytes identical.
       expect(snap?.appliedContent).toBe('ai edit');
       expect(snap?.phase).toBe('applied');
       // diffState mirrors the rotation.
@@ -855,6 +860,9 @@ function createLifecycleHarness(init: {
   seedPersistedContent?: string | null;
   tag?: { id: string; sessionId: string; createdAt?: string };
   watchdogMs?: number;
+  filePath?: string;
+  /** Refuse a save whose expected content is not what disk holds, as DiskBackedStore does. */
+  checkSaveBaseline?: boolean;
 } = {}): LifecycleHarness {
   const baseline = init.baseline ?? 'C0';
   let tag = init.tag ?? { id: 'tag-1', sessionId: 'sess-1', createdAt: '2026-09-01T00:00:00Z' };
@@ -886,6 +894,9 @@ function createLifecycleHarness(init: {
       return disk;
     },
     save: async (content, expectedDiskContent) => {
+      if (init.checkSaveBaseline && expectedDiskContent !== undefined && expectedDiskContent !== disk) {
+        throw new Error('conflict: disk changed since the editor loaded it');
+      }
       if (nextSaveError) {
         const err = nextSaveError;
         nextSaveError = null;
@@ -904,7 +915,7 @@ function createLifecycleHarness(init: {
     dispose: () => {},
   };
 
-  const model = new DocumentModel('/test/lifecycle.md', store, {
+  const model = new DocumentModel(init.filePath ?? '/test/lifecycle.md', store, {
     autosaveInterval: 0,
     diffApplyWatchdogMs: init.watchdogMs ?? 1000,
     getPendingTags: async () => {
@@ -1015,6 +1026,43 @@ function lastGeneration(cb: ReturnType<typeof vi.fn>): number {
 
 describe('DocumentModel diff lifecycle (NIM-5359)', () => {
   let harness: LifecycleHarness;
+
+  it('delivers a dirty wiki auto-accept without exposing other dirty presenters to replacement', async () => {
+    harness = createLifecycleHarness({ baseline: 'original', checkSaveBaseline: true });
+    const wiki = harness.model.attach();
+    wiki.setDirty(true);
+    const other = harness.attachPresenter();
+    other.handle.setDirty(true);
+    const replace = vi.fn();
+    wiki.onFileChanged(replace);
+    const history: string[] = [];
+    const conflict = vi.fn();
+    const accept = vi.fn(async (state: DiffState) => {
+      await acceptAgentEditForWikiPage({
+        isDirty: true, buffer: 'local typing', savedBaseline: 'original', agentContent: state.newContent,
+      }, {
+        resolveDiff: accepted => wiki.resolveDiff(accepted, {
+          tagId: state.tagId, generation: state.generation, preserveDirty: true,
+        }),
+        readBuffer: () => 'local typing', applyDiskContent: replace, clearPendingTag: vi.fn(),
+        snapshotUnsaved: async text => { history.push(text); },
+        keepBufferDirty: () => wiki.setDirty(true), showConflict: conflict, warn: vi.fn(),
+      });
+    });
+    wiki.onDiffRequested(accept, { acceptAgentEdits: true });
+    harness.emit('agent');
+    await settle();
+    expect(accept).toHaveBeenCalledTimes(1);
+    expect(other.diffCb).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+    expect(history).toEqual(['local typing']);
+    expect(conflict).toHaveBeenCalledWith('agent');
+    expect(harness.model.getDiffState()).toBeNull();
+    expect(harness.tagUpdates).toEqual([{ tagId: 'tag-1', status: 'reviewed' }]);
+    expect(harness.disk()).toBe('agent');
+    other.handle.setDirty(false);
+    expect(harness.model.isDirty()).toBe(true);
+  });
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -1675,6 +1723,121 @@ describe('DocumentModel diff lifecycle (NIM-5359)', () => {
      * baseline outside the model's serial queue. Through the model both halves are
      * one ordered transaction (NIM-5359, defect I).
      */
+    it('retries only the partial rotation, updates clean siblings and rejects stale generations', async () => {
+      harness = createLifecycleHarness({ checkSaveBaseline: true });
+      const a = await reachAppliedState(harness);
+      const b = harness.attachPresenter();
+      const generation = harness.model.getCurrentDiffGeneration()!;
+      const rotateTag = vi.fn(async () => 'tag-2').mockRejectedValueOnce(new Error('busy'));
+      await expect(a.handle.resolveDiff(true, {
+        generation, tagId: 'tag-1', finalContent: 'mixed', partial: { newBaseline: 'rejected', rotateTag },
+      })).rejects.toThrow('busy');
+      await expect(a.handle.saveContent('oops')).rejects.toThrow(/pending/);
+      harness.emit('mixed', { checkPendingTags: true });
+      await settle();
+      await harness.model.retryPendingResolution();
+      expect(rotateTag).toHaveBeenCalledTimes(2);
+      expect(harness.saved).toEqual(['mixed']);
+      expect(a.diffCb).toHaveBeenCalledTimes(1);
+      expect(b.diffCb).toHaveBeenLastCalledWith(expect.objectContaining({
+        tagId: 'tag-2', newContent: 'mixed', oldContent: 'rejected',
+      }));
+      expect(harness.attachPresenter().diffCb).toHaveBeenCalledWith(harness.model.getDiffState());
+      await expect(b.handle.resolveDiff(true, { generation })).rejects.toThrow(/generation/);
+      await a.handle.resolveDiff(true, {
+        generation: harness.model.getCurrentDiffGeneration()!, tagId: 'tag-2',
+        finalContent: 'mixed2', partial: { newBaseline: 'rejected2', rotateTag: async () => 'tag-3' },
+      });
+      await a.handle.resolveDiff(true);
+      expect(harness.saveBaselines).toEqual(['C1', 'mixed', 'mixed2']);
+      expect(harness.tagUpdates).toEqual([{ tagId: 'tag-3', status: 'reviewed' }]);
+    });
+
+    it('never presents an external version over a dirty review or accepts a stale draft', async () => {
+      harness = createLifecycleHarness({ checkSaveBaseline: true });
+      const a = await reachAppliedState(harness);
+      const conflict = vi.fn();
+      harness.model.on('external-conflict', conflict);
+      a.handle.setDirty(true);
+      const generation = harness.model.getCurrentDiffGeneration()!;
+      harness.emit('external');
+      await settle();
+      expect(a.diffCb).toHaveBeenCalledTimes(1);
+      expect(conflict).toHaveBeenCalledWith(expect.objectContaining({ diskContent: 'external' }));
+      await expect(a.handle.resolveDiff(true, { generation, finalContent: 'draft' })).rejects.toThrow(/generation/);
+      expect(harness.disk()).toBe('external');
+      expect(harness.model.isDirty()).toBe(true);
+      expect(harness.tagUpdates).toEqual([]);
+    });
+
+    it('preserves typing by both the owner and a sibling during the write', async () => {
+      harness = createLifecycleHarness({ checkSaveBaseline: true });
+      const a = await reachAppliedState(harness);
+      const b = harness.attachPresenter();
+      const reload = vi.fn();
+      const unwind = vi.fn();
+      a.handle.onFileChanged(reload);
+      b.handle.onFileChanged(reload);
+      b.handle.onDiffResolved(unwind);
+      a.handle.setDirty(true);
+      const write = a.handle.resolveDiff(true, {
+        tagId: 'tag-1', generation: lastGeneration(a.diffCb), finalContent: 'approved draft',
+      });
+      a.handle.setDirty(true);
+      b.handle.setDirty(true);
+      await write;
+      expect(harness.model.isDirty()).toBe(true);
+      expect(unwind).not.toHaveBeenCalled();
+      expect(reload).not.toHaveBeenCalled();
+      b.handle.setDirty(false);
+      expect(harness.model.isDirty()).toBe(true);
+      expect(harness.model.getLastPersistedContent()).toBe('approved draft');
+    });
+
+    it('refuses an intervening agent write before rotating and leaves the newer review pending', async () => {
+      harness = createLifecycleHarness({ checkSaveBaseline: true });
+      const a = await reachAppliedState(harness);
+      const rotateTag = vi.fn(async () => 'tag-2');
+      a.handle.setDirty(true);
+      const write = a.handle.resolveDiff(true, {
+        tagId: 'tag-1', generation: lastGeneration(a.diffCb), finalContent: 'approved',
+        partial: { newBaseline: 'rejected', rotateTag },
+      });
+      harness.emit('agent sequel');
+      await expect(write).rejects.toThrow(/generation/);
+      await settle();
+      expect(harness.disk()).toBe('agent sequel');
+      expect(harness.model.getDiffState()?.newContent).toBe('agent sequel');
+      expect(harness.model.isDirty()).toBe(true);
+      expect(a.diffCb).toHaveBeenCalledTimes(1);
+      expect(rotateTag).not.toHaveBeenCalled();
+      const discard = vi.fn(() => a.handle.setDirty(false));
+      await harness.model.reloadReview(a.handle.id, () => false, discard);
+      expect(discard).not.toHaveBeenCalled();
+      await harness.model.reloadReview(a.handle.id, () => true, discard);
+      expect(a.diffCb).toHaveBeenCalledTimes(2);
+      expect(discard).toHaveBeenCalledTimes(1);
+    });
+
+    it('an exact clear rechecks edits after reading disk and skips duplicates', async () => {
+      harness = createLifecycleHarness();
+      const a = await reachAppliedState(harness);
+      const resolved = vi.fn();
+      a.handle.onDiffResolved(resolved);
+      await harness.model.acknowledgeReview('wrong-tag', () => true);
+      const attempt = harness.model.acknowledgeReview('tag-1', () => true);
+      a.handle.setDirty(true);
+      await attempt;
+      expect(resolved).not.toHaveBeenCalled();
+      expect(harness.model.getDiffState()?.tagId).toBe('tag-1');
+      a.handle.setDirty(false);
+      await harness.model.acknowledgeReview('tag-1', () => true);
+      await harness.model.acknowledgeReview('tag-1', () => true);
+      expect(resolved).toHaveBeenCalledTimes(1);
+      expect(harness.model.getDiffState()).toBeNull();
+      expect(harness.saved).toEqual([]);
+    });
+
     it('writes an editor-serialized buffer as one transaction against the agent content', async () => {
       harness = createLifecycleHarness();
       const a = await reachAppliedState(harness);
@@ -1759,6 +1922,55 @@ describe('DocumentModel diff lifecycle (NIM-5359)', () => {
         await a.handle.resolveDiff(accepted, request);
       }
 
+      it('reverts one group then keeps both a new section and edited green text in one final save', async () => {
+        const baseline = 'Old first.\n\nUnchanged separator.\n\nOld last.';
+        const agent = 'New first.\n\nUnchanged separator.\n\nNew last.';
+        harness = createLifecycleHarness({ baseline, checkSaveBaseline: true });
+        const { handle, diffCb } = harness.attachPresenter();
+        harness.emit(agent);
+        await settle();
+        const editor = createTestHeadlessEditor();
+        editor.update(() => $convertFromEnhancedMarkdownString(baseline, MARKDOWN_TEST_TRANSFORMERS), { discrete: true });
+        applyMarkdownReplace(editor, baseline, [{ oldText: baseline, newText: agent }], MARKDOWN_TEST_TRANSFORMERS);
+        const generation = lastGeneration(diffCb);
+        captureRenderedReview(editor, generation);
+        handle.completeDiffApply({ generation, outcome: 'applied' });
+        await settle();
+        const groups = groupDiffChanges(editor);
+        expect(groups).toHaveLength(2);
+        const snapshot = vi.fn(async (_draft: string) => {});
+        const decide = (accepted: boolean, nodes?: typeof groups[number]['nodes']) =>
+          saveLexicalReview({
+            accepted, nodes, editor, handle, diff: harness.model.getDiffState()!,
+            rendered: null, transformers: MARKDOWN_TEST_TRANSFORMERS, dirty: harness.model.isDirty(),
+            attached: () => true, unchanged: () => true, snapshot,
+            committed: () => {}, rotate: async () => 'tag-2',
+          });
+        await decide(false, groups[0].nodes);
+        const approved = lexicalExport(editor);
+        const rejected = editor.getEditorState().read(() =>
+          $convertToEnhancedMarkdownString(MARKDOWN_TEST_TRANSFORMERS, { rejectMode: true }));
+        expect(approved).toContain('Old first.');
+        expect(harness.model.getDiffState()).toMatchObject({ oldContent: rejected, newContent: approved });
+        expect(diffCb).toHaveBeenCalledTimes(1);
+        await settle();
+        editor.update(() => {
+          const green = $getRoot().getAllTextNodes().find(n => n.getTextContent().includes('New'))!;
+          green.setTextContent(green.getTextContent().replace('New', 'Edited green'));
+          $getRoot().append($createParagraphNode(), $createParagraphNode().append($createTextNode('Manual section.')));
+        }, { discrete: true });
+        handle.setDirty(true);
+        expect(await decide(true)).toBe(true);
+        const expected = 'Old first.\n\nUnchanged separator.\n\nEdited green last.\n\nManual section.';
+        expect(lexicalExport(editor).trim()).toBe(expected);
+        expect(snapshot.mock.calls[0][0].trim()).toBe(expected);
+        expect(harness.disk().trim()).toBe(expected);
+        expect(harness.saveBaselines).toEqual([agent, approved]);
+        expect(harness.tagUpdates).toEqual([{ tagId: 'tag-2', status: 'reviewed' }]);
+        expect(harness.model.getDiffState()).toBeNull();
+        expect(harness.model.isDirty()).toBe(false);
+      });
+
       it('the editor export does not reproduce the file', async () => {
         const { editor } = await renderLexicalReview();
         editor.update(() => $approveDiffs(), { discrete: true });
@@ -1781,6 +1993,239 @@ describe('DocumentModel diff lifecycle (NIM-5359)', () => {
 
         expect(harness.saved).toEqual([PRE_EDIT]);
         expect(harness.tagUpdates).toEqual([{ tagId: 'tag-1', status: 'reviewed' }]);
+      });
+
+      it('keeps the marked editor and requests a draft copy when a write is refused', async () => {
+        const { editor, a, rendered } = await renderLexicalReview();
+        type(editor);
+        a.handle.setDirty(true);
+        const captured = editor.getEditorState();
+        harness.failNextSave(new Error('permission'));
+        const snapshot = vi.fn(async (_draft: string) => {});
+        const save = () => saveLexicalReview({
+          editor, handle: a.handle, transformers: MARKDOWN_TEST_TRANSFORMERS, dirty: true,
+          diff: harness.model.getDiffState()!, accepted: true, rendered,
+          attached: () => true, unchanged: () => true, snapshot,
+          rotate: vi.fn(), committed: vi.fn(),
+        });
+        await expect(save()).rejects.toThrow('permission');
+        expect(snapshot.mock.calls[0][0]).toContain(TYPED);
+        expect(editor.getEditorState()).toBe(captured);
+        expect(a.diffCb).toHaveBeenCalledTimes(1);
+        expect(harness.model.isDirty()).toBe(true);
+        expect(harness.disk()).toBe(AGENT_WROTE);
+        expect(harness.model.getDiffState()?.tagId).toBe('tag-1');
+        expect(harness.tagUpdates).toEqual([]);
+        snapshot.mockRejectedValueOnce(new Error('history unavailable'));
+        await expect(save()).rejects.toThrow('history unavailable');
+        expect(harness.saved).toEqual([]);
+        expect(editor.getEditorState()).toBe(captured);
+        expect(await save()).toBe(true);
+        expect(harness.disk()).toContain(TYPED);
+      });
+
+      it('requires both a matching history hash and a matching readback', async () => {
+        const draft = 'hello';
+        const history = {
+          createSnapshot: vi.fn(async () => {}),
+          listSnapshots: vi.fn(async () => [{
+            timestamp: 'saved',
+            baseMarkdownHash: '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824',
+          }]),
+          loadSnapshot: vi.fn(async () => draft),
+        };
+        history.listSnapshots.mockResolvedValueOnce([]);
+        await expect(verifyReviewDraft('/test.md', draft, history)).rejects.toThrow(/verify/);
+        expect(history.loadSnapshot).not.toHaveBeenCalled();
+        history.loadSnapshot.mockResolvedValueOnce('truncated');
+        await expect(verifyReviewDraft('/test.md', draft, history)).rejects.toThrow(/verify/);
+        await verifyReviewDraft('/test.md', draft, history);
+        expect(history.loadSnapshot).toHaveBeenCalledWith('/test.md', 'saved');
+      });
+
+      it('lets the user keep a conflicted draft after a concurrent Revert already retired its tag', async () => {
+        const { editor, a } = await renderLexicalReview();
+        await a.handle.resolveDiff(false);
+        expect(harness.model.getDiffState()).toBeNull();
+        type(editor);
+        const { store, saved, baselines } = createMockStore(PRE_EDIT);
+        const model = new DocumentModel('/draft.md', store, { autosaveInterval: 0 });
+        const handle = model.attach();
+        handle.setDirty(true);
+        try {
+          const savedDraft = await saveLexicalReview({
+            editor, handle, transformers: MARKDOWN_TEST_TRANSFORMERS,
+            diff: model.getDiffState(), accepted: true, dirty: true, rendered: null, snapshot: vi.fn(),
+            conflict: { diskContent: PRE_EDIT, confirmOverwrite: async () => true },
+            attached: () => true, unchanged: () => true, committed: vi.fn(), rotate: vi.fn(),
+          });
+          expect(savedDraft).toBe(true);
+          expect(saved[0]).toContain(TYPED);
+          expect(baselines).toEqual([PRE_EDIT]);
+          expect(model.getDiffState()).toBeNull();
+        } finally {
+          model.dispose();
+        }
+      });
+
+      it.each(['cancel', 'typed', 'composing', 'history failure', 'new tag', 'disk drift', 'confirmed'])(
+        'manual overwrite of a review conflict guards both versions (%s)', async action => {
+          const { editor, a } = await renderLexicalReview();
+          type(editor);
+          a.handle.setDirty(true);
+          const marked = editor.getEditorState();
+          const external = 'Second agent write';
+          harness.emit(external);
+          await settle();
+          const diff = harness.model.getDiffState()!;
+          const snapshot = vi.fn(async (draft: string) => {
+            if (draft === external && action === 'history failure') throw new Error('cannot preserve disk');
+          });
+          const confirmOverwrite = vi.fn(async () => {
+            if (action === 'typed') type(editor);
+            if (action === 'composing') vi.spyOn(editor, 'isComposing').mockReturnValue(true);
+            if (action === 'new tag') harness.setTag({ id: 'different', sessionId: 'next' });
+            if (action === 'disk drift') {
+              harness.emit('third write');
+              await settle();
+            }
+            return action !== 'cancel';
+          });
+          const result = saveLexicalReview({
+            editor, handle: a.handle, transformers: MARKDOWN_TEST_TRANSFORMERS,
+            diff, accepted: true, dirty: true, rendered: null, snapshot,
+            conflict: { diskContent: external, confirmOverwrite },
+            attached: () => true, unchanged: () => marked === editor.getEditorState(),
+            committed: vi.fn(), rotate: vi.fn(),
+          });
+          if (action === 'new tag' || action === 'disk drift' || action === 'history failure') await expect(result).rejects.toThrow();
+          else expect(await result).toBe(action === 'confirmed');
+          expect(snapshot.mock.calls[0][0]).toContain(TYPED);
+          expect(snapshot.mock.calls[1][0]).toBe(external);
+          expect(confirmOverwrite).toHaveBeenCalledTimes(action === 'history failure' ? 0 : 1);
+          if (action === 'confirmed') {
+            expect(harness.saveBaselines).toEqual([external]);
+            expect(harness.disk()).toContain(TYPED);
+            expect(harness.model.getDiffState()).toBeNull();
+          } else {
+            expect(harness.saved).toEqual([]);
+            expect(harness.tagUpdates).toEqual([]);
+            expect(harness.model.getDiffState()).not.toBeNull();
+            expect(harness.model.isDirty()).toBe(true);
+            expect(lexicalExport(editor)).toContain(TYPED);
+          }
+        },
+      );
+
+      it.each(['cancel', 'typed', 'confirmed'])('asks before discarding typing in large-file Revert (%s)', async action => {
+        const { editor, a } = await renderLexicalReview();
+        editor.update(() => $approveDiffs(), { discrete: true });
+        type(editor);
+        a.handle.setDirty(true);
+        const state = editor.getEditorState();
+        const snapshot = vi.fn(async (_draft: string) => {});
+        const reload = vi.fn();
+        const saved = await saveLexicalReview({
+          editor, handle: a.handle, transformers: MARKDOWN_TEST_TRANSFORMERS,
+          diff: harness.model.getDiffState()!, accepted: false, dirty: true, rendered: null, snapshot,
+          fallback: { reload, confirmDiscard: async () => {
+            expect(snapshot.mock.calls[0][0]).toContain(TYPED);
+            if (action === 'typed') type(editor);
+            return action !== 'cancel';
+          } },
+          attached: () => true, unchanged: () => state === editor.getEditorState(),
+          committed: vi.fn(), rotate: vi.fn(),
+        });
+        expect(saved).toBe(action === 'confirmed');
+        if (saved) {
+          expect(harness.disk()).toBe(PRE_EDIT);
+          expect(reload).toHaveBeenCalledWith(PRE_EDIT);
+        } else {
+          expect(harness.saved).toEqual([]);
+          expect(harness.model.isDirty()).toBe(true);
+          expect(lexicalExport(editor)).toContain(TYPED);
+          expect(reload).not.toHaveBeenCalled();
+        }
+      });
+
+      it('defers projection during composition and saves the finished input on retry', async () => {
+        const { editor, a, rendered } = await renderLexicalReview();
+        const composing = vi.spyOn(editor, 'isComposing').mockReturnValue(true);
+        a.handle.setDirty(true);
+        const snapshot = vi.fn(async (_draft: string) => {});
+        const attempt = () => saveLexicalReview({
+          editor, handle: a.handle, transformers: MARKDOWN_TEST_TRANSFORMERS, dirty: true,
+          diff: harness.model.getDiffState()!, accepted: true, rendered, snapshot,
+          attached: () => true, unchanged: () => true, rotate: vi.fn(), committed: vi.fn(),
+        });
+        expect(await attempt()).toBe(false);
+        expect(snapshot).not.toHaveBeenCalled();
+        expect(harness.saved).toEqual([]);
+        expect(harness.model.isDirty()).toBe(true);
+        expect(harness.model.getDiffState()).not.toBeNull();
+        composing.mockRestore();
+        type(editor);
+        expect(await attempt()).toBe(true);
+        expect(harness.saved).toHaveLength(1);
+        expect(harness.disk()).toContain(TYPED);
+      });
+
+      it('refuses an input that bypassed deletion protection and snapshots the otherwise filtered text', async () => {
+        const { editor, a, rendered } = await renderLexicalReview();
+        const { registerRemovedTextGuard } = await import('@nimbalyst/runtime/editor/plugins/DiffPlugin/core/removedTextGuard');
+        const { $setDiffState } = await import('@nimbalyst/runtime/editor/plugins/DiffPlugin/core/exports');
+        const dispose = registerRemovedTextGuard(editor);
+        editor.update(() => {
+          const removed = $createTextNode('original');
+          $setDiffState(removed, 'removed');
+          $getRoot().append($createParagraphNode().append(removed));
+        }, { discrete: true });
+        editor.update(() => {
+          $getRoot().getAllTextNodes().at(-1)!.setTextContent('unsafe typing');
+        }, { discrete: true });
+        a.handle.setDirty(true);
+        const snapshot = vi.fn(async (_draft: string) => {});
+        expect(await saveLexicalReview({
+          editor, handle: a.handle, transformers: MARKDOWN_TEST_TRANSFORMERS, dirty: true,
+          diff: harness.model.getDiffState()!, accepted: true, rendered, snapshot,
+          attached: () => true, unchanged: () => true, rotate: vi.fn(), committed: vi.fn(),
+        })).toBe(false);
+        expect(snapshot.mock.calls[0][0]).toContain('unsafe typing');
+        expect(() => resolveLexicalReview(
+          editor, MARKDOWN_TEST_TRANSFORMERS, harness.model.getDiffState(), rendered.generation, rendered,
+        )).toThrow(/unfinished review input/);
+        expect(harness.saved).toEqual([]);
+        expect(harness.model.isDirty()).toBe(true);
+        expect(harness.tagUpdates).toEqual([]);
+        dispose();
+      });
+
+      it('keeps typing during the tag retry dirty against the committed bytes', async () => {
+        const { editor, a, rendered } = await renderLexicalReview();
+        harness.failNextTagUpdate(new Error('busy'));
+        const committed = vi.fn();
+        let changed = false;
+        await expect(saveLexicalReview({
+          editor, handle: a.handle, transformers: MARKDOWN_TEST_TRANSFORMERS, dirty: false,
+          diff: harness.model.getDiffState()!, accepted: true, rendered,
+          attached: () => true, unchanged: () => !changed, snapshot: vi.fn(), rotate: vi.fn(), committed,
+        })).rejects.toThrow('busy');
+        expect(committed).not.toHaveBeenCalled();
+        expect(groupDiffChanges(editor).length).toBeGreaterThan(0);
+        type(editor);
+        a.handle.setDirty(true);
+        changed = true;
+        const composing = vi.spyOn(editor, 'isComposing').mockReturnValue(true);
+        await expect(harness.model.retryPendingResolution()).rejects.toThrow();
+        expect(harness.model.getDiffState()).not.toBeNull();
+        expect(committed).not.toHaveBeenCalled();
+        composing.mockRestore();
+        await harness.model.retryPendingResolution();
+        expect(harness.saved).toEqual([AGENT_WROTE]);
+        expect(committed).toHaveBeenCalledWith(AGENT_WROTE, null, true, false);
+        expect(groupDiffChanges(editor)).toEqual([]);
+        expect(lexicalExport(editor)).toContain(TYPED);
+        expect(harness.model.isDirty()).toBe(true);
       });
 
       it('keeps text typed during the post-apply wait', async () => {
@@ -1928,6 +2373,187 @@ describe('DocumentModel diff lifecycle (NIM-5359)', () => {
       await harness.model.retryPendingResolution();
 
       expect(harness.tagUpdates).toEqual([{ tagId: 'tag-1', status: 'reviewed' }]);
+      expect(harness.model.getDiffState()?.tagId).toBe('tag-2');
     });
+  });
+});
+
+describe('DocumentModel following agent edits', () => {
+  let harness: LifecycleHarness;
+  const filePath = '/ws/nimbalyst-local/orchestration/coord-1.md';
+  const sheet = (body: string) => `---\nrunSheet: {}\n---\n${body}`;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    harness?.dispose();
+    vi.useRealTimers();
+  });
+
+  function attachView(model: DocumentModel) {
+    const handle = model.attach();
+    const fileChanged = vi.fn();
+    const diffRequested = vi.fn();
+    handle.onFileChanged(fileChanged);
+    handle.onDiffRequested(diffRequested);
+    return { handle, fileChanged, diffRequested };
+  }
+
+  it('shows the edit in a clean view, keeps a dirty view, and resolves the tag once', async () => {
+    harness = createLifecycleHarness({ filePath, checkSaveBaseline: true });
+    const { model } = harness;
+    const conflicts: Array<{ diskContent?: string; agentEdit?: true }> = [];
+    model.on('external-conflict', (event) => conflicts.push({ diskContent: event.diskContent, agentEdit: event.agentEdit }));
+    const progress = attachView(model);
+    const files = attachView(model);
+    files.handle.setDirty(true);
+
+    harness.emit(sheet('C1 from the coordinator'));
+    await settle();
+
+    expect(progress.fileChanged.mock.calls.map((c) => c[0])).toEqual([sheet('C1 from the coordinator')]);
+    expect(files.fileChanged).not.toHaveBeenCalled();
+    expect(progress.diffRequested).not.toHaveBeenCalled();
+    expect(files.diffRequested).not.toHaveBeenCalled();
+    expect(model.getDiffState()).toBeNull();
+    expect(conflicts).toEqual([{ diskContent: sheet('C1 from the coordinator'), agentEdit: true }]);
+    expect(harness.tagUpdates).toEqual([{ tagId: 'tag-1', status: 'reviewed' }]);
+    // The dirty view's draft cannot be written over the coordinator's edit.
+    expect(model.getLastPersistedContent()).toBe('C0');
+    expect(model.isDirty()).toBe(true);
+    await expect(files.handle.saveContent('C0 plus my sentence')).rejects.toThrow(/conflict/);
+    expect(harness.disk()).toBe(sheet('C1 from the coordinator'));
+  });
+
+  it('keeps typing that lands while the tag lookup is in flight', async () => {
+    harness = createLifecycleHarness({ filePath, checkSaveBaseline: true });
+    const { model } = harness;
+    const conflicts: string[] = [];
+    model.on('external-conflict', (event) => conflicts.push(event.diskContent ?? ''));
+    const view = attachView(model);
+    const lookup = harness.gateTagLookup(0);
+
+    harness.emit(sheet('C1 from the coordinator'));
+    await settle();
+    // The person types before the model learns this was an agent's edit.
+    view.handle.setDirty(true);
+    lookup.resolve();
+    await settle();
+
+    expect(view.fileChanged).not.toHaveBeenCalled();
+    expect(conflicts).toEqual([sheet('C1 from the coordinator')]);
+    expect(model.getLastPersistedContent()).toBe('C0');
+    await expect(view.handle.saveContent('C0 plus typing')).rejects.toThrow(/conflict/);
+    expect(harness.tagUpdates).toEqual([{ tagId: 'tag-1', status: 'reviewed' }]);
+  });
+
+  it('exits an open ledger review when the file becomes a run sheet', async () => {
+    harness = createLifecycleHarness({ filePath });
+    const { model } = harness;
+    const view = attachView(model);
+    const resolved = vi.fn();
+    view.handle.onDiffResolved(resolved);
+    harness.emit('Ledger');
+    await settle();
+    expect(contentsOf(view.diffRequested)).toEqual(['Ledger']);
+    model.completeDiffApply({ editorId: view.handle.id, generation: lastGeneration(view.diffRequested), outcome: 'applied' });
+    await settle();
+
+    harness.emit(sheet('Now tracking progress'));
+    await settle();
+    expect(model.getDiffState()).toBeNull();
+    expect(resolved).toHaveBeenCalledWith(true);
+    expect(view.fileChanged).toHaveBeenCalledWith(sheet('Now tracking progress'));
+    expect(harness.tagUpdates).toEqual([{ tagId: 'tag-1', status: 'reviewed' }]);
+  });
+
+  it('retries a failed tag update without replaying the edit into a dirty view', async () => {
+    harness = createLifecycleHarness({ filePath });
+    const { model } = harness;
+    const conflicts: string[] = [];
+    model.on('external-conflict', (event) => conflicts.push(event.diskContent ?? ''));
+    const clean = attachView(model);
+    const dirty = attachView(model);
+    dirty.handle.setDirty(true);
+    harness.failNextTagUpdate(new Error('history db busy'));
+
+    harness.emit(sheet('C1'));
+    await settle();
+    expect(harness.tagUpdates).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(500);
+    await settle();
+    expect(harness.tagUpdates).toEqual([{ tagId: 'tag-1', status: 'reviewed' }]);
+    expect(clean.fileChanged.mock.calls.map((c) => c[0])).toEqual([sheet('C1')]);
+    expect(dirty.fileChanged).not.toHaveBeenCalled();
+    expect(conflicts).toEqual([sheet('C1')]);
+    expect(model.getDiffState()).toBeNull();
+    expect(harness.escapedErrors).toEqual([]);
+  });
+
+  it('ignores a delayed review after the coordinator restores the same sheet', async () => {
+    const original = sheet('Original');
+    harness = createLifecycleHarness({ filePath, baseline: original });
+    const view = attachView(harness.model);
+    const oldRead = harness.gateBaselineLookup(0);
+    harness.emit('# Temporary ledger');
+    await settle();
+    harness.emit(original, { checkPendingTags: true });
+    await settle();
+    oldRead.resolve();
+    await settle();
+
+    expect(view.diffRequested).not.toHaveBeenCalled();
+    expect(harness.model.getDiffState()).toBeNull();
+    expect(harness.tagUpdates).toEqual([{ tagId: 'tag-1', status: 'reviewed' }]);
+  });
+
+  it('raises no conflict when the tag signal arrives before the agent writes', async () => {
+    harness = createLifecycleHarness({ filePath });
+    const { model } = harness;
+    const conflicts: string[] = [];
+    model.on('external-conflict', (event) => conflicts.push(event.diskContent ?? ''));
+    const view = attachView(model);
+    view.handle.setDirty(true);
+
+    harness.model.setLastPersistedContent(sheet('C0'));
+    harness.emit(sheet('C0'), { checkPendingTags: true });
+    await settle();
+
+    expect(conflicts).toEqual([]);
+    expect(view.fileChanged).not.toHaveBeenCalled();
+    expect(harness.tagUpdates).toEqual([{ tagId: 'tag-1', status: 'reviewed' }]);
+  });
+
+  it('opens a previously edited sheet without asking for approval', async () => {
+    harness = createLifecycleHarness({
+      filePath,
+      baseline: 'C0',
+      diskContent: sheet('C1'),
+      seedPersistedContent: null,
+    });
+    const { diffCb } = harness.attachPresenter();
+
+    await harness.model.ensureInitialized(sheet('C1'));
+    await settle();
+
+    expect(diffCb).not.toHaveBeenCalled();
+    expect(harness.model.getDiffState()).toBeNull();
+    expect(harness.tagUpdates).toEqual([{ tagId: 'tag-1', status: 'reviewed' }]);
+    expect(harness.saved).toEqual([]);
+  });
+
+  it.each([
+    [filePath, '# Ledger'],
+    ['/ws/docs/plan.md', sheet('Ordinary document')],
+  ])('still reviews non-sheets at %s', async (path, content) => {
+    harness = createLifecycleHarness({ filePath: path, diskContent: content });
+    const { diffCb } = harness.attachPresenter();
+    await harness.model.ensureInitialized(content);
+    await settle();
+    expect(contentsOf(diffCb)).toEqual([content]);
+    expect(harness.tagUpdates).toEqual([]);
   });
 });

@@ -36,6 +36,12 @@ ask: Do we ship the fix in this release?
 type: confirm
 \`\`\`
 
+\`\`\`steps
+stages: [built, committed]
+items:
+  - { id: 1, title: Ship it, stage: built }
+\`\`\`
+
 ---
 
 Done.`;
@@ -64,11 +70,13 @@ describe('HeadlessBodyNodes', () => {
     let childCount = 0;
     let hasList = false;
     let hasDecision = false;
+    let hasSteps = false;
     editor.getEditorState().read(() => {
       const children = $getRoot().getChildren();
       childCount = children.length;
       hasList = children.some((c) => c.getType() === 'list');
       hasDecision = children.some((c) => c.getType() === 'decision');
+      hasSteps = children.some((c) => c.getType() === 'steps');
     });
     expect(childCount).toBeGreaterThan(3);
     expect(hasList).toBe(true);
@@ -76,6 +84,8 @@ describe('HeadlessBodyNodes', () => {
     // through this headless path -- so an unregistered DecisionNode here would
     // blank the body rather than degrade it.
     expect(hasDecision).toBe(true);
+    // Run sheet blocks reach a body the same way, through the editor's own transformer set.
+    expect(hasSteps).toBe(true);
   });
 
   it('registers page marks and citations, which an agent or teammate can write into any body', () => {

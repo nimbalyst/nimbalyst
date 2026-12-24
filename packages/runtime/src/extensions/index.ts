@@ -142,6 +142,8 @@ export type {
   ProjectFileWriteReceipt,
   ProjectFileActor,
   EditorHostFileSystem,
+  DashboardViewOptions,
+  DashboardViewHandle,
 } from './editorHost';
 
 // Editor Visibility

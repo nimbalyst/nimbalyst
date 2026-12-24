@@ -180,6 +180,7 @@ export const HOST_TOOLS: readonly string[] = [
   'list_recent_sessions',
   'schedule_wakeup',
   'update_session_board',
+  'update_session_boards',
   'list_citable_inputs',
   // Child-session orchestration (was nimbalyst-meta-agent)
   'create_session',
@@ -192,7 +193,16 @@ export const HOST_TOOLS: readonly string[] = [
   'get_session_result',
   'list_spawned_sessions',
   'list_worktrees',
+  // Listed with the orchestration tools, not app config: it must stay
+  // available wherever a session can be spawned, including the meta-agent
+  // profile, which drops the settings tools.
+  'ai_list_models',
   'consume_session_inbox',
+  // Questions to other projects; served only to a caller with its own session token.
+  'list_askable_projects',
+  'ask_project',
+  'list_delegation_projects',
+  'delegate_to_project',
   // NOTE: `applyDiff` / `streamContent` are intentionally NOT declared here.
   // They have live CallTool handlers (httpServer switch) + renderer IPC
   // listeners, but no ListTools schema — they are deliberately unadvertised so
@@ -341,6 +351,35 @@ export const MCP_FIRST_PARTY_TOPOLOGY: readonly McpServerTopologyEntry[] = [
  */
 export function extensionServerConfigKey(extensionShortName: string): string {
   return `${MCP_SERVER_CONFIG_PREFIX}${extensionShortName}`;
+}
+
+/** Extension id (`com.nimbalyst.excalidraw`) to its MCP server's short name. */
+export function extensionShortNameFromId(extensionId: string): string {
+  const parts = extensionId.split('.');
+  return parts[parts.length - 1] || extensionId;
+}
+
+/** Extension renderer tools with bare names acquire the extension's namespace. */
+export function namespaceExtensionToolName(extensionId: string, toolName: string): string {
+  return toolName.includes('.') ? toolName : `${extensionShortNameFromId(extensionId)}.${toolName}`;
+}
+
+/** The advertised MCP tool schema name replaces namespace dots with underscores. */
+export function sanitizeExtensionMcpToolName(name: string): string {
+  return name.replace(/\./g, '_');
+}
+
+export function isEligibleExtensionTranscriptWidget(
+  extensionId: string, hasWidget: boolean, dispatchOccurrences: number, hasBackendCollision = false,
+): boolean {
+  return hasWidget && dispatchOccurrences === 1 && !hasBackendCollision &&
+    !getFirstPartyServer(extensionServerConfigKey(extensionShortNameFromId(extensionId)));
+}
+
+/** Fully-qualified MCP name for an already namespaced extension tool. */
+export function extensionMcpToolFullName(extensionId: string, namespacedName: string): string {
+  const configKey = extensionServerConfigKey(extensionShortNameFromId(extensionId));
+  return `mcp__${configKey}__${sanitizeExtensionMcpToolName(namespacedName)}`;
 }
 
 /** Endpoint path for an extension's server, e.g. `/mcp/ext/excalidraw`. */

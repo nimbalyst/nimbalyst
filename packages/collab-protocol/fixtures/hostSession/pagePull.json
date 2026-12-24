@@ -1,0 +1,26 @@
+{
+  "type": "page",
+  "reqId": "r13",
+  "sessionId": "session-1",
+  "epoch": "m:2026-12-20 21:00:00",
+  "messages": [
+    {
+      "seq": 44,
+      "createdAt": 1797800000100,
+      "source": "claude-code",
+      "direction": "output",
+      "content": "Done.",
+      "metadata": {
+        "turn": 1
+      },
+      "hidden": false
+    }
+  ],
+  "oldestSeq": 44,
+  "newestSeq": 44,
+  "prevSeq": 40,
+  "hasOlder": true,
+  "hasNewer": true,
+  "headSeq": 47,
+  "reset": false
+}

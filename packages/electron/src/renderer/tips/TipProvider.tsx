@@ -57,6 +57,10 @@ export function TipProvider({ children, currentMode, workspacePath }: TipProvide
   const [activeTipId, setActiveTipId] = useAtom(activeTipIdAtom);
   const [featureUsage, setFeatureUsage] = useState<Record<string, FeatureUsageRecord>>({});
   const [toolUsage, setToolUsage] = useState<Record<string, FeatureUsageRecord>>({});
+  // Starter tips are eligible at zero usage, and empty state looks exactly like
+  // zero usage. Picking a tip before the counts arrive would show every user a
+  // first-session tip, and the active-tip guard would then keep it there.
+  const [usageLoaded, setUsageLoaded] = useState(false);
   const [isGitRepo, setIsGitRepo] = useState(false);
 
   // Refs for values the evaluation function reads. Keeping them in refs lets
@@ -69,6 +73,7 @@ export function TipProvider({ children, currentMode, workspacePath }: TipProvide
   const currentModeRef = useRef(currentMode);
   const isWorktreesAvailableRef = useRef(isWorktreesAvailable);
   const workspacePathRef = useRef(workspacePath);
+  const usageLoadedRef = useRef(usageLoaded);
 
   // Keep refs in sync on every render
   walkthroughStateRef.current = walkthroughState;
@@ -78,6 +83,7 @@ export function TipProvider({ children, currentMode, workspacePath }: TipProvide
   currentModeRef.current = currentMode;
   isWorktreesAvailableRef.current = isWorktreesAvailable;
   workspacePathRef.current = workspacePath;
+  usageLoadedRef.current = usageLoaded;
 
   useEffect(() => {
     if (!hasEmptyTranscriptSurface) return undefined;
@@ -95,6 +101,7 @@ export function TipProvider({ children, currentMode, workspacePath }: TipProvide
       if (!cancelled) {
         setFeatureUsage(nextFeatureUsage);
         setToolUsage(nextToolUsage);
+        setUsageLoaded(true);
       }
     };
 
@@ -233,6 +240,7 @@ export function TipProvider({ children, currentMode, workspacePath }: TipProvide
     // Nowhere to render: tips show inline in the empty panel of new AI
     // sessions, so only activate while such a surface is mounted.
     if (store.get(emptyTranscriptVisibleCountAtom) <= 0) return;
+    if (!usageLoadedRef.current) return;
 
     const state = walkthroughStateRef.current;
     const mode = currentModeRef.current;
@@ -270,7 +278,7 @@ export function TipProvider({ children, currentMode, workspacePath }: TipProvide
   // activeTipId guard inside evaluate() makes the post-show re-run a no-op.
   useEffect(() => {
     evaluate();
-  }, [evaluate, emptyTranscriptVisibleCount, activeTipId, walkthroughState, isWalkthroughActive, hasActiveDialogs]);
+  }, [evaluate, emptyTranscriptVisibleCount, activeTipId, walkthroughState, isWalkthroughActive, hasActiveDialogs, usageLoaded]);
 
   // Register tip metadata with main process for Developer menu
   useEffect(() => {

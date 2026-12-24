@@ -158,7 +158,7 @@ export class FleetActivityPublisher {
   /** The newest payload submitted but not yet sent. */
   private pending: FleetActivityPayload | null = null;
   private pendingUrgent = false;
-  private flushTimer: NodeJS.Timeout | null = null;
+  private scheduledFlush: { timer: NodeJS.Timeout; dueAt: number } | null = null;
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private stopped = false;
 
@@ -176,9 +176,9 @@ export class FleetActivityPublisher {
       // available, not a missed one.
       this.pending = null;
       this.pendingUrgent = false;
-      if (this.flushTimer) {
-        clearTimeout(this.flushTimer);
-        this.flushTimer = null;
+      if (this.scheduledFlush) {
+        clearTimeout(this.scheduledFlush.timer);
+        this.scheduledFlush = null;
       }
       return;
     }
@@ -192,9 +192,9 @@ export class FleetActivityPublisher {
   /** Every timer released. Safe to call twice. */
   stop(): void {
     this.stopped = true;
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer);
-      this.flushTimer = null;
+    if (this.scheduledFlush) {
+      clearTimeout(this.scheduledFlush.timer);
+      this.scheduledFlush = null;
     }
     if (this.heartbeatTimer) {
       clearTimeout(this.heartbeatTimer);
@@ -204,25 +204,27 @@ export class FleetActivityPublisher {
   }
 
   private scheduleFlush(): void {
+    const now = this.now();
     const delay = nextPublishDelayMs({
-      now: this.now(),
+      now,
       lastSentAt: this.lastSentAt,
       urgent: this.pendingUrgent,
     });
+    const dueAt = now + delay;
 
-    // An urgent change arriving during a long window shortens it; the reverse
-    // never lengthens one, or a steady trickle of ambient updates could hold an
-    // urgent one back indefinitely.
-    if (this.flushTimer) {
-      if (!this.pendingUrgent) return;
-      clearTimeout(this.flushTimer);
+    // A newly urgent change can move the deadline forward. Later snapshots
+    // update what we send while the earliest deadline stays in place.
+    if (this.scheduledFlush) {
+      if (this.scheduledFlush.dueAt <= dueAt) return;
+      clearTimeout(this.scheduledFlush.timer);
     }
 
-    this.flushTimer = setTimeout(() => {
-      this.flushTimer = null;
+    const timer = setTimeout(() => {
+      this.scheduledFlush = null;
       void this.flush();
     }, delay);
-    this.flushTimer.unref?.();
+    this.scheduledFlush = { timer, dueAt };
+    timer.unref?.();
   }
 
   private async flush(): Promise<void> {
@@ -263,7 +265,7 @@ export class FleetActivityPublisher {
       if (this.stopped || !this.lastSent) return;
       // A real update is already queued, and it is strictly better news than a
       // repeat. Overwriting `pending` here would drop it.
-      if (this.pending || this.flushTimer) return;
+      if (this.pending || this.scheduledFlush) return;
       // Bypasses `submit`'s change check by construction -- the whole point is
       // that nothing changed. It still goes through `flush`, so the minimum
       // interval and the next heartbeat are both maintained from one place.

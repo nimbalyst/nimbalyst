@@ -25,14 +25,14 @@ export interface FilterableModel {
 }
 
 /**
- * Providers that are on before the user has touched anything in Settings.
+ * Providers this gate treats as on when their config has no `enabled` flag.
  *
- * Only `claude-code` (the SDK-backed Claude Agent) ships enabled — it is the
- * app's default agent and needs no configuration. Everything else, including
- * `claude-code-cli`, stays off until explicitly enabled. The CLI provider is
- * purely a preference for driving the terminal `claude` binary; a Claude
- * subscription works fine through the default agent, so it does not belong in
- * the picker for people who never asked for it.
+ * This is the fallback for an absent flag only, not the whole story of what
+ * ships enabled: OpenAI Codex is also on for new users, through the
+ * `ai.provider.openai-codex` default in shared/settings/keys.ts and the
+ * renderer's provider defaults. `claude-code-cli` stays off until explicitly
+ * enabled; it is purely a preference for driving the terminal `claude`
+ * binary, and a Claude subscription works through the default agent.
  */
 const DEFAULT_ENABLED_PROVIDERS: ReadonlySet<string> = new Set(['claude-code']);
 
@@ -48,9 +48,9 @@ const DEFAULT_ENABLED_PROVIDERS: ReadonlySet<string> = new Set(['claude-code']);
 const DETECTED_DEFAULT_PROVIDERS: ReadonlySet<string> = new Set([
   'grok-build',
   'cursor-agent',
-  // Gemini detects on the presence of the Antigravity app rather than on a
-  // sign-in probe; `headlessAgentAvailability.ts` explains why sign-in cannot
-  // be asked for cheaply. The `??` above still means an explicit toggle wins.
+  // Gemini detects on the presence of the Antigravity CLI rather than on a
+  // sign-in probe; see `headlessAgentAvailability.ts`. The `??` above still
+  // means an explicit toggle wins.
   'antigravity-gemini-agent',
 ]);
 

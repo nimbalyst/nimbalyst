@@ -9,6 +9,7 @@ import React from 'react';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { FEATURE_USAGE_KEYS } from '../../../shared/featureUsage';
 import type { TipDefinition } from '../types';
+import { TIP_BAND } from './bands';
 
 const ScheduleIcon = <MaterialSymbol icon="schedule" size={16} />;
 
@@ -21,11 +22,11 @@ export const wakeupTip: TipDefinition = {
     condition: (context) =>
       context.hasReachedCount(FEATURE_USAGE_KEYS.AI_PROMPT_SUBMITTED, 30),
     delay: 2000,
-    priority: 3,
+    priority: TIP_BAND.rotation,
   },
   content: {
     icon: ScheduleIcon,
     title: 'Let the agent page itself later',
-    body: 'Ask the agent to **schedule a wakeup** ("check the build in 5 minutes", "poll the PR every 30s") and it self-resumes -- no need to babysit a long-running task.',
+    body: 'Ask the agent to **schedule a wakeup** ("check the build in 10 minutes") and it resumes itself then, so you do not have to watch a long-running task. A session holds one wakeup at a time.',
   },
 };

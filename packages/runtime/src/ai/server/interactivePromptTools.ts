@@ -172,3 +172,17 @@ export function isBackgroundedToolAck(resultText: unknown): boolean {
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) return false;
   return BACKGROUNDED_TOOL_ACK.test(trimmed);
 }
+
+/**
+ * Confirmation cards the host raises itself, before it applies something an
+ * agent asked for (a change to another project's trust). They are drawn by the
+ * PromptForUserInput widget, but no agent tool call of that name exists, so the
+ * host writes the card's rows and every provider's transcript has to accept
+ * them. The id also marks a card that is only ever answered live: a late answer
+ * must not resume the agent as if it had been approved.
+ */
+export const HOST_CONFIRMATION_ID_PREFIX = 'host-confirm-';
+
+export function isHostConfirmationId(id: string | null | undefined): boolean {
+  return typeof id === 'string' && id.startsWith(HOST_CONFIRMATION_ID_PREFIX);
+}

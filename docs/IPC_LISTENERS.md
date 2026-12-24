@@ -84,8 +84,7 @@ DO NOT add component-level IPC subscriptions for these events. Use the existing 
 - **Session state** (`store/sessionStateListeners.ts`): `transcript:event`, `ai:message-logged`, `session:title-updated`, `ai:askUserQuestion(+Answered)`, `ai:sessionCancelled`, `ai:exitPlanModeConfirm(+Resolved)`, `ai:toolPermission(+Resolved)`, `ai:gitCommitProposal(+Resolved)`, `notification-clicked`, `sessions:sync-read-state`, `sessions:sync-draft-input`
 - **Session transcript** (`store/listeners/sessionTranscriptListeners.ts`): `ai:tokenUsageUpdated`, `ai:error`, `ai:streamResponse`, `ai:promptAdditions`, `ai:queuedPromptsReceived`
 - **Super loop** (`store/listeners/superLoopListeners.ts`): `super-loop:event`, `super-loop:iteration-prompt`, `ai:streamResponse`, `ai:error`
-- **Claude usage** (`store/listeners/claudeUsageListeners.ts`): `claude-usage:update`
-- **Codex usage** (`store/listeners/codexUsageListeners.ts`): `codex-usage:update`
+- **Provider usage meters** (`store/listeners/providerUsageListeners.ts`): `provider-usage:update` (Claude, Codex and Gemini; the snapshot carries its provider)
 - **File tree** (`store/listeners/fileTreeListeners.ts`): `workspace-file-tree-updated`
 - **Voice mode** (`store/listeners/voiceModeListeners.ts`): all `voice-mode:*` events
 - **Theme** (`store/listeners/themeListeners.ts`): `theme-change` -> `themeIdAtom`
@@ -129,8 +128,6 @@ packages/electron/src/renderer/store/
   listeners/
     aiCommandListeners.ts
     appCommandListeners.ts
-    claudeUsageListeners.ts
-    codexUsageListeners.ts
     dbMigrationListeners.ts
     fileChangeListeners.ts
     fileStateListeners.ts
@@ -141,6 +138,7 @@ packages/electron/src/renderer/store/
     notificationListeners.ts
     openAICodexAuthListeners.ts
     permissionListeners.ts
+    providerUsageListeners.ts
     sessionListListeners.ts
     sessionTranscriptListeners.ts
     soundListeners.ts

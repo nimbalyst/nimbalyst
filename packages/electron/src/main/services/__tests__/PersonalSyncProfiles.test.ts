@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -67,5 +68,32 @@ describe('personal sync profiles', () => {
 
     expect(updated.personalSyncProfiles?.['personal-a'].enabledProjects).toEqual(['/new']);
     expect(updated.personalSyncProfiles?.['personal-b'].enabledProjects).toEqual(['/b']);
+  });
+
+  it('keeps each account on its own project mode across a switch, and an old config stays selected', () => {
+    const migrated = migratePersonalSyncProfiles({
+      enabled: true, serverUrl: '', personalOrgId: 'personal-a', enabledProjects: ['/a'],
+    });
+    expect(migrated.personalSyncProfiles?.['personal-a'].projectMode).toBeUndefined();
+
+    const toB = switchPersonalSyncProfile({
+      enabled: true,
+      serverUrl: '',
+      personalOrgId: 'personal-a',
+      enabledProjects: [],
+      docSyncEnabledProjects: [],
+      projectMode: 'all',
+      excludedProjects: ['/secret'],
+      personalSyncProfiles: { 'personal-b': { enabledProjects: [], docSyncEnabledProjects: [] } },
+    }, { personalOrgId: 'personal-b' });
+    // B never chose a mode and has nothing selected: off, as before.
+    expect(toB.enabled).toBe(false);
+    expect(toB.projectMode).toBeUndefined();
+
+    const backToA = switchPersonalSyncProfile(toB, { personalOrgId: 'personal-a' });
+    expect(backToA.projectMode).toBe('all');
+    expect(backToA.excludedProjects).toEqual(['/secret']);
+    // All mode is on with an empty selection.
+    expect(backToA.enabled).toBe(true);
   });
 });

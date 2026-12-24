@@ -27,12 +27,13 @@ import { OpenCodeRawParser } from './parsers/OpenCodeRawParser';
 import { HeadlessAgentRawParser } from './parsers/HeadlessAgentRawParser';
 import { GeminiAntigravityRawParser } from './parsers/GeminiAntigravityRawParser';
 import { VoiceRawParser } from './parsers/VoiceRawParser';
+import { parseRawMessage } from './parsers/interactivePromptRows';
 import type {
   IRawMessageParser,
   ParseContext,
   CanonicalEventDescriptor,
 } from './parsers/IRawMessageParser';
-import { processDescriptor as processDescriptorShared, stampPromptSource } from './processDescriptor';
+import { processDescriptor as processDescriptorShared, stampDescriptorSources } from './processDescriptor';
 
 // ---------------------------------------------------------------------------
 // Dependencies (injected via interfaces)
@@ -340,12 +341,7 @@ export class TranscriptTransformer {
     // canonical subagent identities before the parser makes synchronous routing
     // decisions; an empty map would send child tools to the top-level transcript.
     if (afterId > 0) {
-      for (const event of await this.transcriptStore.getSessionEvents(sessionId, { eventTypes: ['subagent'] })) {
-        if (event.subagentId) {
-          subagentEventIds.set(event.subagentId, event.id);
-          toolEventIds.set(event.subagentId, event.id);
-        }
-      }
+      await this.restoreSubagents(this.transcriptStore, sessionId, toolEventIds, subagentEventIds);
     }
 
     const context: ParseContext = {
@@ -356,8 +352,8 @@ export class TranscriptTransformer {
         return false;
       },
       hasSubagent: (id: string) => subagentEventIds.has(id),
-      findByProviderToolCallId: (id: string) =>
-        this.transcriptStore.findByProviderToolCallId(id, sessionId),
+      findByProviderToolCallId: (id, order) =>
+        this.transcriptStore.findByProviderToolCallId(id, sessionId, order),
       findActiveToolCallByRawProviderId: (rawId: string) =>
         this.transcriptStore.findActiveToolCallByRawProviderId(rawId, sessionId),
     };
@@ -369,9 +365,9 @@ export class TranscriptTransformer {
       for await (const page of this.rawPagesFrom(sessionId, firstPage)) {
         for (const msg of page) {
           try {
-            const descriptors = await parser.parseMessage(msg, context);
+            const descriptors = await parseRawMessage(parser, msg, context);
+            stampDescriptorSources(descriptors, msg);
             for (const desc of descriptors) {
-              stampPromptSource(desc, msg);
               const event = await this.processDescriptor(
                 writer,
                 sessionId,
@@ -679,13 +675,16 @@ export class TranscriptTransformer {
     const subagentEventIds = new Map<string, number>();
     let eventsWritten = 0;
     let lastRawMessageId = 0;
+    if (isResume) {
+      await this.restoreSubagents(targetStore, sessionId, toolEventIds, subagentEventIds);
+    }
 
     const context: ParseContext = {
       sessionId,
       hasToolCall: (id: string) => toolEventIds.has(id),
       hasSubagent: (id: string) => subagentEventIds.has(id),
-      findByProviderToolCallId: (id: string) =>
-        targetStore.findByProviderToolCallId(id, sessionId),
+      findByProviderToolCallId: (id, order) =>
+        targetStore.findByProviderToolCallId(id, sessionId, order),
       findActiveToolCallByRawProviderId: (rawId: string) =>
         targetStore.findActiveToolCallByRawProviderId(rawId, sessionId),
     };
@@ -695,9 +694,9 @@ export class TranscriptTransformer {
     for await (const page of pages) {
       for (const msg of page) {
         try {
-          const descriptors = await parser.parseMessage(msg, context);
+          const descriptors = await parseRawMessage(parser, msg, context);
+          stampDescriptorSources(descriptors, msg);
           for (const desc of descriptors) {
-            stampPromptSource(desc, msg);
             const event = await this.processDescriptor(writer, sessionId, desc, toolEventIds, subagentEventIds, targetStore);
             if (event) {
               eventsWritten++;
@@ -715,6 +714,18 @@ export class TranscriptTransformer {
     this.rememberLastThinkingMessageId(sessionId, parser);
 
     return { lastRawMessageId, eventsWritten };
+  }
+
+  private async restoreSubagents(
+    store: ITranscriptEventStore, sessionId: string,
+    toolEventIds: Map<string, number>, subagentEventIds: Map<string, number>,
+  ): Promise<void> {
+    for (const event of await store.getSessionEvents(sessionId, { eventTypes: ['subagent'] })) {
+      if (event.subagentId) {
+        subagentEventIds.set(event.subagentId, event.id);
+        toolEventIds.set(event.subagentId, event.id);
+      }
+    }
   }
 
   private rememberLastThinkingMessageId(sessionId: string, parser: IRawMessageParser): void {

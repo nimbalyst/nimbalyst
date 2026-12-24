@@ -10,7 +10,7 @@
 // npm is run from the OS temp dir: inside this repo the root package.json's
 // devEngines (pnpm only) makes every npm command fail.
 //
-//   node scripts/npm-publish-status.mjs [cli|sdk] [--json]
+//   node scripts/npm-publish-status.mjs [cli|sdk|host] [--json]
 
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -25,6 +25,10 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
  * `watch` is everything the published files are built from; collab-client and
  * the runtime editor reach wiki-web through the prebuilt collab-bundle, so a
  * change there may not change wiki-web (it can over-report, never under-report).
+ * `publishedNames` is for a package published under another name than its
+ * workspace has. `generatedManifests` is for a package whose dependency versions
+ * are worked out when it is built: it returns the package.json a build would
+ * publish now, which is compared with the published one.
  */
 export const GROUPS = {
   cli: {
@@ -41,6 +45,29 @@ export const GROUPS = {
     workflow: 'publish-extension-sdk.yml',
     packages: ['packages/extension-sdk'],
     watch: ['packages/extension-sdk/src', 'packages/extension-sdk/package.json', 'packages/extension-sdk/README.md', 'packages/extension-sdk/CHANGELOG.md'],
+  },
+  // Built from the private workspace package by packages/node/scripts/build-package.mjs.
+  // publishedPackage.test.ts checks that every source file in the bundle is watched here.
+  // Its dependency versions come from pnpm-lock.yaml. Watching that file would report
+  // a publish for nearly every dependency change in the repository, so the
+  // versions themselves are compared.
+  host: {
+    workflow: 'publish-node.yml',
+    packages: ['packages/node'],
+    publishedNames: { 'packages/node': '@nimbalyst/agent-host' },
+    generatedManifests: {
+      'packages/node': async () => {
+        const { bundleHost, publishedManifest } = await import('../packages/node/scripts/build-package.mjs');
+        return publishedManifest(await bundleHost({ write: false }));
+      },
+    },
+    watch: [
+      'packages/node/src', 'packages/node/scripts/build-package.mjs', 'packages/node/package.json', 'packages/node/README.md',
+      'packages/node/*.example.json', 'packages/electron/src/main/database/sqlite/schemas', 'packages/collab-protocol/src',
+      'packages/runtime/package.json', 'packages/runtime/src/ai', 'packages/runtime/src/auth', 'packages/runtime/src/core',
+      'packages/runtime/src/electron', 'packages/runtime/src/host', 'packages/runtime/src/storage', 'packages/runtime/src/sync',
+      'packages/runtime/src/utils',
+    ],
   },
 };
 
@@ -73,9 +100,10 @@ function compareVersions(a, b) {
 
 /**
  * The release decision from the facts. `published` is the registry's latest
- * version or null; `changed` is whether anything watched moved since then.
+ * version or null; `changed` is whether anything watched moved since then, and
+ * `moved` is what `movedDependencies` found.
  */
-export function decide({ localVersions, published, changed }) {
+export function decide({ localVersions, published, changed, moved = [] }) {
   const versions = [...new Set(localVersions)];
   if (versions.length > 1) return { status: 'VERSIONS DIFFER', note: `the group must share one version; local has ${versions.join(', ')}` };
   const [local] = versions;
@@ -83,7 +111,17 @@ export function decide({ localVersions, published, changed }) {
   const order = compareVersions(local, published);
   if (order < 0) return { status: 'LOCAL BEHIND NPM', note: `local ${local} is older than published ${published}` };
   if (order > 0) return { status: 'publish (already bumped)', note: `local ${local}, npm ${published}` };
-  return changed ? { status: 'bump+publish', note: `${local} is published and the source changed since` } : { status: 'up to date', note: `${local}` };
+  const why = [changed && 'the source changed since', moved.length > 0 && `its dependencies moved since: ${moved.join(', ')}`].filter(Boolean);
+  return why.length > 0 ? { status: 'bump+publish', note: `${local} is published and ${why.join('; ')}` } : { status: 'up to date', note: `${local}` };
+}
+
+/** Dependencies, optional ones included, whose versions differ between the manifest a build would publish and the published one. */
+export function movedDependencies(generated, published) {
+  const now = { ...generated.dependencies, ...generated.optionalDependencies };
+  const then = { ...published.dependencies, ...published.optionalDependencies };
+  return [...new Set([...Object.keys(then), ...Object.keys(now)])].sort()
+    .filter((name) => now[name] !== then[name])
+    .map((name) => `${name} ${then[name] ?? 'absent'} to ${now[name] ?? 'absent'}`);
 }
 
 function baselineCommit(meta, version) {
@@ -96,12 +134,14 @@ function baselineCommit(meta, version) {
   return sha ? { sha, how: `last commit before the publish time (${at}), estimated` } : null;
 }
 
-export function groupStatus(key) {
+/** `view` stands in for the registry in tests. */
+export async function groupStatus(key, { view = npmView } = {}) {
   const group = GROUPS[key];
   const pkgs = group.packages.map((dir) => {
     const json = JSON.parse(readFileSync(path.join(REPO_ROOT, dir, 'package.json'), 'utf8'));
-    const meta = npmView(json.name);
-    return { dir, name: json.name, version: json.version, published: meta?.version ?? null, meta };
+    const name = group.publishedNames?.[dir] ?? json.name;
+    const meta = view(name);
+    return { dir, name, version: json.version, published: meta?.version ?? null, meta };
   });
   // The group's baseline: the oldest of its packages' last publishes, so nothing is missed.
   const lead = pkgs[0];
@@ -111,7 +151,12 @@ export function groupStatus(key) {
     : [];
   const uncommitted = (run('git', ['status', '--porcelain', '--', ...group.watch], { cwd: REPO_ROOT }) ?? '').split('\n').filter(Boolean);
   const published = pkgs.every((p) => p.published) ? pkgs.map((p) => p.published).sort(compareVersions)[0] : null;
-  const decision = decide({ localVersions: pkgs.map((p) => p.version), published, changed: commits.length > 0 || uncommitted.length > 0 });
+  const moved = [];
+  for (const { dir, published: isPublished, meta } of pkgs) {
+    const generate = group.generatedManifests?.[dir];
+    if (generate && isPublished) moved.push(...movedDependencies(await generate(), meta));
+  }
+  const decision = decide({ localVersions: pkgs.map((p) => p.version), published, changed: commits.length > 0 || uncommitted.length > 0, moved });
   return {
     group: key,
     workflow: group.workflow,
@@ -119,6 +164,7 @@ export function groupStatus(key) {
     baseline,
     commits,
     uncommitted,
+    moved,
     ...decision,
   };
 }
@@ -126,13 +172,13 @@ export function groupStatus(key) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   const keys = args.filter((a) => !a.startsWith('--'));
-  const results = (keys.length ? keys : Object.keys(GROUPS)).map((key) => {
+  const results = await Promise.all((keys.length ? keys : Object.keys(GROUPS)).map((key) => {
     if (!GROUPS[key]) {
       console.error(`Unknown group '${key}'. Known: ${Object.keys(GROUPS).join(', ')}`);
       process.exit(2);
     }
     return groupStatus(key);
-  });
+  }));
   if (args.includes('--json')) {
     console.log(JSON.stringify(results, null, 2));
   } else {
@@ -141,6 +187,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       for (const p of r.packages) console.log(`  ${p.name}  local ${p.local}  npm ${p.npm ?? '-'}`);
       if (r.baseline) console.log(`  baseline ${r.baseline.sha.slice(0, 9)} (${r.baseline.how})`);
       if (r.commits.length) console.log(`  ${r.commits.length} commit(s) since:\n    ${r.commits.slice(0, 30).join('\n    ')}${r.commits.length > 30 ? '\n    ...' : ''}`);
+      if (r.moved.length) console.log(`  dependency versions moved since:\n    ${r.moved.join('\n    ')}`);
       if (r.uncommitted.length) console.log(`  UNCOMMITTED:\n    ${r.uncommitted.join('\n    ')}`);
     }
   }

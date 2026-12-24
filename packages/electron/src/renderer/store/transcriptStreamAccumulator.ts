@@ -24,7 +24,7 @@
  * and `schedule` (`requestAnimationFrame`). Tests pass a manual scheduler.
  */
 
-import { TranscriptProjector } from '@nimbalyst/runtime/ai/server/transcript/TranscriptProjector';
+import { canJoinAssistantText, TranscriptProjector } from '@nimbalyst/runtime/ai/server/transcript/TranscriptProjector';
 import { latestTranscriptGeneration, preserveTranscriptMessageIdentity, reconcileTranscriptMessages, warnOnDuplicateUserPrompt } from './transcriptReconciliation';
 import type {
   TranscriptViewMessage,
@@ -50,8 +50,13 @@ export const TRANSCRIPT_REBUILD_HOLD_LIMIT_MS = 60_000;
 
 interface SessionState {
   transcriptGeneration?: number;
+  /** A bulk announcement can precede both the new snapshot and the first live event. */
+  announcedGeneration?: number;
   /** The atom array last seen; differs from our own publication only on snapshot loads. */
   observedSnapshot?: TranscriptViewMessage[];
+  /** Snapshot row at the boundary with the live stream. */
+  snapshotTail?: TranscriptViewMessage;
+  joinedTail?: boolean;
   /** Newest generation among the rows in the atom. */
   snapshotGeneration?: number;
   /** Canonical rows in the atom. */
@@ -101,6 +106,8 @@ export interface AccumulatorOptions {
    * persisted transcript, and later events re-enter here.
    */
   isSessionTracked?: (sessionId: string) => boolean;
+  /** A recent snapshot can stay resident after the last viewer leaves. */
+  isSessionViewed?: (sessionId: string) => boolean;
   /**
    * Reload the session's snapshot into the atom. Called once when a rebuild
    * starts being held, since some writers (external CLI ingest, rows written
@@ -132,7 +139,7 @@ export class TranscriptStreamAccumulator {
     const eventGeneration = latestTranscriptGeneration([event]);
     if (state.transcriptGeneration !== undefined &&
         (eventGeneration === undefined || eventGeneration < state.transcriptGeneration)) return;
-    this.acceptGeneration(state, eventGeneration);
+    this.acceptGeneration(event.sessionId, state, eventGeneration);
     const existing = state.eventsById.get(event.id);
 
     if (existing && this.canPatchInPlace(existing, event)) {
@@ -140,7 +147,8 @@ export class TranscriptStreamAccumulator {
       // Patch the cached projected message and do not mark a rebuild.
       state.eventsById.set(event.id, event);
       const idx = state.messageIndexById.get(event.id);
-      if (idx !== undefined && state.currentMessages[idx]?.id === event.id) {
+      if (idx !== undefined && state.currentMessages[idx]?.id === event.id &&
+          (state.currentMessages[idx].textParts?.length ?? 1) <= 1) {
         // Replace, don't mutate: transcript rows are memoized on message
         // identity, and the published array must change for the atom to fire.
         if (!state.patchedSinceFlush) {
@@ -178,8 +186,12 @@ export class TranscriptStreamAccumulator {
   expectSnapshot(sessionId: string, generation: number): void {
     if (this.opts.isSessionTracked && !this.opts.isSessionTracked(sessionId)) return;
     const state = this.ensureSession(sessionId);
+    // A quiet session may have a snapshot but no live events yet.
+    state.announcedGeneration ??= latestTranscriptGeneration(this.opts.readDbMessages(sessionId));
+    this.noteGeneration(sessionId, state, generation);
     state.snapshotRequestedFor = generation;
     state.eventsById.clear();
+    state.joinedTail = false;
     state.currentMessages = [];
     state.messageIndexById.clear();
     state.needsRebuild = true;
@@ -288,9 +300,15 @@ export class TranscriptStreamAccumulator {
     const snapshot = this.opts.readDbMessages(sessionId);
     if (snapshot !== state.observedSnapshot) {
       state.observedSnapshot = snapshot;
+      // A reload can extend a joined reply and add more rows after it.
+      const tail = state.snapshotTail;
+      const updated = state.joinedTail && tail ? snapshot.find(row =>
+        row.id === tail.id && row.transcriptGeneration === tail.transcriptGeneration) : undefined;
+      state.snapshotTail = updated ?? snapshot[snapshot.length - 1];
+      state.joinedTail = !!updated;
       state.snapshotGeneration = latestTranscriptGeneration(snapshot);
       state.snapshotCanonicalCount = countCanonical(snapshot);
-      this.acceptGeneration(state, state.snapshotGeneration);
+      this.acceptGeneration(sessionId, state, state.snapshotGeneration);
       state.needsRebuild = true;
     }
     return snapshot;
@@ -315,10 +333,21 @@ export class TranscriptStreamAccumulator {
       state.liveMessageCount < state.snapshotCanonicalCount;
   }
 
-  private acceptGeneration(state: SessionState, generation: number | undefined): void {
+  private noteGeneration(sessionId: string, state: SessionState, generation: number | undefined): void {
+    const previous = state.announcedGeneration;
+    if (generation === undefined || generation <= (previous ?? 0)) return;
+    state.announcedGeneration = generation;
+    if (previous !== undefined && (this.opts.isSessionViewed?.(sessionId) ?? true)) {
+      console.info(`[TranscriptStream] generation changed sessionId=${sessionId} from=${previous} to=${generation}`);
+    }
+  }
+
+  private acceptGeneration(sessionId: string, state: SessionState, generation: number | undefined): void {
     if (generation === undefined || generation <= (state.transcriptGeneration ?? 0)) return;
+    this.noteGeneration(sessionId, state, generation);
     state.transcriptGeneration = generation;
     state.eventsById.clear();
+    state.joinedTail = false;
     state.currentMessages = [];
     state.messageIndexById.clear();
     state.needsRebuild = true;
@@ -327,13 +356,37 @@ export class TranscriptStreamAccumulator {
   private rebuild(sessionId: string, state: SessionState): void {
     const dbMessages = this.observeSnapshot(sessionId, state);
     const events = Array.from(state.eventsById.values()).sort((a, b) => a.sequence - b.sequence || a.id - b.id);
-    const liveMessages = TranscriptProjector.project(events).messages;
-    state.liveMessageCount = liveMessages.length;
     // Filter even when the current generation has no live events yet: a late
     // snapshot must never resurrect the retired generation in the atom.
     const current = dbMessages.filter(message => message.id < 0 ||
       state.transcriptGeneration === undefined || message.transcriptGeneration === state.transcriptGeneration);
-    const merged = reconcileTranscriptMessages(current, liveMessages, { stream: true });
+    const liveMessages = TranscriptProjector.project(events, current).messages;
+    state.liveMessageCount = liveMessages.length;
+    const tail = state.snapshotTail;
+    if (tail && !tail.subagentId && tail.transcriptGeneration === state.transcriptGeneration &&
+        !state.eventsById.has(tail.id)) {
+      // Borrowed agent cards can precede the first new top-level row.
+      const first = liveMessages.findIndex(row => row.sequence > tail.sequence);
+      const next = liveMessages[first];
+      if (next && canJoinAssistantText(tail, next)) {
+        state.joinedTail = true;
+        liveMessages[first] = joinLeadText(tail, next);
+      }
+    }
+    // An older partial publication may have surfaced children before the
+    // parent was available. Drop only rows now represented inside a card.
+    const nestedIds = new Set<number>();
+    function collectChildren(message: TranscriptViewMessage) {
+      for (const child of message.subagent?.childEvents ?? []) {
+        nestedIds.add(child.id);
+        collectChildren(child);
+      }
+    }
+    liveMessages.forEach(collectChildren);
+    const merged = reconcileTranscriptMessages(
+      nestedIds.size ? current.filter(row => !nestedIds.has(row.id)) : current,
+      liveMessages, { stream: true },
+    );
     // Compare against the atom, not our last emission: a reload may have
     // inserted the same rows since, and those are the objects on screen.
     state.currentMessages = preserveTranscriptMessageIdentity(dbMessages, merged);
@@ -369,6 +422,27 @@ export class TranscriptStreamAccumulator {
 
     return true;
   }
+}
+
+// Snapshot and live projections can overlap. Replace an event in its original
+// position instead of appending it again, even when several fragments overlap.
+function joinLeadText(tail: TranscriptViewMessage, next: TranscriptViewMessage): TranscriptViewMessage {
+  const parts = new Map<number, string>();
+  for (const row of [tail, next]) {
+    const text = row.text ?? '';
+    let offset = 0;
+    for (const { id, length } of row.textParts ?? [{ id: row.id, length: text.length }]) {
+      const fragment = text.slice(offset, offset + length);
+      // A queued callback can also predate a longer snapshot of the same event.
+      if (!parts.get(id)?.startsWith(fragment)) parts.set(id, fragment);
+      offset += length;
+    }
+  }
+  return {
+    ...tail,
+    text: [...parts.values()].join(''),
+    textParts: Array.from(parts, ([id, text]) => ({ id, length: text.length })),
+  };
 }
 
 /** Messages main projected from canonical events, as opposed to optimistic local input. */

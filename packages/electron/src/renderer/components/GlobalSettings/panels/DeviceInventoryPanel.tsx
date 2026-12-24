@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { MaterialSymbol } from "@nimbalyst/runtime/ui/icons/MaterialSymbol";
 import type {
   PersonalSyncDevice,
   PersonalSyncDevicesResult,
@@ -14,13 +15,22 @@ export function DeviceInventoryPanel({
   enabled,
   headerAction,
   beforeList,
+  disclosure,
 }: {
   enabled: boolean;
-  /** Rendered at the right of the section header (Mobile App: "Pair another device"). */
+  /** Rendered at the right of the section header (Mobile App: "Pair another device"). Visible collapsed too. */
   headerAction?: ReactNode;
   /** Rendered between the header and the device rows. */
   beforeList?: ReactNode;
+  /**
+   * Makes the section collapsible behind a "Devices (N)" heading. Collapsed,
+   * only the heading, `headerAction` and a load error show; the list keeps
+   * loading so the count is current. The host owns `open` so its header
+   * action can expand the section.
+   */
+  disclosure?: { open: boolean; onOpenChange(open: boolean): void };
 }) {
+  const bodyId = useId();
   const [result, setResult] = useState<PersonalSyncDevicesResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -89,10 +99,28 @@ export function DeviceInventoryPanel({
       (d) => selected.has(d.deviceId) && !d.isOnline && !d.inventoryHidden
     )
     .map((d) => d.deviceId);
+  const open = disclosure?.open ?? true;
   return (
     <section className="device-inventory-panel" data-testid="device-inventory-panel">
       <div className="mb-2.5 flex items-center gap-2">
-        <h4 className="m-0 flex-1 text-[15px] font-semibold text-nim">Devices</h4>
+        {disclosure ? (
+          <h4 className="m-0 flex-1 text-[15px] font-semibold text-nim">
+            <button
+              type="button"
+              className="device-inventory-disclosure flex items-center gap-1 border-none bg-transparent p-0 text-[15px] font-semibold text-nim hover:text-[var(--nim-primary)]"
+              aria-expanded={open}
+              aria-controls={bodyId}
+              onClick={() => disclosure.onOpenChange(!open)}
+              data-testid="device-inventory-disclosure"
+            >
+              <MaterialSymbol icon={open ? "expand_more" : "chevron_right"} size={18} />
+              Devices{enabled && result?.success ? ` (${devices.length})` : ""}
+            </button>
+          </h4>
+        ) : (
+          <h4 className="m-0 flex-1 text-[15px] font-semibold text-nim">Devices</h4>
+        )}
+        {open && (<>
         <button
           className="rounded border border-nim bg-transparent px-2 py-0.5 text-[11px] text-nim-muted hover:bg-nim-hover hover:text-nim"
           disabled={busy || !enabled}
@@ -109,14 +137,17 @@ export function DeviceInventoryPanel({
             Hide selected
           </button>
         )}
+        </>)}
         {headerAction}
       </div>
-      {beforeList}
       {error && (
         <p role="alert" className="text-nim-error text-[12px] select-text">
           {error}
         </p>
       )}
+      {open && (
+      <div id={bodyId} className="device-inventory-body">
+      {beforeList}
       {!enabled && (
         <p className="text-nim-muted text-[12px]">
           Choose at least one project for your phone to see paired devices.
@@ -158,6 +189,8 @@ export function DeviceInventoryPanel({
         Restoring app data from a backup or moving it to another volume registers
         a new computer.
       </p>
+      </div>
+      )}
     </section>
   );
 }

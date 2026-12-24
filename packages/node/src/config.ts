@@ -22,9 +22,9 @@ export interface NodeConfig {
   databasePath: string;
 
   /**
-   * Directory holding the numbered schema migrations. Defaults to the copy
-   * inside `packages/electron`, which is the only place they exist today --
-   * see `resolveSchemaDir` for why that is a finding and not a design.
+   * Directory holding the numbered schema migrations. Defaults to the copy in
+   * the published package, or the one inside `packages/electron` in a checkout;
+   * see `resolveSchemaDir`.
    */
   schemaDir?: string;
 
@@ -76,6 +76,16 @@ export interface NodeConfig {
    * container, where `/workspace` does not exist.
    */
   checkoutRoot?: string;
+
+  /** Read by `host` only. */
+  relay?: {
+    /**
+     * For developing the relay: the one origin `host` accepts besides `https`
+     * ones, on this machine only, e.g. `http://127.0.0.1:8787`. Setting it
+     * turns nothing on.
+     */
+    developerOrigin?: string;
+  };
 }
 
 /**

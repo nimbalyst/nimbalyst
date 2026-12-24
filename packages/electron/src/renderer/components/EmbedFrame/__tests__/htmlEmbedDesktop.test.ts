@@ -55,6 +55,15 @@ describe('isWorkspaceHtmlEmbed', () => {
 
   it('leaves mockups, web URLs and shared documents to their own renderers', () => {
     expect(isWorkspaceHtmlEmbed('screen.mockup.html', '/ws/Home.md')).toBe(false);
+    expect(isWorkspaceHtmlEmbed('queue.dashboard.html', '/ws/Home.md')).toBe(false);
+    // A literal # or ? in the file name is written percent-encoded in a link; a real fragment is not part of the name.
+    expect(isWorkspaceHtmlEmbed('Queue%2342.dashboard.html', '/ws/Home.md')).toBe(false);
+    expect(isWorkspaceHtmlEmbed('Queue%3F42.dashboard.html', '/ws/Home.md')).toBe(false);
+    expect(isWorkspaceHtmlEmbed('queue.dashboard.html#top', '/ws/Home.md')).toBe(false);
+    expect(isWorkspaceHtmlEmbed('queue.dashboard%2Ehtml', '/ws/Home.md')).toBe(false);
+    expect(isWorkspaceHtmlEmbed('queue%2Edashboard.html', '/ws/Home.md')).toBe(false);
+    expect(isWorkspaceHtmlEmbed('Notes%231.html#top', '/ws/Home.md')).toBe(true);
+    expect(isWorkspaceHtmlEmbed('../Queue.DASHBOARD.HTML#top', '/ws/docs/Home.md')).toBe(false);
     expect(isWorkspaceHtmlEmbed('https://example.com/map.html', '/ws/Home.md')).toBe(false);
     expect(isWorkspaceHtmlEmbed('map.html', 'collab://org/org-1/doc/doc-1')).toBe(false);
     expect(isWorkspaceHtmlEmbed('map.excalidraw', '/ws/Home.md')).toBe(false);

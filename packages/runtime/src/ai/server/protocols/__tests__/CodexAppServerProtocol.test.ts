@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import approvalCaptures from './fixtures/codexAppServerApprovals.captured.json';
+import questionCaptures from './fixtures/codexAppServerQuestions.captured.json';
 
 // IMPORTANT: mock `node:child_process` BEFORE importing the protocol so the
 // module under test picks up the stub.
@@ -344,6 +345,342 @@ describe('CodexAppServerProtocol', () => {
     // The tree terminator owns shutdown now. Closing stdin here would race the
     // detached taskkill process and could erase its root before traversal.
     expect(child.stdin.writableEnded).toBe(false);
+  });
+
+  describe('host questions and environment', () => {
+    async function started(host?: CodexAppServerHostBindings, raw: Record<string, unknown> = {}) {
+      const protocol = new CodexAppServerProtocol(host ? { host } : {});
+      const creating = protocol.createSession({ workspacePath: '/tmp/ws', raw: { nimbalystSessionId: 'nim-1', ...raw } });
+      child.emitLine({ id: (await nextWrittenMatching(child, 'initialize')).id, result: {} });
+      child.emitLine({ id: (await nextWrittenMatching(child, 'thread/start')).id, result: { thread: { id: 'thread-1' } } });
+      return { protocol, session: await creating };
+    }
+    const captured = questionCaptures as Record<string, { frames: any[] }>;
+    const asyncItem = captured['codex-0.177.1-async-question-sleeping'].frames[0];
+
+    it('without host bindings answers requestUserInput with null and ignores async questions, as before', async () => {
+      const { protocol, session } = await started();
+      const [request] = captured['codex-0.177.1-request-user-input-schema'].frames;
+      child.emitLine(request);
+      const response = await nextResponseFor(child, request.id);
+      expect(response.result).toBeNull();
+      child.emitLine(asyncItem);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(child.writtenLines.some((line: any) => line.method === 'turn/steer')).toBe(false);
+      protocol.cleanupSession(session);
+    });
+
+    it('hands a captured async question to the host and steers the answer into the asking turn', async () => {
+      const seen: any[] = [];
+      const { protocol, session } = await started({ onAsyncUserQuestions: (event, context) => seen.push({ event, context }) });
+      child.emitLine(asyncItem);
+      await vi.waitFor(() => expect(seen).toHaveLength(1));
+      const { event, context } = seen[0];
+      expect(event).toEqual({
+        threadId: asyncItem.params.threadId, turnId: asyncItem.params.turnId, itemId: asyncItem.params.item.id,
+        text: 'Red or blue?\n- Red\n- Blue', questions: [{ title: 'Red or blue?', options: ['Red', 'Blue'] }],
+      });
+      expect(context.nimbalystSessionId).toBe('nim-1');
+      const pending = context.steer('Blue');
+      const steer = await nextWrittenMatching(child, 'turn/steer');
+      expect(steer.params).toEqual({ threadId: event.threadId, expectedTurnId: event.turnId, input: [{ type: 'text', text: 'Blue' }] });
+      child.emitLine({ id: steer.id, result: { turnId: event.turnId } });
+      await expect(pending).resolves.toEqual({ delivered: true });
+      // A refusal (the turn is gone) applies nothing.
+      const refused = context.steer('Blue');
+      await vi.waitFor(() => expect(child.writtenLines.filter((line: any) => line.method === 'turn/steer')).toHaveLength(2));
+      const secondRequest = child.writtenLines.filter((line: any) => line.method === 'turn/steer')[1] as any;
+      child.emitLine({ id: secondRequest.id, error: { code: -32600, message: 'no active turn to steer' } });
+      await expect(refused).resolves.toEqual({ delivered: false });
+      // A message that is not an async question is not one.
+      child.emitLine({ method: 'item/completed', params: { threadId: 'thread-1', turnId: 't', item: { type: 'agentMessage', id: 'm', text: 'hi', delivery: null, questions: null } } });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(seen).toHaveLength(1);
+      protocol.cleanupSession(session);
+    });
+
+    it('gives requestUserInput its JSON-RPC id and the child exit to the host binding', async () => {
+      const contexts: any[] = [];
+      let release!: (value: unknown) => void;
+      const { protocol, session } = await started({
+        handleToolUserInput: (_params, request) => { contexts.push(request); return new Promise((r) => { release = r; }); },
+      });
+      const [request] = captured['codex-0.177.1-request-user-input-schema'].frames;
+      child.emitLine(request);
+      await vi.waitFor(() => expect(contexts).toHaveLength(1));
+      expect(contexts[0].rpcId).toBe(7);
+      const exited = vi.fn();
+      contexts[0].onExit(exited);
+      release({ answers: { color: { answers: ['Blue'] } } });
+      expect((await nextResponseFor(child, 7)).result).toEqual({ answers: { color: { answers: ['Blue'] } } });
+      protocol.cleanupSession(session);
+      expect(exited).toHaveBeenCalledTimes(1);
+      const late = vi.fn();
+      contexts[0].onExit(late);
+      expect(late).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts the child from only the host environment when it is exclusive, and from this process otherwise', async () => {
+      process.env.E15_PROBE_SHOULD_NOT_LEAK = 'leak';
+      try {
+        const host = await started(undefined, { codexEnv: { HOME: '/home/me', PATH: '/usr/bin' }, codexEnvExclusive: true });
+        expect(spawnMock.mock.calls[0][2].env).toEqual({ HOME: '/home/me', PATH: '/usr/bin' });
+        host.protocol.cleanupSession(host.session);
+        child = new FakeChildProcess();
+        spawnMock.mockReturnValue(child);
+        const desktop = await started(undefined, { codexEnv: { HOME: '/home/me' } });
+        expect(spawnMock.mock.calls[1][2].env.E15_PROBE_SHOULD_NOT_LEAK).toBe('leak');
+        expect(spawnMock.mock.calls[1][2].env.HOME).toBe('/home/me');
+        desktop.protocol.cleanupSession(desktop.session);
+      } finally {
+        delete process.env.E15_PROBE_SHOULD_NOT_LEAK;
+      }
+    });
+  });
+
+  describe('host questions through the real broker', () => {
+    // The real host broker and store over a temporary SQLite file, the real
+    // JSON-RPC client and protocol, and the real adapter. Each competing event
+    // is injected while Codex's steer reply is held, then the reply is released.
+    let dir: string;
+    let db: any;
+    beforeEach(async () => {
+      const { mkdtempSync } = await import('node:fs');
+      const { tmpdir } = await import('node:os');
+      const path = await import('node:path');
+      const { openDatabase } = await import('../../../../../../node/src/db/openDatabase');
+      dir = mkdtempSync(path.join(tmpdir(), 'codex-broker-'));
+      db = openDatabase(path.join(dir, 'host.db')).db;
+      db.prepare(`INSERT INTO ai_sessions (id, provider) VALUES ('session-1', 'openai-codex')`).run();
+    });
+    afterEach(async () => {
+      db.close();
+      (await import('node:fs')).rmSync(dir, { recursive: true, force: true });
+    });
+
+    const captured = questionCaptures as Record<string, { frames: any[] }>;
+    const asyncItem = captured['codex-0.177.1-async-question-sleeping'].frames[0];
+    const turnId = asyncItem.params.turnId as string;
+    const steers = () => child.writtenLines.filter((line: any) => line.method === 'turn/steer') as any[];
+    const rowState = (id: string) => (db.prepare('SELECT state FROM host_decisions WHERE decision_id = ?').get(id) as { state: string }).state;
+    const answer = (decisionId: string, answerId: string, text = 'Blue') => ({ sessionId: 'session-1', decisionId, answerId, answer: { type: 'answer', value: { answers: { 'Red or blue?': text } } } as any });
+
+    async function asked() {
+      const { DecisionBroker } = await import('../../../../../../node/src/serve/decisionBroker');
+      const { DecisionStore } = await import('../../../../../../node/src/serve/decisionStore');
+      const { createCodexHostDecisionBindings } = await import('../../providers/codex/codexHostDecisions');
+      const broker = new DecisionBroker({ store: new DecisionStore(db), log: () => {} });
+      const sink = broker.sinkForTurn('session-1', 'prompt-1');
+      const host = createCodexHostDecisionBindings({ getSink: () => sink, generation: 'g1', live: new Set() });
+      const protocol = new CodexAppServerProtocol({ host });
+      const creating = protocol.createSession({ workspacePath: '/tmp/ws', raw: { nimbalystSessionId: 'session-1' } });
+      child.emitLine({ id: (await nextWrittenMatching(child, 'initialize')).id, result: {} });
+      child.emitLine({ id: (await nextWrittenMatching(child, 'thread/start')).id, result: { thread: { id: asyncItem.params.threadId } } });
+      const session = await creating;
+      const opened = new Promise<string>((resolve) => {
+        const off = broker.subscribe((change) => { if (change.state === 'open') { off(); resolve(change.decisionId); } });
+      });
+      child.emitLine(asyncItem);
+      const decisionId = await opened;
+      return { broker, protocol, session, decisionId };
+    }
+
+    it('held steer reply vs turn end, a second answer and finishTurn: one send, applied once, durable', async () => {
+      const { broker, protocol, session, decisionId } = await asked();
+      const first = broker.answerDecision(answer(decisionId, 'a1'));
+      await vi.waitFor(() => expect(steers()).toHaveLength(1));
+      // While the reply is held: the turn ends, a second answer and the turn's teardown arrive.
+      child.emitLine({ method: 'turn/completed', params: { threadId: asyncItem.params.threadId, turn: { id: turnId, status: 'completed' } } });
+      const second = broker.answerDecision(answer(decisionId, 'a2', 'Red'));
+      const finished = broker.finishTurn('session-1', 'prompt-1');
+      await new Promise((r) => setTimeout(r, 20));
+      expect(rowState(decisionId)).toBe('delivering');
+      child.emitLine({ id: steers()[0].id, result: { turnId } });
+      expect(await first).toMatchObject({ ok: true, outcome: 'applied', state: 'answered', answerId: 'a1' });
+      expect(await second).toMatchObject({ ok: false, code: 'answerInFlight', retry: 'afterState' });
+      await finished;
+      expect(rowState(decisionId)).toBe('answered');
+      // The second answer's retry, once the first is recorded, is not applied and sends nothing.
+      expect(await broker.answerDecision(answer(decisionId, 'a2', 'Red'))).toMatchObject({ ok: false });
+      expect(steers()).toHaveLength(1);
+      expect(steers()[0].params).toEqual({ threadId: asyncItem.params.threadId, expectedTurnId: turnId, input: [{ type: 'text', text: 'Blue' }] });
+      protocol.cleanupSession(session);
+    });
+
+    it.each([
+      ['a reply naming another turn', { result: { turnId: 'some-other-turn' } }],
+      ['a reply with no turn id', { result: {} }],
+      ['a reply that is not an object', { result: null }],
+    ])('%s is recorded unknown, never applied, after one send', async (_label, reply) => {
+      const { broker, protocol, session, decisionId } = await asked();
+      const first = broker.answerDecision(answer(decisionId, 'a1'));
+      await vi.waitFor(() => expect(steers()).toHaveLength(1));
+      child.emitLine({ id: steers()[0].id, ...reply });
+      expect(await first).toMatchObject({ ok: true, outcome: 'appliedUnknown', state: 'unknown' });
+      await broker.finishTurn('session-1', 'prompt-1');
+      expect(rowState(decisionId)).toBe('unknown');
+      expect(steers()).toHaveLength(1);
+      protocol.cleanupSession(session);
+    });
+
+    it('a steer that could not be written is not delivered: no send, and the decision closes cancelled', async () => {
+      const { broker, protocol, session, decisionId } = await asked();
+      child.stdin.destroy();
+      const result = await broker.answerDecision(answer(decisionId, 'a1'));
+      expect(result).toMatchObject({ ok: false, code: 'decisionClosed', state: 'cancelled', retry: 'never' });
+      await broker.finishTurn('session-1', 'prompt-1');
+      expect(rowState(decisionId)).toBe('cancelled');
+      expect(steers()).toHaveLength(0);
+      protocol.cleanupSession(session);
+    });
+  });
+
+  describe('turn/steer', () => {
+    async function runningTurn(sessionId = 's1') {
+      const protocol = new CodexAppServerProtocol();
+      const creating = protocol.createSession({ workspacePath: '/tmp/ws' });
+      child.emitLine({ id: (await nextWrittenMatching(child, 'initialize')).id, result: {} });
+      child.emitLine({ id: (await nextWrittenMatching(child, 'thread/start')).id, result: { thread: { id: 'root' } } });
+      const session = await creating;
+      const controller = new AbortController();
+      const stream = protocol.sendMessage(session, { content: 'start', sessionId, abortSignal: controller.signal })[Symbol.asyncIterator]();
+      const first = stream.next();
+      const request = await nextWrittenMatching(child, 'turn/start');
+      const steer = () => protocol.steerCurrentTurn(session, 'use v2');
+      await expect(steer()).resolves.toEqual({ delivered: false });
+      child.emitLine({ id: request.id, result: { turn: { id: 'one' } } });
+      const notify = (method: string, item?: object, turnId = 'one') =>
+        child.emitLine({ method, params: { threadId: 'root', turnId, item } });
+      notify('turn/started');
+      await first;
+      const close = async () => {
+        await stream.return?.();
+        protocol.cleanupSession(session);
+      };
+      return { steer, notify, controller, close, compact: () => protocol.compactSession(session) };
+    }
+
+    it('targets the original turn once, even if completion races the acknowledgement', async () => {
+      const { steer, notify, close } = await runningTurn();
+      notify('turn/completed', undefined, 'other');
+      const pending = steer();
+      const request = await nextWrittenMatching(child, 'turn/steer');
+      expect(request.params).toEqual({
+        threadId: 'root', expectedTurnId: 'one', input: [{ type: 'text', text: 'use v2' }],
+      });
+      notify('turn/completed');
+      await expect(steer()).resolves.toEqual({ delivered: false });
+      child.emitLine({ id: request.id, result: { turnId: 'one' } });
+      await expect(pending).resolves.toEqual({ delivered: true });
+      expect(child.writtenLines.map((line: any) => line.method).filter(m => m?.startsWith('turn/')))
+        .toEqual(['turn/start', 'turn/steer']);
+      await close();
+    });
+
+    // Codex rust-v0.177.1 turn_steer_inner returns invalid_request without data.
+    it.each([
+      'no active turn to steer',
+      'expected active turn id `one` but found `two`',
+    ])('allows queue fallback on a server refusal: %s', async message => {
+      const { steer, close } = await runningTurn();
+      const pending = steer();
+      const request = await nextWrittenMatching(child, 'turn/steer');
+      child.emitLine({ id: request.id, error: { code: -32600, message } });
+      await expect(pending).resolves.toEqual({ delivered: false });
+      expect(child.writtenLines.filter((line: any) => line.method === 'turn/steer')).toHaveLength(1);
+      await close();
+    });
+
+    it('pauses steering during compaction and stops it immediately on abort', async () => {
+      const { steer, notify, controller, close } = await runningTurn();
+      notify('item/started', { type: 'contextCompaction', id: 'compact' });
+      await expect(steer()).resolves.toEqual({ delivered: false });
+      notify('item/completed', { type: 'contextCompaction', id: 'compact' });
+      const pending = steer();
+      const request = await nextWrittenMatching(child, 'turn/steer');
+      child.emitLine({ id: request.id, result: { turnId: 'one' } });
+      await expect(pending).resolves.toEqual({ delivered: true });
+      controller.abort();
+      await expect(steer()).resolves.toEqual({ delivered: false });
+      expect(child.writtenLines.filter((line: any) => line.method === 'turn/steer')).toHaveLength(1);
+      await close();
+    });
+
+    it('does not target a separate explicit compact turn', async () => {
+      const { steer, close, compact } = await runningTurn();
+      const pending = compact();
+      const request = await nextWrittenMatching(child, 'thread/compact/start');
+      await expect(steer()).resolves.toEqual({ delivered: false });
+      child.emitLine({ id: request.id, result: {} });
+      await pending;
+      await expect(steer()).resolves.toEqual({ delivered: false });
+      await close();
+    });
+
+    it('never steers an internal naming turn without a session id', async () => {
+      const { steer, close } = await runningTurn('');
+      await expect(steer()).resolves.toEqual({ delivered: false });
+      expect(child.writtenLines.some((line: any) => line.method === 'turn/steer')).toBe(false);
+      await close();
+    });
+
+    it.each(['closed client', 'destroyed stdin'])('allows queue fallback before any write: %s', async failure => {
+      const { steer, close } = await runningTurn();
+      vi.useFakeTimers();
+      try {
+        const timers = vi.getTimerCount();
+        if (failure === 'closed client') child.kill();
+        else child.stdin.destroy();
+        const write = vi.spyOn(child.stdin, 'write');
+        await expect(steer()).resolves.toEqual({ delivered: false });
+        expect(write).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(timers);
+      } finally {
+        vi.useRealTimers();
+        await close();
+      }
+    });
+
+    it.each(['partial', 'complete'])('does not authorize a retry when write throws after a %s transfer', async transfer => {
+      const { steer, close } = await runningTurn();
+      const received = vi.fn();
+      child.stdin.on('data', received);
+      const write = child.stdin.write.bind(child.stdin);
+      vi.spyOn(child.stdin, 'write').mockImplementationOnce((chunk: string | Uint8Array) => {
+        write(transfer === 'partial' ? chunk.slice(0, 10) : chunk);
+        // Even the same message as the preflight failure is not proof of non-delivery.
+        throw new Error('[CodexAppServer] child stdin is unavailable');
+      });
+      vi.useFakeTimers();
+      try {
+        const timers = vi.getTimerCount();
+        await expect(steer()).rejects.toThrow(/stdin/);
+        expect(received).toHaveBeenCalledTimes(1);
+        expect(child.writtenLines.filter((line: any) => line.method === 'turn/steer'))
+          .toHaveLength(transfer === 'complete' ? 1 : 0);
+        expect(vi.getTimerCount()).toBe(timers);
+      } finally {
+        vi.useRealTimers();
+        await close();
+      }
+    });
+
+    it.each(['timeout', 'exit', 'wrong turn', 'malformed', 'internal error'])('does not authorize a retry after %s', async failure => {
+      const { steer, close } = await runningTurn();
+      vi.useFakeTimers();
+      try {
+        const pending = expect(steer()).rejects.toThrow();
+        const request = await nextWrittenMatching(child, 'turn/steer');
+        if (failure === 'timeout') await vi.advanceTimersByTimeAsync(5000);
+        else if (failure === 'exit') child.kill();
+        else if (failure === 'internal error') child.emitLine({ id: request.id, error: { code: -32603, message: 'internal' } });
+        else child.emitLine({ id: request.id, result: failure === 'malformed' ? {} : { turnId: 'two' } });
+        await pending;
+      } finally {
+        vi.useRealTimers();
+        await close();
+      }
+    });
   });
 
   it('streams agentMessage deltas as text events and emits complete on turn/completed', async () => {
@@ -1162,6 +1499,36 @@ describe('CodexAppServerProtocol', () => {
       },
     });
 
+    protocol.cleanupSession(session);
+  });
+
+  it('applies Fast and Standard to single turns and lets Config inherit on the same thread', async () => {
+    const protocol = new CodexAppServerProtocol();
+    const sessionPromise = protocol.createSession({ workspacePath: '/tmp/ws' });
+    const init = await nextWrittenMatching(child, 'initialize');
+    child.emitLine({ id: init.id, result: { codexHome: '/fake', platformFamily: 'unix', platformOs: 'macos', userAgent: 'fake/0' } });
+    const start = await nextWrittenMatching(child, 'thread/start');
+    expect(start.params).not.toHaveProperty('serviceTier');
+    child.emitLine({ id: start.id, result: { thread: { id: 't-speed' } } });
+    const session = await sessionPromise;
+
+    for (const tier of ['priority', 'default', undefined] as const) {
+      child.writtenLines.length = 0;
+      const turnId = tier ?? 'config';
+      const collect = (async () => {
+        for await (const _ of protocol.sendMessage(session, { content: turnId, serviceTierForTurn: tier })) {
+          // Drain this turn before reusing the thread.
+        }
+      })();
+      const request = await nextWrittenMatching(child, 'turn/start');
+      expect(request.params).toHaveProperty('threadId', 't-speed');
+      expect(request.params).not.toHaveProperty('serviceTier');
+      if (tier) expect(request.params).toHaveProperty('serviceTierForTurn', tier);
+      else expect(request.params).not.toHaveProperty('serviceTierForTurn');
+      child.emitLine({ id: request.id, result: { turn: { id: turnId, items: [], status: 'inProgress' } } });
+      child.emitLine({ method: 'turn/completed', params: { threadId: 't-speed', turn: { id: turnId, status: 'completed' } } });
+      await collect;
+    }
     protocol.cleanupSession(session);
   });
 

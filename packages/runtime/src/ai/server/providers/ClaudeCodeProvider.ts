@@ -4,6 +4,10 @@
  */
 
 import { query, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import { ClaudeMcpAppCapture, mcpAppRecords, type McpAppRecord, type McpAppServer } from './claudeCode/mcpAppCapture';
+import { cancelMcpAppActions, McpAppApproval, mcpAppActionsForSession, supportsMcpAppTools, type McpAppActionPipe, type McpAppDispatchPolicy, type McpAppSessionActions, type McpAppToolCall } from './claudeCode/mcpAppActions';
+import { CLAUDE_QUERY_EXIT_GRACE_MS, openMcpAppControlQuery } from './claudeCode/mcpAppControlQuery';
+import { MCP_APP_CONTROL_PERMISSION_PREFIX } from '../permissions/permissionPromptPolicy';
 
 // Query interface not properly exported by SDK, so we define it inline
 interface Query extends AsyncGenerator<SDKMessage, void> {
@@ -12,20 +16,21 @@ interface Query extends AsyncGenerator<SDKMessage, void> {
   setModel(model?: string): Promise<void>;
   streamInput(stream: AsyncIterable<any>): Promise<void>;
   mcpServerStatus(): Promise<McpServerStatusInfo[]>;
+  readMcpResource: ReturnType<typeof query>['readMcpResource'];
   reconnectMcpServer(serverName: string): Promise<void>;
   /** Close the query and terminate the underlying CLI subprocess. */
   close(): void;
 }
 
 /** MCP server status as reported by the SDK */
-export interface McpServerStatusInfo {
+export interface McpServerStatusInfo extends McpAppServer {
   name: string;
   status: 'connected' | 'failed' | 'needs-auth' | 'pending' | 'disabled';
   error?: string;
   /** project | user | local | claudeai | managed */
   scope?: string;
   serverInfo?: { name: string; version: string };
-  tools?: { name: string; description?: string }[];
+  tools?: { name: string; description?: string; _meta?: Record<string, unknown> }[];
 }
 import { parse as parseShellCommand } from 'shell-quote';
 import { randomUUID } from 'crypto';
@@ -40,21 +45,17 @@ import {
   AIModel,
   PermissionRequestContent,
   PermissionResponseContent,
-  CLAUDE_CODE_VARIANTS,
-  ModelIdentifier,
   resolveClaudeCodeModelVariant,
 } from '../types';
 import {
-  CLAUDE_CODE_VARIANT_VERSIONS,
-  CLAUDE_CODE_MODEL_LABELS,
-  CLAUDE_CODE_VARIANTS_WITH_1M,
   CLAUDE_CODE_SAFE_FALLBACK_MODEL,
-  baseContextWindowForVariant,
 } from '../../modelConstants';
+import { buildClaudeAgentModelRows } from './claudeCode/claudeAgentModelRows';
 import { withClaudeCustomModels } from '../../claudeCustomModels';
 import type { InterruptTurnResult, SteerTurnResult } from '../AIProvider';
 import { isBedrockToolSearchError } from '../utils/errorDetection';
 import { AgentMessagesRepository } from '../../../storage/repositories/AgentMessagesRepository';
+import { AISessionsRepository } from '../../../storage/repositories/AISessionsRepository';
 import { TranscriptMigrationRepository } from '../../../storage/repositories/TranscriptMigrationRepository';
 import { TeammateManager, type TeammateToLeadMessage } from './TeammateManager';
 import path from 'path';
@@ -94,6 +95,12 @@ import {
   pollForAskUserQuestionResponse,
   type PendingAskUserQuestionEntry,
 } from './claudeCode/askUserQuestion';
+import {
+  handleAskUserQuestionViaSink,
+  handleExitPlanModeViaSink,
+  type ClaudeLiveDecision,
+} from './claudeCode/decisionSinkAdapter';
+import type { DecisionSink } from '../decisionSink';
 
 import {
   resolveImmediateToolDecision as resolveImmediateToolDecisionHelper,
@@ -106,7 +113,7 @@ import {
   type ToolPermissionOptions,
 } from './claudeCode/toolAuthorization';
 import { ClaudeCodeDeps, type HistoryManagerPort, type LateAnswerLoader } from './claudeCode/dependencyInjection';
-import { resolvePermissionMode, type PromptStreamController } from './claudeCode/sdkOptionsBuilder';
+import { buildSdkOptions, resolvePermissionMode, type PromptStreamController } from './claudeCode/sdkOptionsBuilder';
 import { resolveEffectiveSessionMode } from './claudeCode/resolveEffectiveSessionMode';
 import { resolveClaudeConfigDir } from './claudeCode/claudeConfigDir';
 import {
@@ -166,7 +173,7 @@ import {
 import { normalizeStructuredContextUsage } from '../utils/contextUsage';
 import { createTurnState } from './claudeCode/turnState';
 import { blockingUsageLimit, rateLimitMarker, usageLimitSystemMessage } from './claudeCode/usageLimit';
-import { buildTurnQuery, prepareTurnAttachments, resolveTurnPaths } from './claudeCode/turnPrologue';
+import { buildTurnQuery, loadClaudeQueryEnvironment, prepareTurnAttachments, resolveTurnPaths } from './claudeCode/turnPrologue';
 import { buildTurnCompleteUsage, finishTurn, handleTurnError, type TurnEpilogueHost } from './claudeCode/turnEpilogue';
 import { fromDbBoolean } from '../../../core/dbBoolean';
 import { agentToolActivity } from '../agentToolActivity';
@@ -180,8 +187,8 @@ import { exitPlanModeDenialReason, type ExitPlanModeResponse } from '../../exitP
  * https://github.com/anthropics/claude-agent-sdk-typescript/blob/main/CHANGELOG.md
  * https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md
  */
-// CLAUDE_CODE_VARIANT_VERSIONS and CLAUDE_CODE_MODEL_LABELS now live in
-// `modelConstants.ts` so the renderer can share them — see comment there.
+// The model list comes from the Agent SDK (`claudeAgentModelCatalog.ts`); the
+// static fallback tables live in `modelConstants.ts`.
 
 export interface ScheduleWakeupRequest {
   sessionId: string;
@@ -516,12 +523,17 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     workspacePath: string,
     sessionId: string | undefined,
     permissionsPath: string | undefined,
-    isTeammateSession: boolean
+    isTeammateSession: boolean,
+    controlMode?: 'planning' | 'agent' | 'auto',
+    approval?: McpAppApproval,
   ): AgentToolHooks {
     return new AgentToolHooks({
       workspacePath: workspacePath,
       sessionId,
-      emit: this.emit.bind(this),
+      emit: (event, data) => this.emit(event, data),
+      controlOnlyPermission: !!controlMode,
+      isMcpAppApproval: (tool, id) => approval?.matches(tool, id) === true,
+      waitForMcpAppApproval: (tool, id) => approval?.wait(tool, id),
       logAgentMessage: this.logAgentMessage.bind(this),
       logSecurity: this.logSecurity.bind(this),
       trustChecker: BaseAgentProvider.trustChecker || undefined,
@@ -529,13 +541,13 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       localAllowRuleChecker: ClaudeCodeDeps.claudeLocalAllowRuleChecker || undefined,
       // `priority: 'next'` lets the CLI fold the message into the running turn
       // beside the blocked call's result instead of waiting for the turn to end.
-      sendApprovalToModel: (text) => this.promptController?.push({
+      sendApprovalToModel: controlMode ? undefined : (text) => this.promptController?.push({
         type: 'user',
         message: { role: 'user', content: text },
         parent_tool_use_id: null,
         priority: 'next',
       }) ?? false,
-      getCurrentMode: () => this.currentMode,
+      getCurrentMode: () => controlMode ?? this.currentMode,
       setCurrentMode: (mode) => { this.currentMode = mode; },
       getPendingExitPlanModeConfirmations: () => this.pendingExitPlanModeConfirmations,
       getSessionApprovedPatterns: () => this.permissions.sessionApprovedPatterns,
@@ -560,9 +572,89 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   // When Claude calls AskUserQuestion, we block until the UI provides answers via IPC
   private pendingAskUserQuestions: Map<string, PendingAskUserQuestionEntry> = new Map();
 
+  // Host decision sink. Null on every desktop: AskUserQuestion and ExitPlanMode
+  // then use the waiter maps above, unchanged. When a host installs a sink, those
+  // two tools raise a handle through it instead and the host owns the record.
+  private decisionSink: DecisionSink | null = null;
+  // A headless host's per-turn stop latch, read once at the last step before a
+  // turn's query is created or delivered. Null on every desktop.
+  private hostTurnSignal: AbortSignal | null = null;
+  private readonly liveDecisions = new Set<ClaudeLiveDecision>();
+  private readonly decisionGeneration = `claude-code:${randomUUID()}`;
+
   // Protocol capabilities from the latest system/init frame. Empty on CLIs that
   // predate the field, so feature-gated behavior stays off for them.
   private cliCapabilities: ReadonlySet<string> = new Set();
+  private readonly mcpAppCaptures = new WeakMap<Query, ClaudeMcpAppCapture>();
+  private readonly mcpAppPipes = new WeakMap<Query, McpAppActionPipe>();
+  private readonly queryExit = new WeakMap<Query, () => Promise<void>>();
+  private mcpAppSessionId?: string;
+  private mcpAppToolsAvailable = false;
+  private mcpAppExecutable?: string;
+
+  supportsMcpAppTools(): boolean {
+    return this.mcpAppToolsAvailable;
+  }
+
+  async callAppTool(record: McpAppRecord, input: McpAppToolCall, assertCurrent: () => void, frameSignal: AbortSignal) {
+    const check = () => {
+      assertCurrent();
+      if (record.sessionId !== this.mcpAppSessionId || !this.mcpAppToolsAvailable) {
+        throw new Error('MCP App tool calls are unavailable for this session');
+      }
+    };
+    const sessionId = record.sessionId;
+    return mcpAppActionsForSession(sessionId).call(record, input, check, async () => {
+      const session = await AISessionsRepository.get(sessionId);
+      check();
+      const project = session?.workspacePath;
+      if (session?.provider !== 'claude-code' || session.isArchived || !project ||
+          (session.worktreeProjectPath || project) !== record.workspacePath) {
+        throw new Error('This Claude Code session is unavailable');
+      }
+      const workspacePath = session.worktreePath || project;
+      const trust = BaseAgentProvider.trustChecker?.(record.workspacePath);
+      const paths = resolveTurnPaths({
+        workspacePath, trustChecker: trust ? () => trust : null,
+        documentContext: { mode: session.mode, permissionsPath: record.workspacePath, mcpConfigWorkspacePath: record.workspacePath },
+      });
+      const isMetaAgent = session.agentRole === 'meta-agent';
+      const permissionMode = resolvePermissionMode(paths.currentMode);
+      const key = JSON.stringify([workspacePath, permissionMode, isMetaAgent, trust?.trusted, trust?.mode]);
+      const start: McpAppDispatchPolicy['start'] = async (signal, attach) => {
+        const environment = await loadClaudeQueryEnvironment();
+        signal.throwIfAborted();
+        check();
+        const approval = new McpAppApproval();
+        const built = await buildSdkOptions({
+          resolveModelVariant: () => this.resolveModelVariant(),
+          getMcpServersSnapshot: params => this.mcpConfigService.getMcpServersConfig(params),
+          createCanUseToolHandler: (id, path, permissionsPath) =>
+            this.createCanUseToolHandler(id, path, permissionsPath, undefined, permissionMode, true, approval),
+          toolHooksService: this.createToolHooksService(workspacePath, sessionId, paths.permissionsPath, false, paths.currentMode, approval),
+          // Keep the lead's saved launch context for its teammates.
+          teammateManager: { resolveTeamContext: id => this.teammateManager.resolveTeamContext(id) },
+          sessions: this.sessions,
+          config: this.config,
+          abortController: new AbortController(),
+        }, {
+          ...environment, workspacePath, sessionId, message: '', systemPrompt: '', currentMode: paths.currentMode,
+          imageContentBlocks: [], documentContentBlocks: [], isMetaAgent, controlOnly: true,
+          permissionsPath: paths.permissionsPath, mcpConfigWorkspacePath: paths.mcpConfigWorkspacePath,
+        });
+        signal.throwIfAborted();
+        check();
+        // The originating stream supplied the catalog capability. A different
+        // executable has not established that contract with the host.
+        if (built.options.pathToClaudeCodeExecutable !== this.mcpAppExecutable) {
+          throw new Error('The Claude Code executable changed since this app opened');
+        }
+        const pipe = await openMcpAppControlQuery(built, signal, attach);
+        return { ...pipe, approval };
+      };
+      return { key, start };
+    }, frameSignal);
+  }
 
   static readonly DEFAULT_MODEL = ClaudeCodeDeps.DEFAULT_MODEL;
 
@@ -698,13 +790,32 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     workspacePath?: string,
     attachments?: any[]
   ): AsyncIterableIterator<StreamChunk> {
-    const startTime = Date.now();
-
-    // CRITICAL: Capture hidden mode flag at START and reset immediately
-    // This prevents race conditions when concurrent sendMessage calls overlap
-    // (e.g., auto-context /context command running while a queued prompt fires)
+    // The host's stop latch for this turn; undefined on every desktop.
+    const hostSignal = this.hostTurnSignal ?? undefined;
+    // Capture before waiting on the control process. The flag is shared with
+    // any overlapping calls to sendMessage.
     const hideMessages = this.markMessagesAsHidden;
     this.markMessagesAsHidden = false;
+    const stopCount = this.stopCount;
+    const normal = sessionId ? mcpAppActionsForSession(sessionId).beginNormal() : undefined;
+    try {
+      if (normal?.ready) await normal.ready;
+      if (this.stopCount !== stopCount) return;
+      yield* this.sendMessageTurn(message, documentContext, sessionId, messages, workspacePath, attachments, hideMessages, normal, hostSignal);
+    } finally {
+      normal?.end();
+    }
+  }
+
+  private async *sendMessageTurn(
+    message: string, documentContext: DocumentContext | undefined, sessionId: string | undefined,
+    messages: any[] | undefined, workspacePath: string | undefined, attachments: any[] | undefined,
+    hideMessages: boolean,
+    normal: ReturnType<McpAppSessionActions['beginNormal']> | undefined,
+    hostSignal?: AbortSignal,
+  ): AsyncIterableIterator<StreamChunk> {
+    const startTime = Date.now();
+
     this.resetStreamClosedTurnState();
 
     // Everything this turn mutates and later reads lives in one object passed by
@@ -719,6 +830,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       workspacePath,
       trustChecker: BaseAgentProvider.trustChecker,
     });
+    const appApproval = new McpAppApproval();
+    const launchTrust = paths.pathForTrust ? BaseAgentProvider.trustChecker?.(paths.pathForTrust) : undefined;
     this.currentMode = paths.currentMode;
     this.requestedMode = paths.currentMode;
     this.pathForTrust = paths.pathForTrust;
@@ -757,7 +870,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       // The live process was spawned with this controller and these hooks.
       this.abortController = adopted.abortController ?? new AbortController();
       this.toolHooksService = adopted.toolHooksService
-        ?? this.createToolHooksService(workspacePath!, sessionId, paths.permissionsPath, false);
+        ?? this.createToolHooksService(workspacePath!, sessionId, paths.permissionsPath, false, undefined, appApproval);
     } else {
       // Abort any existing request before starting a new one
       if (this.abortController) {
@@ -779,7 +892,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         workspacePath!,
         sessionId,
         paths.permissionsPath,
-        false
+        false,
+        undefined,
+        appApproval,
       );
     }
 
@@ -787,6 +902,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     // it no longer owns the provider's live fields.
     const turnController = this.abortController;
     let turnQuery: Query | null = null;
+    let mcpAppCapture: ClaudeMcpAppCapture | undefined;
     // The grace timer belongs to this turn too: once superseded it must neither
     // outlive the turn nor end the newer turn's prompt stream.
     let turnPromptController: PromptStreamController | null = null;
@@ -813,6 +929,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         promptController: builtPromptController,
         transcriptAdapter,
         queryStartTime,
+        isMetaAgent,
       } = await buildTurnQuery(
         {
           getAgentRole: (sid) => this.getAgentRole(sid),
@@ -833,7 +950,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           logAgentMessage: (...args) => this.logAgentMessage(...args),
           resolveModelVariant: () => this.resolveModelVariant(),
           getMcpServersSnapshot: (o) => this.getMcpServersSnapshot(o),
-          createCanUseToolHandler: (sid, wp, pp) => this.createCanUseToolHandler(sid, wp, pp),
+          createCanUseToolHandler: (sid, wp, pp) => this.createCanUseToolHandler(sid, wp, pp, undefined, undefined, false, appApproval),
           toolHooksService: this.toolHooksService!,
           teammateManager: this.teammateManager,
           sessions: this.sessions,
@@ -859,6 +976,14 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         builtPromptController.end('superseded');
         return;
       }
+      // The host stopped this turn during preparation, when there was no query
+      // to interrupt. Nothing is awaited between this check and a fresh query
+      // below; an adopted query awaits the built prompt first, so
+      // `deliverToAdoptedQuery` checks the same signal again before it pushes.
+      if (hostSignal?.aborted) {
+        builtPromptController.end('stopped');
+        return;
+      }
       turnPromptController = adopted ? adopted.promptController : builtPromptController;
 
       const queryCallStart = Date.now();
@@ -871,22 +996,53 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       if (bindUuid) console.log(`[CLAUDE-CODE] DRAIN_HANDOFF: a background task settled during the drain; this turn starts at the CLI's reply to message ${bindUuid}`);
       if (takesCliTurn) console.log(`[CLAUDE-CODE] DRAIN_HANDOFF: the wake turn reads the CLI's own turn about the settled task(s); it sends the wake only if the CLI reports idle without starting one${this.cliSessionState.seen ? '' : ` (this CLI sends no state reports: falling back to ${CLI_TURN_START_MS}ms of silence)`}`);
       const delivered = adopted
-        ? await this.deliverToAdoptedQuery(adopted, promptInput, builtPromptController, bindUuid, !takesCliTurn)
+        ? await this.deliverToAdoptedQuery(adopted, promptInput, builtPromptController, bindUuid, !takesCliTurn, hostSignal)
         : null;
+      // Stopped while the follow-up was being read: nothing was pushed.
+      if (delivered?.stopped) return;
       // Held back until the CLI shows it starts no turn of its own.
       let unsentWake: Parameters<PromptStreamController['push']>[0] | null = delivered?.unsent ?? null;
       // A fresh CLI process has reported nothing yet.
       if (!adopted) this.cliSessionState = { seen: false, afterNotification: null };
+      // The pinned SDK forwards these observers to its default spawner.
+      // Keep its stderr capture and shutdown behavior on normal turns.
+      const exit = normal && !delivered ? Promise.withResolvers<void>() : undefined;
+      let spawned = false;
+      const queryOptions = exit ? {
+        ...options,
+        onProcessSpawned: () => { spawned = true; },
+        onProcessExit: () => exit.resolve(),
+      } : options;
       const leadQuery: AsyncIterable<any> = delivered
         ? delivered.query
         : query({
           prompt: promptInput as any,
-          options
+          options: queryOptions,
         });
       if (!adopted) this.liveQueryModelVariant = this.resolveModelVariant();
 
       this.leadQuery = leadQuery as unknown as Query;
       turnQuery = this.leadQuery;
+      if (exit) this.queryExit.set(turnQuery, async () => {
+        // The SDK can drop undeclared observers. Missing spawn notification is
+        // not proof of exit, so hold the lease for the existing exit grace.
+        if (!spawned) {
+          await new Promise<void>(resolve => { setTimeout(resolve, CLAUDE_QUERY_EXIT_GRACE_MS).unref(); });
+        }
+        if (spawned) await exit.promise;
+      });
+      const adoptedPipe = this.mcpAppPipes.get(turnQuery);
+      if (adoptedPipe) normal?.use(adoptedPipe);
+      if (sessionId && workspacePath && !hideMessages && typeof turnQuery.readMcpResource === 'function') {
+        this.mcpAppSessionId = sessionId;
+        mcpAppCapture = this.mcpAppCaptures.get(turnQuery);
+        if (!mcpAppCapture) {
+          mcpAppCapture = new ClaudeMcpAppCapture(mcpAppRecords, {
+            sessionId, workspacePath: documentContext?.worktreeProjectPath || workspacePath,
+          }, turnQuery, async () => (await AISessionsRepository.get(sessionId))?.isArchived !== true);
+          this.mcpAppCaptures.set(turnQuery, mcpAppCapture);
+        }
+      }
       this.adoptionPending = false;
       ClaudeCodeProvider.streamingInstances.add(this);
       this.teammateIdleMessagePending = false;
@@ -1339,6 +1495,21 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           // auth_status, rate_limit_event): the live dispatch loop above already
           // reacted to them, and the persistent reparse path (ClaudeCodeRawParser)
           // ignores them, so persisting just inflates ai_agent_messages + sync churn.
+          if (!turnController?.signal.aborted && (!beforeOwnReply || (chunk?.type === 'system' && chunk.subtype === 'init'))) {
+            if (chunk?.type === 'system' && chunk.subtype === 'init' && turnQuery) {
+              const capabilities: string[] = Array.isArray(chunk.capabilities) ? chunk.capabilities : [];
+              const pipe = this.mcpAppPipes.get(turnQuery) ?? {
+                query: turnQuery, capabilities, approval: appApproval, signal: turnController?.signal,
+                policyKey: () => resolvePermissionMode(this.currentMode) === options.permissionMode
+                  ? JSON.stringify([options.cwd, options.permissionMode, isMetaAgent, launchTrust?.trusted, launchTrust?.mode]) : '',
+              };
+              this.mcpAppPipes.set(turnQuery, pipe);
+              normal?.use(pipe);
+              this.mcpAppToolsAvailable = capabilities.includes('mcp_tool_ui_meta_v1') && supportsMcpAppTools(pipe);
+              this.mcpAppExecutable = options.pathToClaudeCodeExecutable;
+            }
+            mcpAppCapture?.observe(chunk);
+          }
           if (sessionId && !isTransientClaudeCodeChunk(chunk)) {
             // Two storage passes, both on clones -- the live dispatch loop below
             // still uses the untouched `chunk`:
@@ -1983,6 +2154,16 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         return;
       }
     } finally {
+      const handingOff = this.drainExitCause === 'handoff' && this.drainHandoff && !this.drainHandoff.cancelled;
+      if (!handingOff && mcpAppCapture) {
+        if (turnController?.signal.aborted || this.drainExitCause === 'aborted' || this.drainExitCause === 'iterator-error' ||
+            (this.abortController !== null && this.abortController !== turnController)) {
+          mcpAppCapture.abort();
+        } else {
+          const savedPendingApps = mcpAppCapture.finishTurn();
+          if (savedPendingApps) await savedPendingApps;
+        }
+      }
       if (this.drainExitCause === 'handoff' && this.drainHandoff && !this.drainHandoff.cancelled) {
         this.releaseToFollowUpTurn(this.drainHandoff, sessionId);
       } else if (this.abortController !== null && this.abortController !== turnController) {
@@ -2003,6 +2184,11 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         // starts its own query and aborts this one.
         if (this.drainExitCause === 'handoff') this.drainExitCause = 'aborted';
         this.endTurn(sessionId, hideMessages);
+      }
+      if (turnQuery) {
+        // The SDK iterator can fail before it terminates its child. Retain
+        // the normal lease until the OS acknowledges exit, even on errors.
+        normal?.end(this.queryExit.get(turnQuery)?.());
       }
     }
   }
@@ -2115,6 +2301,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
   }
 
   abort(): void {
+    if (this.mcpAppSessionId) cancelMcpAppActions(this.mcpAppSessionId);
+    if (this.leadQuery) this.mcpAppCaptures.get(this.leadQuery)?.abort();
     if (!this.abortIsTurnlessInterrupt) this.stopCount++;
     console.log('[CLAUDE-CODE] Abort called, abortController:', this.abortController ? 'exists' : 'NULL');
     this.streamClosedRetryCount = 0;
@@ -2659,6 +2847,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
    */
   destroy(): void {
     console.log('[CLAUDE-CODE] Destroying provider');
+    if (this.mcpAppSessionId) mcpAppRecords.revokeSession(this.mcpAppSessionId);
 
     // Clean up permission service
     if (this.permissionService) {
@@ -2930,8 +3119,16 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     builtPromptController: PromptStreamController,
     uuid: string | null,
     send: boolean,
-  ): Promise<{ query: AsyncIterable<any>; unsent: Parameters<PromptStreamController['push']>[0] | null }> {
+    /** The host's stop latch; undefined on every desktop, where this check never fires. */
+    hostSignal?: AbortSignal,
+  ): Promise<{ query: AsyncIterable<any>; unsent: Parameters<PromptStreamController['push']>[0] | null; stopped?: true }> {
     const { value: followUp } = await promptInput[Symbol.asyncIterator]().next();
+    // The host stopped the turn while the follow-up was being read. Nothing is
+    // awaited between this check and the push below.
+    if (hostSignal?.aborted) {
+      builtPromptController.end('stopped');
+      return { query: adopted.query as unknown as AsyncIterable<any>, unsent: null, stopped: true };
+    }
     builtPromptController.end('adopted-live-query');
     if (send) {
       if (followUp && uuid) followUp.uuid = uuid;
@@ -3014,6 +3211,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
 
   private hasPendingUserInteraction(): boolean {
     return this.pendingExitPlanModeConfirmations.size > 0
+      || this.liveDecisions.size > 0
       || this.pendingAskUserQuestions.size > 0
       || this.permissions.pendingToolPermissions.size > 0
       || (this.permissionService?.hasPendingPermissions() ?? false);
@@ -3327,7 +3525,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     }
 
     try {
-      const statuses: McpServerStatusInfo[] = await q.mcpServerStatus();
+      const statuses: McpServerStatusInfo[] = await (this.mcpAppCaptures.get(q)?.refreshStatuses() ?? q.mcpServerStatus());
+      if (q !== this.mcpQuery) return;
+      if (this.mcpAppSessionId) mcpAppRecords.reconcileServers(this.mcpAppSessionId, statuses);
       const changes: McpServerStatusInfo[] = [];
 
       for (const server of statuses) {
@@ -3382,6 +3582,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       throw new Error('No active session to reconnect MCP server');
     }
     console.log(`[CLAUDE-CODE] Reconnecting MCP server: ${serverName}`);
+    if (this.mcpAppSessionId) mcpAppRecords.revokeServer(serverName, this.mcpAppSessionId);
     await q.reconnectMcpServer(serverName);
     // Re-check statuses immediately after reconnect attempt
     await this.checkMcpServerStatuses();
@@ -3468,8 +3669,14 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     input: any,
     options: { signal: AbortSignal; toolUseID?: string },
   ): Promise<{ behavior: 'allow' | 'deny'; updatedInput?: any; message?: string }> {
-    // If not in planning mode, allow immediately (no confirmation needed)
-    if (this.currentMode !== 'planning') {
+    // If not in planning mode, allow immediately (no confirmation needed).
+    // Not on a host: the CLI enters plan mode for EnterPlanMode without calling
+    // canUseTool, so `currentMode` can still read agent here, and it refuses
+    // ExitPlanMode outside plan mode before asking. On a host this ask is the
+    // proof the CLI is planning, and the plan goes to the person: a host allows
+    // every tool, but questions and plan approvals still reach whoever is
+    // connected. The desktop path is unchanged.
+    if (this.currentMode !== 'planning' && !this.decisionSink) {
       return { behavior: 'allow', updatedInput: input };
     }
 
@@ -3479,6 +3686,20 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         behavior: 'deny',
         message: 'ExitPlanMode requires the planFilePath argument. Try ExitPlanMode again and include the fully qualified plan file path.',
       };
+    }
+
+    if (this.decisionSink) {
+      return handleExitPlanModeViaSink(
+        {
+          sink: this.decisionSink,
+          liveDecisions: this.liveDecisions,
+          sessionId,
+          generation: this.decisionGeneration,
+          flushBeforeRaise: () => this.flushPendingWritesNow(),
+          onApproved: () => { this.currentMode = 'agent'; },
+        },
+        { input, signal: options.signal, toolUseID: options.toolUseID },
+      );
     }
 
     const requestId = options.toolUseID || `exit-plan-${sessionId}-${Date.now()}`;
@@ -3629,6 +3850,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       pending.reject(new Error('Request aborted'));
     }
     this.pendingExitPlanModeConfirmations.clear();
+    this.closeLiveDecisions('exitPlanMode');
   }
 
   /**
@@ -3700,6 +3922,31 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       pending.reject(new Error('Request aborted'));
     }
     this.pendingAskUserQuestions.clear();
+    this.closeLiveDecisions('askUserQuestion');
+  }
+
+  /**
+   * Install the host's decision sink for this provider's turns, or remove it
+   * with null. Only a host calls this; with no sink every path is the desktop's.
+   */
+  public setDecisionSink(sink: DecisionSink | null): void {
+    this.decisionSink = sink;
+  }
+
+  /**
+   * Install the host's stop signal for the turns this provider starts, or
+   * remove it with null. A turn whose signal has aborted by the time its query
+   * would be created starts none. Only a host calls this.
+   */
+  public setHostTurnSignal(signal: AbortSignal | null): void {
+    this.hostTurnSignal = signal;
+  }
+
+  /** Abort and teardown close sink-raised decisions the way they reject the waiter maps. */
+  private closeLiveDecisions(kind: 'askUserQuestion' | 'exitPlanMode'): void {
+    for (const live of [...this.liveDecisions]) {
+      if (live.handle.kind === kind) live.close({ reason: 'aborted' });
+    }
   }
 
   /**
@@ -3809,6 +4056,21 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         });
       }
     });
+  }
+
+  /** An app approval owns one checked call even when it shares the normal turn's pipe. */
+  public cancelMcpAppToolPermission(requestId: string, error: Error, sessionId: string): boolean {
+    if (!requestId.startsWith(MCP_APP_CONTROL_PERMISSION_PREFIX)) return false;
+    const cancelledInService = this.permissionService?.rejectPermission(requestId, error);
+    const cancelledInMixin = this.permissions.pendingToolPermissions.has(requestId);
+    this.permissions.rejectToolPermission(requestId, error);
+    // The auto-denied hook records its own cancellation. Other approval
+    // cards need the normal terminal record so they stay closed on reload.
+    if ((cancelledInService || cancelledInMixin) && requestId.startsWith(`${MCP_APP_CONTROL_PERMISSION_PREFIX}tool-`)) {
+      void this.logAgentMessage(sessionId, 'claude-code', 'output', this.createPermissionCancellationMessage(requestId))
+        .catch(err => console.error('[CLAUDE-CODE] Failed to persist app permission cancellation:', err));
+    }
+    return true;
   }
 
   /**
@@ -3965,7 +4227,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     workspacePath?: string,
     permissionsPath?: string,
     teammateName?: string,
-    queryPermissionMode?: 'plan' | 'auto' | 'default'
+    queryPermissionMode?: 'plan' | 'auto' | 'default',
+    controlOnly = false,
+    approval?: McpAppApproval,
   ) {
     // Use permissionsPath for trust checks (parent project for worktrees), workspacePath for everything else
     const pathForTrust = permissionsPath || workspacePath;
@@ -3979,8 +4243,11 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       input: any,
       options: ToolPermissionOptions,
       warnings?: string[]
-    ) => (this.permissionService && sessionId && workspacePath)
-      ? this.handleToolPermissionWithService(
+    ) => {
+      const appPermission = controlOnly || approval?.matches(toolName, options.toolUseID) === true;
+      const beginApprovalWait = () => approval?.wait(toolName, options.toolUseID);
+      return (this.permissionService && sessionId && workspacePath)
+        ? this.handleToolPermissionWithService(
           toolName,
           input,
           options,
@@ -3989,9 +4256,12 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
           permissionsPath,
           teammateName,
           warnings,
-          isAutoModeQuery()
+          isAutoModeQuery(),
+          appPermission,
+          beginApprovalWait,
         )
-      : this.handleToolPermissionFallback(toolName, input, options, sessionId, workspacePath, warnings);
+        : this.handleToolPermissionFallback(toolName, input, options, sessionId, workspacePath, warnings, appPermission, beginApprovalWait);
+    };
 
     return async (
       toolName: string,
@@ -4098,14 +4368,16 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     permissionsPath: string | undefined,
     teammateName: string | undefined,
     warnings: string[] | undefined,
-    requiresUserDecision: boolean
+    requiresUserDecision: boolean,
+    controlOnly: boolean,
+    beginApprovalWait: () => (() => void) | undefined,
   ): Promise<{ behavior: 'allow' | 'deny'; updatedInput?: any; message?: string }> {
     return handleToolPermissionWithServiceHelper(
       {
         logSecurity: (message, data) => this.logSecurity(message, data),
         logAgentMessage: (resolvedSessionId, content) =>
           this.logAgentMessage(resolvedSessionId, 'claude-code', 'output', content),
-        requestToolPermission: (request) => this.permissionService!.requestToolPermission(request),
+        requestToolPermission: request => this.permissionService!.requestToolPermission({ ...request, controlOnly, beginApprovalWait }),
       },
       {
         toolName,
@@ -4118,6 +4390,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         warnings,
         // In auto mode canUseTool only runs for calls the classifier or a hook escalated (#1740)
         requiresUserDecision,
+        controlOnly,
       }
     );
   }
@@ -4128,7 +4401,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     options: ToolPermissionOptions,
     sessionId: string | undefined,
     workspacePath: string | undefined,
-    warnings?: string[]
+    warnings?: string[],
+    controlOnly = false,
+    beginApprovalWait?: () => (() => void) | undefined,
   ): Promise<{ behavior: 'allow' | 'deny'; updatedInput?: any; message?: string }> {
     return handleToolPermissionFallbackHelper(
       {
@@ -4136,7 +4411,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         logSecurity: (message, data) => this.logSecurity(message, data),
         logAgentMessage: (resolvedSessionId, content) =>
           this.logAgentMessage(resolvedSessionId, 'claude-code', 'output', content),
-        emit: (event, payload) => this.emit(event, payload),
+        emit: (event, payload) => this.emit(event, controlOnly ? { ...payload, controlOnly } : payload),
         pollForPermissionResponse: (resolvedSessionId, requestId, signal) =>
           this.pollForPermissionResponse(resolvedSessionId, requestId, signal),
         savePattern: ClaudeCodeDeps.claudeSettingsPatternSaver
@@ -4151,6 +4426,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
         sessionId,
         workspacePath,
         warnings,
+        controlOnly,
+        beginApprovalWait,
       }
     );
   }
@@ -4168,6 +4445,19 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     options: { signal: AbortSignal },
     toolUseID?: string
   ): Promise<{ behavior: 'allow' | 'deny'; updatedInput?: any; message?: string }> {
+    if (this.decisionSink) {
+      return handleAskUserQuestionViaSink(
+        {
+          sink: this.decisionSink,
+          liveDecisions: this.liveDecisions,
+          sessionId,
+          generation: this.decisionGeneration,
+          flushBeforeRaise: () => this.flushPendingWritesNow(),
+          supportsUnansweredAnnotation: () => this.cliCapabilities.has(ASK_USER_QUESTION_UNANSWERED_CAPABILITY),
+        },
+        { input, signal: options.signal, toolUseID },
+      );
+    }
     return handleAskUserQuestionTool(
       {
         sessionId,
@@ -4284,35 +4574,9 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
    * Returns standard models plus Sonnet 1M variant (access controlled by Anthropic).
    */
   static async getModels(workspacePath?: string): Promise<AIModel[]> {
-    const models: AIModel[] = [];
-
-    // Add models in desired order
-    for (const variant of CLAUDE_CODE_VARIANTS) {
-      // Base model. Current-gen variants run 1M natively at a flat price, so
-      // their base window is 1M; legacy/haiku stay 200k (see
-      // baseContextWindowForVariant / GitHub #825).
-      models.push({
-        id: ModelIdentifier.create('claude-code', variant).combined,
-        name: `Claude Agent · ${CLAUDE_CODE_MODEL_LABELS[variant]} ${CLAUDE_CODE_VARIANT_VERSIONS[variant]}`,
-        provider: 'claude-code' as const,
-        maxTokens: 8192,
-        contextWindow: baseContextWindowForVariant(variant)
-      });
-
-      // Add a separate 1M (`-1m`) row only for variants that still gate 1M
-      // behind the suffix. Current-gen variants are excluded — their base row is
-      // already 1M, so a `-1m` row would be a redundant duplicate.
-      if ((CLAUDE_CODE_VARIANTS_WITH_1M as readonly string[]).includes(variant)) {
-        models.push({
-          id: ModelIdentifier.create('claude-code', `${variant}-1m`).combined,
-          name: `Claude Agent · ${CLAUDE_CODE_MODEL_LABELS[variant]} ${CLAUDE_CODE_VARIANT_VERSIONS[variant]} (1M)`,
-          provider: 'claude-code' as const,
-          maxTokens: 8192,
-          contextWindow: 1000000
-        });
-      }
-
-    }
+    // One row per model the SDK lists (static fallback until it has answered),
+    // plus `-1m` rows for the variants that gate 1M behind the suffix.
+    const models = buildClaudeAgentModelRows('claude-code', 'Claude Agent');
 
     // User-defined gateway models from Claude settings `modelPicker`.
     return withClaudeCustomModels('claude-code', models, workspacePath);

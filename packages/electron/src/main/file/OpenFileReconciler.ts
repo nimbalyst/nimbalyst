@@ -10,6 +10,7 @@ interface Registration {
   owner: string;
   token: string;
   notify: (result: ReconciliationResult) => void;
+  mode?: "observe";
 }
 interface OpenFile {
   path: string;
@@ -46,7 +47,8 @@ export class OpenFileReconciler {
     owner: string,
     token: string,
     path: string,
-    notify: Registration["notify"]
+    notify: Registration["notify"],
+    mode?: Registration["mode"]
   ): void {
     if (
       !owner ||
@@ -71,7 +73,7 @@ export class OpenFileReconciler {
       };
       this.files.set(path, file);
     }
-    file.registrations.set(key, { owner, token, notify });
+    file.registrations.set(key, { owner, token, notify, mode });
     this.registrations.set(key, file);
     if (!this.timer) {
       this.timer = setInterval(() => {
@@ -214,15 +216,17 @@ export class OpenFileReconciler {
     if (forceRead || signature !== file.signature) {
       this.notify(file, {
         status: signature === "deleted" ? "deleted" : "changed",
-      });
+      }, signature === file.signature);
       file.signature = signature;
       if (forceRead) file.lastForcedAt = Date.now();
     }
   }
 
-  private notify(file: OpenFile, result: ReconciliationResult): void {
+  private notify(file: OpenFile, result: ReconciliationResult, unchanged = false): void {
     for (const registration of file.registrations.values()) {
       try {
+        // Only editors need forced reads on focus or after a silent minute.
+        if (unchanged && registration.mode === "observe") continue;
         registration.notify(result);
         this.stats.notifications++;
       } catch {

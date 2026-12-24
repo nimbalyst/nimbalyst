@@ -736,6 +736,9 @@ struct IndexUpdateEntry: Codable {
     var pendingExecution: PendingExecution?
     var hasPendingPrompt: Bool?
     var lastReadAt: Int?
+    /// Desktop-owned. Declared so the wire shape matches the contract, but the
+    /// phone never sets it: an omitted field keeps the host desktop's value.
+    var transcriptSyncDisabled: Bool?
 }
 
 /// Patch just the client-metadata columns of an index row, without republishing
@@ -755,6 +758,8 @@ struct IndexClientMetadataPatch: Codable {
     let clientMetadataIv: String?
     let isExecuting: Bool?
     let lastReadAt: Int?
+    /// Desktop-owned; the phone never sends a patch carrying it.
+    let transcriptSyncDisabled: Bool?
 }
 
 struct SessionControlMessage: Codable {

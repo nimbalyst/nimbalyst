@@ -6,6 +6,7 @@ import { logger } from '../utils/logger';
 import { AnalyticsService } from '../services/analytics/AnalyticsService';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 import type { SessionData } from '@nimbalyst/runtime/ai/server/types';
+import { transcriptPromptSenderLabel } from '@nimbalyst/runtime/ai/server/promptAttribution';
 import { exportSessionToHtml, getExportFilename } from '../services/SessionHtmlExporter';
 import { loadViewMessages } from '../utils/transcriptHelpers';
 import { getDialogDefaultPath, rememberDialogSelection } from '../utils/dialogPaths';
@@ -334,7 +335,7 @@ export function registerExportHandlers() {
           if (msg.type === 'tool_call' || msg.type === 'interactive_prompt' || msg.type === 'subagent') continue;
           if (msg.type === 'turn_ended') continue;
 
-          const role = msg.type === 'user_message' ? 'User' : 'Assistant';
+          const role = transcriptPromptSenderLabel(msg) ?? (msg.type === 'user_message' ? 'User' : 'Assistant');
           lines.push(`## ${role}`);
           if (msg.text?.trim()) {
             lines.push(stripPaths(msg.text.trim()));

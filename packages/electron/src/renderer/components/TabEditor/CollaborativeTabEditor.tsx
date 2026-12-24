@@ -1338,7 +1338,7 @@ export const CollaborativeTabEditor: React.FC<CollaborativeTabEditorProps> = ({
       fileExtension: activeConfig.fileExtension,
       title: activeConfig.title,
       editorId: activeConfig.editorId,
-      findRegistration: (name) => findPageEditorRegistration(name, { documentType, editorId: activeConfig.editorId }),
+      findRegistration: (name) => findPageEditorRegistration(name, { documentType, editorId: activeConfig.editorId, fileExtension: activeConfig.fileExtension }),
     });
   }, [documentType, fileName, activeConfig.editorId, activeConfig.fileExtension, activeConfig.title]);
 

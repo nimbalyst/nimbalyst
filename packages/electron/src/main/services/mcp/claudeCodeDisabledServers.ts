@@ -25,6 +25,7 @@ import {
   MCP_PROVIDER_IDS,
   type MCPServerConfig,
 } from '@nimbalyst/runtime/types/MCPServerConfig';
+import { normalizeProjectPathKey, resolveProjectConfigKey } from '../mcpProjectKey';
 
 export interface ClaudeDisabledServersInput {
   /** Every server name Nimbalyst manages for this workspace (user + workspace scope). */
@@ -53,7 +54,7 @@ export function claudeDisabledServersInput(
 }
 
 export interface ClaudeConfigShape {
-  projects?: Record<string, { disabledMcpServers?: string[]; [key: string]: any }>;
+  projects?: Record<string, { disabledMcpServers?: string[]; mcpServers?: Record<string, unknown>; [key: string]: any }>;
   [key: string]: any;
 }
 
@@ -95,7 +96,10 @@ export function applyDisabledServersToClaudeConfig(
 ): { config: ClaudeConfigShape; changed: boolean } {
   const config: ClaudeConfigShape = { ...claudeConfig };
   const projects = { ...(config.projects ?? {}) };
-  const entry = { ...(projects[workspacePath] ?? {}) };
+  // Use the entry Claude Code already owns, or its forward-slash form: a native
+  // Windows key is never read by the CLI and would hide the real entry.
+  const projectKey = resolveProjectConfigKey(projects, workspacePath) ?? normalizeProjectPathKey(workspacePath);
+  const entry = { ...(projects[projectKey] ?? {}) };
 
   const existing = toNameList(entry.disabledMcpServers);
   const next = reconcile(entry.disabledMcpServers, input.knownNames, input.disabledNames);
@@ -111,7 +115,7 @@ export function applyDisabledServersToClaudeConfig(
   } else {
     delete entry.disabledMcpServers;
   }
-  projects[workspacePath] = entry;
+  projects[projectKey] = entry;
   config.projects = projects;
   return { config, changed: true };
 }

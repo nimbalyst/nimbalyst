@@ -98,10 +98,24 @@ export class ElectronFileSystemService implements FileSystemService {
         args: rgArgs
       });
 
-      const { stdout } = await execFileAsync(getRipgrepPath(), rgArgs, {
-        maxBuffer: 10 * 1024 * 1024,
-        timeout: 30000 // 30 second timeout
-      });
+      // ripgrep exits 1 when nothing matched and 2 when some files could not
+      // be read; a search that ran prints its JSON summary (and every match)
+      // either way. A bad pattern also exits 2 but prints nothing, so empty
+      // output stays an error, as do a timeout and a full output buffer.
+      let stdout: string;
+      try {
+        ({ stdout } = await execFileAsync(getRipgrepPath(), rgArgs, {
+          maxBuffer: 10 * 1024 * 1024,
+          timeout: 30000 // 30 second timeout
+        }));
+      } catch (error) {
+        const exit = error as { code?: unknown; stdout?: unknown };
+        if ((exit.code === 1 || exit.code === 2) && typeof exit.stdout === 'string' && exit.stdout.length > 0) {
+          stdout = exit.stdout;
+        } else {
+          throw error;
+        }
+      }
 
       // Parse ripgrep JSON output
       const results: FileSearchResult[] = [];

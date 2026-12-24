@@ -258,6 +258,7 @@ export function getMigrations(schemaDir: string): Migration[] {
     { version: 55, name: 'tracker_recovery_revision', sqlFile: path.join(schemaDir, '0055_tracker_recovery_revision.sql') },
     { version: 56, name: 'ai_sessions_owner_extension_index', sqlFile: path.join(schemaDir, '0056_ai_sessions_owner_extension_index.sql') },
     { version: 57, name: 'repair_message_fts_mirror', sqlFile: path.join(schemaDir, '0057_repair_message_fts_mirror.sql') },
+    { version: 58, name: 'extension_tool_presented_index', sqlFile: path.join(schemaDir, '0058_extension_tool_presented_index.sql') },
   ];
 }
 

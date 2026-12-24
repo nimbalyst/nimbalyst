@@ -1,0 +1,15 @@
+{
+  "type": "reply",
+  "reqId": "r3",
+  "ok": true,
+  "result": {
+    "projects": [
+      {
+        "projectId": "prj_1",
+        "name": "app",
+        "path": "/home/me/app"
+      }
+    ],
+    "nextCursor": "200"
+  }
+}

@@ -190,17 +190,33 @@ public struct FleetActivityAttributes: Codable, Hashable, Sendable {
         /// The top-ranked row, which the card body links to.
         public var headline: FleetActivityRow? { rows.first }
 
+        /// Rows the lock screen card shows.
+        ///
+        /// The system clips a lock screen Live Activity taller than 160pt, and a
+        /// header plus three two-line rows does not fit: the header was cut off
+        /// at the top. Rows past this limit are counted in the footer instead.
+        public static let lockScreenRowLimit = 2
+
+        public var lockScreenRows: [FleetActivityRow] {
+            Array(rows.prefix(Self.lockScreenRowLimit))
+        }
+
         /// One line summarising only sessions omitted beyond the visible `rows`.
         ///
         /// Empty when every active session already has its own row, avoiding
         /// repeating the same counts in the header, rows, and footer.
         public var footerSummary: String {
+            footerSummary(shown: rows)
+        }
+
+        /// The footer for a presentation that shows only `shown` of the rows.
+        public func footerSummary(shown: [FleetActivityRow]) -> String {
             var shownWaiting = 0
             var shownFailed = 0
             var shownStalled = 0
             var shownRunning = 0
             var shownCompleted = 0
-            for row in rows {
+            for row in shown {
                 switch row.state {
                 case .approval, .decision: shownWaiting += 1
                 case .failed: shownFailed += 1
@@ -252,7 +268,7 @@ extension FleetActivityAttributes: ActivityAttributes {}
 /// green = running, amber = waiting on you, blue = finished / unread.
 public enum FleetActivityPalette {
     public static let approval = Color(hex: 0xFBBF24)
-    public static let decision = Color(hex: 0xF0ABFC)
+    public static let decision = approval
     public static let failed = Color(hex: 0xEF4444)
     public static let stalled = Color(hex: 0x94A3B8)
     public static let running = Color(hex: 0x4ADE80)

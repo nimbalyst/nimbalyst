@@ -114,6 +114,18 @@
       "import": "./dist/core/TrackerRecord.js",
       "types": "./dist/core/TrackerRecord.d.ts"
     },
+    "./core/runSheet": {
+      "import": "./dist/core/runSheet.js",
+      "types": "./dist/core/runSheet.d.ts"
+    },
+    "./core/decisionFence": {
+      "import": "./dist/core/decisionFence.js",
+      "types": "./dist/core/decisionFence.d.ts"
+    },
+    "./core/runSheetTypes": {
+      "import": "./dist/core/runSheetTypes.js",
+      "types": "./dist/core/runSheetTypes.d.ts"
+    },
     "./plugins/shared/fixedTabHeader": {
       "import": "./dist/plugins/shared/fixedTabHeader/index.js",
       "types": "./dist/plugins/shared/fixedTabHeader/index.d.ts"
@@ -260,10 +272,46 @@
         "import": "./dist-node/ai/adapters/sessionStore.js"
       }
     },
+    "./ai/server/decisionSink": {
+      "node": {
+        "types": "./dist-node/ai/server/decisionSink.d.ts",
+        "import": "./dist-node/ai/server/decisionSink.js"
+      }
+    },
     "./ai/server/providers/ClaudeCodeProvider": {
       "node": {
         "types": "./dist-node/ai/server/providers/ClaudeCodeProvider.d.ts",
         "import": "./dist-node/ai/server/providers/ClaudeCodeProvider.js"
+      }
+    },
+    "./ai/server/providers/OpenAICodexProvider": {
+      "node": {
+        "types": "./dist-node/ai/server/providers/OpenAICodexProvider.d.ts",
+        "import": "./dist-node/ai/server/providers/OpenAICodexProvider.js"
+      }
+    },
+    "./ai/server/protocols/codexAppServer/codexAppServerBinary": {
+      "node": {
+        "types": "./dist-node/ai/server/protocols/codexAppServer/codexAppServerBinary.d.ts",
+        "import": "./dist-node/ai/server/protocols/codexAppServer/codexAppServerBinary.js"
+      }
+    },
+    "./ai/server/protocols/processTreeTermination": {
+      "node": {
+        "types": "./dist-node/ai/server/protocols/processTreeTermination.d.ts",
+        "import": "./dist-node/ai/server/protocols/processTreeTermination.js"
+      }
+    },
+    "./ai/server/protocols/supervisedProcess": {
+      "node": {
+        "types": "./dist-node/ai/server/protocols/supervisedProcess.d.ts",
+        "import": "./dist-node/ai/server/protocols/supervisedProcess.js"
+      }
+    },
+    "./ai/server/permissions/ToolPermissionService": {
+      "node": {
+        "types": "./dist-node/ai/server/permissions/ToolPermissionService.d.ts",
+        "import": "./dist-node/ai/server/permissions/ToolPermissionService.js"
       }
     },
     "./storage/repositories/TranscriptMigrationRepository": {
@@ -293,6 +341,134 @@
       },
       "import": "./dist/sync/SyncedSessionStore.js",
       "types": "./dist/sync/SyncedSessionStore.d.ts"
+    },
+    "./sync/hostSession/pipe": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/pipe.d.ts",
+        "import": "./dist-node/sync/hostSession/pipe.js"
+      },
+      "import": "./dist/sync/hostSession/pipe.js",
+      "types": "./dist/sync/hostSession/pipe.d.ts"
+    },
+    "./sync/hostSession/transcriptPages": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/transcriptPages.d.ts",
+        "import": "./dist-node/sync/hostSession/transcriptPages.js"
+      },
+      "import": "./dist/sync/hostSession/transcriptPages.js",
+      "types": "./dist/sync/hostSession/transcriptPages.d.ts"
+    },
+    "./sync/hostSession/hostResponder": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/hostResponder.d.ts",
+        "import": "./dist-node/sync/hostSession/hostResponder.js"
+      },
+      "import": "./dist/sync/hostSession/hostResponder.js",
+      "types": "./dist/sync/hostSession/hostResponder.d.ts"
+    },
+    "./sync/hostSession/hostClient": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/hostClient.d.ts",
+        "import": "./dist-node/sync/hostSession/hostClient.js"
+      },
+      "import": "./dist/sync/hostSession/hostClient.js",
+      "types": "./dist/sync/hostSession/hostClient.d.ts"
+    },
+    "./sync/hostSession/sshTransport": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/sshTransport.d.ts",
+        "import": "./dist-node/sync/hostSession/sshTransport.js"
+      },
+      "import": "./dist/sync/hostSession/sshTransport.js",
+      "types": "./dist/sync/hostSession/sshTransport.d.ts"
+    },
+    "./sync/hostSession/fileHostClientStore": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/fileHostClientStore.d.ts",
+        "import": "./dist-node/sync/hostSession/fileHostClientStore.js"
+      },
+      "import": "./dist/sync/hostSession/fileHostClientStore.js",
+      "types": "./dist/sync/hostSession/fileHostClientStore.d.ts"
+    },
+    "./sync/hostSession/relay/keys": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/keys.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/keys.js"
+      },
+      "import": "./dist/sync/hostSession/relay/keys.js",
+      "types": "./dist/sync/hostSession/relay/keys.d.ts"
+    },
+    "./sync/hostSession/relay/device": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/device.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/device.js"
+      },
+      "import": "./dist/sync/hostSession/relay/device.js",
+      "types": "./dist/sync/hostSession/relay/device.d.ts"
+    },
+    "./sync/hostSession/relay/acceptor": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/acceptor.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/acceptor.js"
+      },
+      "import": "./dist/sync/hostSession/relay/acceptor.js",
+      "types": "./dist/sync/hostSession/relay/acceptor.d.ts"
+    },
+    "./sync/hostSession/relay/connect": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/connect.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/connect.js"
+      },
+      "import": "./dist/sync/hostSession/relay/connect.js",
+      "types": "./dist/sync/hostSession/relay/connect.d.ts"
+    },
+    "./sync/hostSession/relay/clientTransport": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/clientTransport.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/clientTransport.js"
+      },
+      "import": "./dist/sync/hostSession/relay/clientTransport.js",
+      "types": "./dist/sync/hostSession/relay/clientTransport.d.ts"
+    },
+    "./sync/hostSession/relay/code": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/code.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/code.js"
+      },
+      "import": "./dist/sync/hostSession/relay/code.js",
+      "types": "./dist/sync/hostSession/relay/code.d.ts"
+    },
+    "./sync/hostSession/relay/join": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/join.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/join.js"
+      },
+      "import": "./dist/sync/hostSession/relay/join.js",
+      "types": "./dist/sync/hostSession/relay/join.d.ts"
+    },
+    "./sync/hostSession/relay/clock": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/clock.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/clock.js"
+      },
+      "import": "./dist/sync/hostSession/relay/clock.js",
+      "types": "./dist/sync/hostSession/relay/clock.d.ts"
+    },
+    "./sync/hostSession/relay/link": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/link.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/link.js"
+      },
+      "import": "./dist/sync/hostSession/relay/link.js",
+      "types": "./dist/sync/hostSession/relay/link.d.ts"
+    },
+    "./sync/hostSession/relay/nodeSocket": {
+      "node": {
+        "types": "./dist-node/sync/hostSession/relay/nodeSocket.d.ts",
+        "import": "./dist-node/sync/hostSession/relay/nodeSocket.js"
+      },
+      "import": "./dist/sync/hostSession/relay/nodeSocket.js",
+      "types": "./dist/sync/hostSession/relay/nodeSocket.d.ts"
     },
     "./sync/pushOutcome": {
       "node": {
@@ -347,7 +523,7 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^0.20.0",
-    "@anthropic-ai/claude-agent-sdk": "0.3.336",
+    "@anthropic-ai/claude-agent-sdk": "0.3.355",
     "@anthropic-ai/sdk": "^0.115.0",
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",

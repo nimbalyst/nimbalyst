@@ -1,0 +1,5 @@
+{
+  "type": "getSessionState",
+  "reqId": "r10",
+  "sessionId": "session-1"
+}

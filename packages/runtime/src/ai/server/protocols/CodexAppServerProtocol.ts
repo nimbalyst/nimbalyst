@@ -42,7 +42,8 @@ import {
   ProtocolEvent,
   ToolResult,
 } from './ProtocolInterface';
-import { JsonRpcClient } from './codexAppServer/jsonRpcClient';
+import { JsonRpcClient, JsonRpcError, JsonRpcNotSentError } from './codexAppServer/jsonRpcClient';
+import type { SteerTurnResult } from '../AIProvider';
 import { observeCodexShellTracking, prepareCodexShellTracking, type CodexShellTrackingRegistration } from './codexAppServer/shellTracking';
 import {
   getCodexVendorPathEntries,
@@ -115,11 +116,55 @@ export interface CodexAppServerHostBindings {
   approvePermissions?: (params: ItemPermissionsRequestApprovalParams, context: CodexApprovalContext) => Promise<PermissionsApprovalResponse>;
   /** Handle an MCP elicitation prompt (MCP tool approval / form prompt). */
   handleMcpElicitation?: (params: unknown) => Promise<McpElicitationResponse> | McpElicitationResponse;
-  /** Handle a tool-driven user-input prompt. */
-  handleToolUserInput?: (params: unknown) => Promise<unknown> | unknown;
+  /**
+   * Handle a tool-driven user-input prompt (`item/tool/requestUserInput`).
+   * `request` identifies the live request: its JSON-RPC id, and
+   * notifications and exit of the child that sent it.
+   */
+  handleToolUserInput?: (params: unknown, request: CodexServerRequestContext) => Promise<unknown> | unknown;
+  /**
+   * An agent message that asks the person something without a server
+   * request: `delivery: "async"` with `questions` (Codex 0.177's default way
+   * of asking). Codex keeps the turn running (it sleeps) until input arrives;
+   * the answer goes in through `turn/steer` on that turn. Notification only:
+   * nothing is sent back unless `request.steer` is called.
+   */
+  onAsyncUserQuestions?: (event: CodexAsyncUserQuestions, request: CodexAsyncQuestionContext) => void;
   /** Execute a host-registered dynamic tool. Phase 2 plumbing; no callers yet. */
   callDynamicTool?: (params: DynamicToolCallParams) => Promise<DynamicToolCallResponse> | DynamicToolCallResponse;
 }
+
+/** The live server request a host binding is answering. */
+export interface CodexServerRequestContext extends Omit<CodexApprovalContext, 'fileChanges'> {
+  /** The request's JSON-RPC id; `serverRequest/resolved` names it. */
+  rpcId: string | number;
+  /** Subscribe to the child's notifications. Returns an unsubscribe. */
+  onNotification(listener: (method: string, params: unknown) => void): () => void;
+  /** Called once when the child exits; at once if it already has. Returns an unsubscribe. */
+  onExit(listener: () => void): () => void;
+}
+
+/** `item/completed` of an `agentMessage` with `delivery: "async"` and questions. */
+export interface CodexAsyncUserQuestions {
+  threadId: string;
+  turnId: string;
+  itemId: string;
+  text: string;
+  questions: Array<{ title: string; options: string[] | null }>;
+}
+
+export interface CodexAsyncQuestionContext extends Omit<CodexServerRequestContext, 'rpcId'> {
+  /**
+   * Send text into the turn that asked, with that turn as Codex's
+   * `expectedTurnId` precondition. `delivered: true` is Codex's reply naming
+   * that turn; `false` means nothing was applied (no such active turn, or
+   * the child is gone before the write). A throw means the write may have
+   * reached Codex with no reply.
+   */
+  steer(text: string): Promise<SteerTurnResult>;
+}
+
+export type CodexAppServerMessage = ProtocolMessage & Pick<TurnStartParams, 'serviceTierForTurn'>;
 
 export interface CodexAppServerProtocolOptions {
   apiKey?: string;
@@ -143,6 +188,8 @@ interface AppServerSessionRaw {
   dynamicTools: DynamicToolSpec[];
   /** Snapshot of any uncompleted turn for abort handling. */
   activeTurnId: string | null;
+  /** Only a user turn accepts input. Terminal frames can precede iterator cleanup. */
+  steerTarget?: { turnId: string; compacting: boolean };
   /** stderr buffer for diagnostic surface on failure. */
   stderrTail: string[];
   /** Prevent duplicate cleanup from re-targeting a PID after it exits. */
@@ -259,7 +306,7 @@ export class CodexAppServerProtocol implements AgentProtocol {
     return this.createSession(options);
   }
 
-  async *sendMessage(session: ProtocolSession, message: ProtocolMessage): AsyncIterable<ProtocolEvent> {
+  async *sendMessage(session: ProtocolSession, message: CodexAppServerMessage): AsyncIterable<ProtocolEvent> {
     const raw = this.assertRaw(session);
     // Prefer the per-message signal: `raw.options.abortSignal` is the signal
     // of the turn that CREATED the session, which is stale for every turn
@@ -273,6 +320,7 @@ export class CodexAppServerProtocol implements AgentProtocol {
     const queue: Array<{ kind: 'event'; event: ProtocolEvent } | { kind: 'end' } | { kind: 'fail'; error: Error } | { kind: 'abort' }> = [];
     let waiters: Array<(v: unknown) => void> = [];
     const push = (entry: typeof queue[number]) => {
+      if (entry.kind !== 'event') raw.steerTarget = undefined;
       queue.push(entry);
       const w = waiters;
       waiters = [];
@@ -305,6 +353,12 @@ export class CodexAppServerProtocol implements AgentProtocol {
       }
       if (routing.turnId && raw.activeTurnId && routing.turnId !== raw.activeTurnId) {
         return;
+      }
+
+      const item = (params as { item?: { type?: string } } | undefined)?.item;
+      if (raw.steerTarget && item?.type === 'contextCompaction') {
+        if (method === 'item/started') raw.steerTarget.compacting = true;
+        if (method === 'item/completed') raw.steerTarget.compacting = false;
       }
 
       try {
@@ -374,14 +428,19 @@ export class CodexAppServerProtocol implements AgentProtocol {
       const turnStart = await raw.client.request<{ turn?: { id?: string } }>('turn/start', {
         threadId: raw.threadId,
         input: turnInput,
+        ...(message.serviceTierForTurn && { serviceTierForTurn: message.serviceTierForTurn }),
       } as TurnStartParams);
       turnStartResultId = turnStart?.turn?.id ?? null;
       raw.activeTurnId = turnStartResultId;
+      // The provider's internal naming reminder omits sessionId.
+      raw.steerTarget = typeof turnStartResultId === 'string' && turnStartResultId && message.sessionId && !abortSignal?.aborted
+        ? { turnId: turnStartResultId, compacting: false } : undefined;
       turnStartResolved = true;
       for (const pending of pendingTurnNotifications.splice(0)) {
         dispatchOwnedNotification(pending.method, pending.params);
       }
     } catch (err) {
+      for (const unsub of unsubscribers) unsub();
       const baseMsg = err instanceof Error ? err.message : String(err);
       yield {
         type: 'error',
@@ -431,7 +490,34 @@ export class CodexAppServerProtocol implements AgentProtocol {
         try { unsub(); } catch { /* noop */ }
       }
       raw.activeTurnId = null;
+      raw.steerTarget = undefined;
       raw.shellTracking?.endTurn();
+    }
+  }
+
+  async steerCurrentTurn(session: ProtocolSession, text: string): Promise<SteerTurnResult> {
+    const raw = this.assertRaw(session);
+    const target = raw.steerTarget;
+    if (!target || target.compacting || raw.cleanupStarted || target.turnId !== raw.activeTurnId || !text.trim()) {
+      return { delivered: false };
+    }
+    // No await before writing. A timeout, disconnect or bad acknowledgement
+    // must escape, since returning false would resubmit possibly accepted work.
+    try {
+      const result = await raw.client.request<{ turnId: string }>('turn/steer', {
+        threadId: raw.threadId,
+        expectedTurnId: target.turnId,
+        input: [{ type: 'text', text }],
+      }, 5_000);
+      if (result?.turnId !== target.turnId) throw new Error('Unconfirmed Codex steer');
+      return { delivered: true };
+    } catch (error) {
+      if (error instanceof JsonRpcNotSentError) return { delivered: false };
+      // Invalid request (including stale turn), unknown method or invalid params.
+      if (error instanceof JsonRpcError && [-32600, -32601, -32602].includes(error.code)) {
+        return { delivered: false };
+      }
+      throw error;
     }
   }
 
@@ -450,6 +536,8 @@ export class CodexAppServerProtocol implements AgentProtocol {
     if (!raw.threadId) {
       throw new Error('[CodexAppServer] cannot compact: no active thread');
     }
+    // Explicit compact starts a separate turn. Never target it or the old turn.
+    raw.steerTarget = undefined;
     try {
       await raw.client.request('thread/compact/start', { threadId: raw.threadId });
     } catch (err) {
@@ -460,6 +548,7 @@ export class CodexAppServerProtocol implements AgentProtocol {
 
   abortSession(session: ProtocolSession): void {
     const raw = this.assertRaw(session);
+    raw.steerTarget = undefined;
     raw.shellTracking?.endTurn();
     if (raw.activeTurnId && raw.threadId) {
       const params: TurnInterruptParams = { threadId: raw.threadId, turnId: raw.activeTurnId };
@@ -515,7 +604,7 @@ export class CodexAppServerProtocol implements AgentProtocol {
       },
     });
     child.once('exit', () => tracking?.registration.dispose());
-    this.wireServerRequestHandlers(client, {
+    this.wireServerRequestHandlers(client, child, {
       nimbalystSessionId: typeof options.raw?.nimbalystSessionId === 'string' ? options.raw.nimbalystSessionId : undefined,
       workspacePath: cwd,
     });
@@ -614,8 +703,12 @@ export class CodexAppServerProtocol implements AgentProtocol {
 
   private buildEnv(options: SessionOptions, binaryPath?: string): NodeJS.ProcessEnv {
     const baseEnv: NodeJS.ProcessEnv = {};
-    for (const [k, v] of Object.entries(process.env)) {
-      if (v !== undefined) baseEnv[k] = v;
+    // `codexEnvExclusive`: the host supplied the child's whole environment in
+    // `codexEnv`; nothing of this process's is inherited.
+    if (options.raw?.codexEnvExclusive !== true) {
+      for (const [k, v] of Object.entries(process.env)) {
+        if (v !== undefined) baseEnv[k] = v;
+      }
     }
     const rawEnv = options.raw?.codexEnv;
     if (rawEnv && typeof rawEnv === 'object' && !Array.isArray(rawEnv)) {
@@ -658,7 +751,77 @@ export class CodexAppServerProtocol implements AgentProtocol {
    * available. Every reply must match the v2 schema exactly: Codex cannot
    * deserialize an unknown decision (the old `'denied'` string was one).
    */
-  private wireServerRequestHandlers(client: JsonRpcClient, session: Omit<CodexApprovalContext, 'fileChanges'>): void {
+  private wireServerRequestHandlers(
+    client: JsonRpcClient,
+    child: ChildProcessWithoutNullStreams,
+    session: Omit<CodexApprovalContext, 'fileChanges'>,
+  ): void {
+    let exited = false;
+    const exitListeners = new Set<() => void>();
+    child.once('exit', () => {
+      exited = true;
+      const listeners = [...exitListeners];
+      exitListeners.clear();
+      for (const listener of listeners) {
+        try { listener(); } catch (err) { console.warn('[CODEX][APPSERVER] exit listener threw:', err); }
+      }
+    });
+    const liveContext = {
+      ...session,
+      onNotification: (listener: (method: string, params: unknown) => void) => client.onNotification(listener),
+      onExit: (listener: () => void) => {
+        if (exited) { listener(); return () => {}; }
+        exitListeners.add(listener);
+        return () => { exitListeners.delete(listener); };
+      },
+    };
+
+    if (this.host.onAsyncUserQuestions) {
+      const onAsync = this.host.onAsyncUserQuestions;
+      client.onNotification((method, params) => {
+        if (method !== 'item/completed') return;
+        const p = params as { threadId?: unknown; turnId?: unknown; item?: Record<string, unknown> } | undefined;
+        const item = p?.item;
+        if (item?.type !== 'agentMessage' || item.delivery !== 'async') return;
+        const questions = Array.isArray(item.questions)
+          ? (item.questions as Array<Record<string, unknown>>)
+            .filter((q) => typeof q?.title === 'string' && q.title.length > 0)
+            .map((q) => ({
+              title: q.title as string,
+              options: Array.isArray(q.options) ? (q.options as unknown[]).filter((o): o is string => typeof o === 'string') : null,
+            }))
+          : [];
+        if (questions.length === 0 || typeof p?.threadId !== 'string' || typeof p.turnId !== 'string' || typeof item.id !== 'string') return;
+        const threadId = p.threadId;
+        const turnId = p.turnId;
+        const event: CodexAsyncUserQuestions = { threadId, turnId, itemId: item.id, text: typeof item.text === 'string' ? item.text : '', questions };
+        try {
+          onAsync(event, {
+            ...liveContext,
+            steer: async (text: string): Promise<SteerTurnResult> => {
+              if (exited || !text.trim()) return { delivered: false };
+              try {
+                const result = await client.request<{ turnId: string }>('turn/steer', {
+                  threadId,
+                  expectedTurnId: turnId,
+                  input: [{ type: 'text', text }],
+                }, 5_000);
+                if (result?.turnId !== turnId) throw new Error('Unconfirmed Codex steer');
+                return { delivered: true };
+              } catch (error) {
+                if (error instanceof JsonRpcNotSentError) return { delivered: false };
+                // Invalid request (including a turn that is no longer active), unknown method or invalid params.
+                if (error instanceof JsonRpcError && [-32600, -32601, -32602].includes(error.code)) return { delivered: false };
+                throw error;
+              }
+            },
+          });
+        } catch (err) {
+          console.warn('[CODEX][APPSERVER] async question handler threw:', err);
+        }
+      });
+    }
+
     // A file-change approval request carries no paths. Codex sends the
     // `fileChange` item (`item/started`) first, so keep its changes by item id.
     const fileChangesByItemId = new Map<string, FileChangeChange[]>();
@@ -711,8 +874,8 @@ export class CodexAppServerProtocol implements AgentProtocol {
       return autoAccept;
     });
 
-    client.setServerRequestHandler('item/tool/requestUserInput', async (raw) => {
-      if (this.host.handleToolUserInput) return this.host.handleToolUserInput(raw);
+    client.setServerRequestHandler('item/tool/requestUserInput', async (raw, meta) => {
+      if (this.host.handleToolUserInput) return this.host.handleToolUserInput(raw, { ...liveContext, rpcId: meta.id });
       return null;
     });
 

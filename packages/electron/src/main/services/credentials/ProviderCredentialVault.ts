@@ -423,17 +423,20 @@ export class ProviderCredentialVault {
     });
   }
   /** Project rename keeps credentials with the project, without recreating plaintext. */
-  moveWorkspace(oldPath: string, newPath: string): void {
+  moveWorkspace(oldPath: string, newPath: string): (() => void) | undefined {
     const oldScope = this.scope({workspacePath: oldPath});
     const newScope = this.scope({workspacePath: newPath});
     if (oldScope.workspacePath === newScope.workspacePath) return;
     if (!this.configuredMetadata().some(r => r.workspacePath === oldScope.workspacePath)) return;
-    this.run(() => {
+    return this.run(() => {
       const data = this.prepare();
       const moving = data.records.filter(r => r.workspacePath === oldScope.workspacePath);
+      if (!moving.length) return;
+      const added = new Set<string>();
       for (const record of moving) {
         const destination = data.records.find(r => this.matches(r, record.name, newScope));
         if (destination && destination.value !== record.value) throw new CredentialStorageError('migration-pending');
+        if (!destination) added.add(record.name);
       }
       data.records = data.records.filter(r => r.workspacePath !== oldScope.workspacePath);
       for (const record of moving) {
@@ -441,6 +444,23 @@ export class ProviderCredentialVault {
       }
       this.persist(data);
       this.dirty = true;
+      // Keep the undo inside the vault. A matching destination value may
+      // predate this move, so only remove names this operation inserted.
+      return () => this.run(() => {
+        const current = this.prepare();
+        for (const record of moving) {
+          const source = current.records.find(r => this.matches(r, record.name, oldScope));
+          if (source && source.value !== record.value) throw new CredentialStorageError('migration-pending');
+          if (!source) current.records.push(record);
+          if (added.has(record.name)) {
+            current.records = current.records.filter(r =>
+              !this.matches(r, record.name, newScope) || r.value !== record.value
+            );
+          }
+        }
+        this.persist(current);
+        this.dirty = true;
+      });
     });
   }
   delete(name: string, scope: CredentialScope = {}): void {

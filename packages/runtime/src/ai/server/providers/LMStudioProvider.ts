@@ -15,6 +15,7 @@ import {
   ModelIdentifier
 } from '../types';
 import { buildUserMessageAddition } from './documentContextUtils';
+import { decodeJsonStringPrefix, findJsonStringEnd } from './jsonStringFragment';
 import { LMSTUDIO_DEFAULT_BASE_URL } from './lmStudioDefaults';
 
 interface LMStudioConfig extends ProviderConfig {
@@ -54,15 +55,6 @@ function stringifyToolValue(value: unknown): string {
   } catch {
     return String(value);
   }
-}
-
-function unescapeJsonFragment(fragment: string): string {
-  return fragment
-    .replace(/\\n/g, '\n')
-    .replace(/\\r/g, '\r')
-    .replace(/\\t/g, '\t')
-    .replace(/\\"/g, '"')
-    .replace(/\\\\/g, '\\');
 }
 
 export class LMStudioProvider extends BaseAIProvider {
@@ -664,25 +656,13 @@ export class LMStudioProvider extends BaseAIProvider {
     if (!contentMatch || contentMatch.index === undefined) return;
     const contentStartIndex = contentMatch.index + contentMatch[0].length;
 
-    // Find the closing quote of the content value, skipping escaped quotes
-    let contentEndIndex = -1;
-    let escaped = false;
-    for (let i = contentStartIndex; i < buffer.length; i++) {
-      if (buffer[i] === '\\' && !escaped) {
-        escaped = true;
-        continue;
-      }
-      if (buffer[i] === '"' && !escaped) {
-        contentEndIndex = i;
-        break;
-      }
-      escaped = false;
-    }
+    // Find the closing quote of the content value, skipping escapes
+    const contentEndIndex = findJsonStringEnd(buffer, contentStartIndex);
 
     if (contentEndIndex > 0) {
       const rawContent = buffer.substring(contentStartIndex, contentEndIndex);
       if (rawContent.length > stream.sent.length) {
-        const unescaped = unescapeJsonFragment(rawContent.substring(stream.sent.length));
+        const unescaped = decodeJsonStringPrefix(rawContent.substring(stream.sent.length), true).text;
         if (unescaped.length > 0) yield { type: 'stream_edit_content', content: unescaped };
         stream.sent = rawContent;
       }
@@ -697,11 +677,10 @@ export class LMStudioProvider extends BaseAIProvider {
     if (partialContent.length > stream.sent.length) {
       const newContent = partialContent.substring(stream.sent.length);
       // Don't send an incomplete escape sequence
-      const safeEndIndex = newContent.endsWith('\\') ? newContent.length - 1 : newContent.length;
-      if (safeEndIndex > 0) {
-        const unescaped = unescapeJsonFragment(newContent.substring(0, safeEndIndex));
+      const { text: unescaped, consumed } = decodeJsonStringPrefix(newContent);
+      if (consumed > 0) {
         if (unescaped.length > 0) yield { type: 'stream_edit_content', content: unescaped };
-        stream.sent = partialContent.substring(0, stream.sent.length + safeEndIndex);
+        stream.sent = partialContent.substring(0, stream.sent.length + consumed);
       }
     }
   }

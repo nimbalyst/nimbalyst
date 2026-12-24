@@ -26,7 +26,7 @@ pnpm run build:mac:local
 
 ### Startup safe mode
 
-If a saved workspace or session prevents the app from becoming usable, launch Electron with `--safe-mode` (the alias `--no-restore` is also accepted). Safe mode skips saved-window restoration and opens Project Manager without deleting the saved state. Opening a project resumes normal session-state persistence; otherwise, quit and relaunch without the flag to retry the original restoration.
+If a saved workspace or session prevents the app from becoming usable, launch Electron with `--safe-mode` (the alias `--no-restore` is also accepted). Safe mode skips saved-window restoration and opens the start page without deleting the saved state. Opening a project resumes normal session-state persistence; otherwise, quit and relaunch without the flag to retry the original restoration.
 
 ## Features
 
@@ -68,7 +68,7 @@ If a saved workspace or session prevents the app from becoming usable, launch El
 - **Smart Provider Detection**: Automatically detects configured providers
 
 ### Project Management
-- **Project Manager**: Create and manage projects (Cmd+P)
+- **Start page**: Open, create and switch projects (Cmd+P)
 - **Session-based workflow**: Each project maintains its own window state
 - **File operations**: Right-click context menus for rename, delete, new window
 - **Smart file handling**: Automatic unique naming for copied files

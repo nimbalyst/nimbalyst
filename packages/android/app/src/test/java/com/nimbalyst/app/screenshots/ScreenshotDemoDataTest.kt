@@ -82,6 +82,7 @@ class ScreenshotDemoDataTest {
         assertEquals(ScreenshotScreen.COMPUTERS, ScreenshotMode.resolveScreen("computers"))
         assertEquals(ScreenshotScreen.FILES, ScreenshotMode.resolveScreen("files"))
         assertEquals(ScreenshotScreen.DOCUMENT, ScreenshotMode.resolveScreen("document"))
+        assertEquals(ScreenshotScreen.RUN_SHEET, ScreenshotMode.resolveScreen("runsheet"))
         assertEquals(ScreenshotScreen.PROJECTS, ScreenshotMode.resolveScreen(null))
         assertEquals(ScreenshotScreen.PROJECTS, ScreenshotMode.resolveScreen("nope"))
     }

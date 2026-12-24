@@ -105,6 +105,22 @@ export const setWindowModeAtom = atom(
 // Initialization
 // ============================================================
 
+/**
+ * The mode a project opens in when it has never saved one: Agent mode, unless
+ * the window was opened to show a file (Finder, the CLI, a file link), which
+ * lands in Files mode with that file. Main holds the file in this window's
+ * open queue until the editor takes it, so the queue answers the question.
+ */
+export async function resolveDefaultModeForNewProject(workspacePath: string): Promise<ContentMode> {
+  try {
+    const pending = await window.electronAPI.invoke('file:pending-opens', workspacePath);
+    return Array.isArray(pending) && pending.length > 0 ? 'files' : 'agent';
+  } catch (err) {
+    console.error('[windowMode] Failed to read pending file opens:', err);
+    return 'agent';
+  }
+}
+
 // Cache initialization per workspace. A single global promise lets a stale
 // response from project A overwrite the active mode after switching to B.
 const initPromises = new Map<string, Promise<void>>();
@@ -138,19 +154,23 @@ export async function initWindowMode(workspacePath: string): Promise<void> {
       );
 
       const validModes: ContentMode[] = ['files', 'agent', 'tracker', 'collab', 'org', 'pr-review', 'settings'];
+      const hasNoSavedMode = typeof workspaceState?.activeMode !== 'string';
       const savedMode = validModes.includes(workspaceState?.activeMode)
         ? workspaceState.activeMode as ContentMode
-        : 'files';
+        : hasNoSavedMode
+          ? await resolveDefaultModeForNewProject(workspacePath)
+          : 'files';
       // A deep link may have selected a mode while the saved state was loading.
       const deepLinkMode = initializedModes.get(workspacePath);
       const restoredMode = deepLinkMode ?? savedMode;
       initializedModes.set(workspacePath, restoredMode);
 
-      // A saved mode that no longer exists (the removed Wiki mode) is replaced
-      // on disk too: main reads the persisted mode for Cmd+N, so leaving it
-      // would make that shortcut do nothing until the user switched modes.
-      // A deep-link mode already persists itself through setWindowModeAtom.
-      const savedModeIsStale = typeof workspaceState?.activeMode === 'string' && savedMode !== workspaceState.activeMode;
+      // A saved mode that no longer exists (the removed Wiki mode), or no saved
+      // mode at all, is written to disk too: main reads the persisted mode for
+      // Cmd+N, so leaving it would make that shortcut do nothing until the user
+      // switched modes. A deep-link mode already persists itself through
+      // setWindowModeAtom.
+      const savedModeIsStale = savedMode !== workspaceState?.activeMode;
       if (savedModeIsStale && !deepLinkMode) {
         window.electronAPI.invoke('workspace:update-state', workspacePath, { activeMode: savedMode }).catch((err: unknown) => {
           console.error('[windowMode] Failed to persist fallback mode:', err);

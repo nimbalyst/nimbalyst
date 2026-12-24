@@ -32,6 +32,7 @@ describe('findTabEditorRegistration', () => {
     wikiFiles.clear();
     wikiFiles.set('/repo/nimbalyst-local/wiki/HTML link test.html', 'page-1');
     wikiFiles.set('/repo/nimbalyst-local/wiki/Board.mockup.html', 'page-2');
+    wikiFiles.set('/repo/nimbalyst-local/wiki/Queue.Dashboard.HTML', 'page-3');
     vi.mocked(customEditorRegistry.findRegistrationForFile).mockImplementation((path) =>
       path.endsWith('.mockup.html') ? mockup : path.endsWith('.html') ? browser : undefined);
   });
@@ -51,5 +52,12 @@ describe('findTabEditorRegistration', () => {
 
   it('keeps a compound-extension editor for a wiki file such as a mockup', () => {
     expect(findTabEditorRegistration('/repo/nimbalyst-local/wiki/Board.mockup.html', WORKSPACE)).toBe(mockup);
+  });
+
+  it('never opens a wiki dashboard in the HTML page editor', () => {
+    // The registry decides: the dashboards viewer, or source when it is off.
+    const path = '/repo/nimbalyst-local/wiki/Queue.Dashboard.HTML';
+    expect(findTabEditorRegistration(path, WORKSPACE)).not.toBe(HTML_PAGE_EDITOR_REGISTRATION);
+    expect(customEditorRegistry.findRegistrationForFile).toHaveBeenCalledWith(path);
   });
 });

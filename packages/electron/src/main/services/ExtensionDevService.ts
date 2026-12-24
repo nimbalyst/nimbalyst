@@ -6,6 +6,7 @@ import {
   shutdownExtensionDevServer
 } from '../mcp/extensionDevServer';
 import { isExtensionDevToolsEnabled } from '../utils/store';
+import { invalidateExtensionManifestCache } from '../extensions/extensionManifestCache';
 
 /**
  * Service to manage the Extension Developer Kit MCP server
@@ -243,7 +244,7 @@ export class ExtensionDevService {
           }
 
           // Create symlink
-          await fs.symlink(normalizedPath, symlinkPath, 'junction');
+          await fs.symlink(normalizedPath, symlinkPath, 'junction').finally(invalidateExtensionManifestCache);
           console.log(`[ExtensionDevService] Created dev extension symlink: ${symlinkPath} -> ${normalizedPath}`);
 
           resolve({ success: true, extensionId, symlinkPath });
@@ -290,7 +291,7 @@ export class ExtensionDevService {
 
               if (manifest.id === extensionId) {
                 // Found it - remove the symlink/directory
-                await fs.rm(entryPath, { recursive: true, force: true });
+                await fs.rm(entryPath, { recursive: true, force: true }).finally(invalidateExtensionManifestCache);
                 console.log(`[ExtensionDevService] Removed dev extension: ${extensionId} at ${entryPath}`);
                 resolve({ success: true });
                 return;
@@ -312,6 +313,7 @@ export class ExtensionDevService {
    * Broadcast reload message to all renderer windows
    */
   private async invokeDevReload(extensionId: string, extensionPath: string): Promise<void> {
+    invalidateExtensionManifestCache();
     console.log(`[ExtensionDevService] Broadcasting extension reload: ${extensionId} from ${extensionPath}`);
 
     const windows = BrowserWindow.getAllWindows();

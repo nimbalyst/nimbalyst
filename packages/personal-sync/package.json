@@ -1,0 +1,34 @@
+{
+  "name": "@nimbalyst/personal-sync",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "description": "The relay a person's own devices and machines reach each other through. It forwards frames it can neither read nor alter, and stores none of them.",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "dev": "wrangler dev --local",
+    "typecheck": "node ../../scripts/tsc-native.mjs --noEmit && node ../../scripts/tsc-native.mjs --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@nimbalyst/collab-protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20260908.1",
+    "@types/node": "^20.0.0",
+    "@types/ws": "^8.18.1",
+    "esbuild": "^0.28.1",
+    "miniflare": "5.20261023.3-beta",
+    "typescript": "^6.0.3",
+    "wrangler": "4.156.0",
+    "ws": "^8.19.0"
+  }
+}

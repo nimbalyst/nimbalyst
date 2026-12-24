@@ -8,9 +8,8 @@
  * Resolution honors:
  *  - the contributor's registration order (later contributors win on
  *    duplicate tool names, after a console warning so we notice during dev);
- *  - the MCP prefix stripping rules used by the legacy `CUSTOM_TOOL_WIDGETS`
- *    constant, so `mcp__server__tool_name` lookups still resolve to a
- *    bare `tool_name` registration.
+ *  - the legacy MCP prefix stripping rules for non-extension contributions.
+ *    Extension widget entries require an exact match.
  */
 
 import type { CustomToolWidgetComponent } from '../components/CustomToolWidgets';
@@ -21,7 +20,6 @@ export type TranscriptToolWidgetRegistry = Readonly<
 
 interface WidgetRecord {
   source: string;
-  toolName: string;
   component: CustomToolWidgetComponent;
 }
 
@@ -30,6 +28,10 @@ interface WidgetRecord {
 // duplicates, matching the precedence note in the design plan.
 const contributionsBySource = new Map<string, TranscriptToolWidgetRegistry>();
 const listeners = new Set<() => void>();
+
+function isExtensionSource(source: string): boolean {
+  return source.startsWith('extension:');
+}
 
 let cachedResolution: ReadonlyMap<string, WidgetRecord> | null = null;
 let cachedToolNames: readonly string[] | null = null;
@@ -55,7 +57,7 @@ function buildResolution(): ReadonlyMap<string, WidgetRecord> {
             `'${existing.source}' is being overridden by '${source}'.`,
         );
       }
-      merged.set(toolName, { source, toolName, component });
+      merged.set(toolName, { source, component });
     }
   }
   return merged;
@@ -131,15 +133,21 @@ export function getTranscriptToolWidget(
   const withoutNimbalystPrefix = toolName.replace(/^mcp__nimbalyst__/, '');
   if (withoutNimbalystPrefix !== toolName) {
     const nimbalystMatch = resolution.get(withoutNimbalystPrefix);
-    if (nimbalystMatch) return nimbalystMatch.component;
+    if (nimbalystMatch && !isExtensionSource(nimbalystMatch.source)) return nimbalystMatch.component;
   }
 
   const withoutAnyMcpPrefix = toolName.replace(/^mcp__[^_]+__/, '');
   if (withoutAnyMcpPrefix !== toolName) {
     const mcpMatch = resolution.get(withoutAnyMcpPrefix);
-    if (mcpMatch) return mcpMatch.component;
+    if (mcpMatch && !isExtensionSource(mcpMatch.source)) return mcpMatch.component;
   }
   return undefined;
+}
+
+/** Extension widget entries are used only for their exact advertised name. */
+export function isExtensionTranscriptToolWidget(toolName: string): boolean {
+  const record = getResolution().get(toolName);
+  return record !== undefined && isExtensionSource(record.source);
 }
 
 /**

@@ -1,0 +1,29 @@
+{
+  "type": "reply",
+  "reqId": "r9",
+  "ok": true,
+  "result": {
+    "results": [
+      {
+        "op": "createSession",
+        "requestId": "create-1",
+        "recorded": true,
+        "sessionId": "session-1",
+        "initialPromptId": "request:create-1"
+      },
+      {
+        "op": "submitPrompt",
+        "sessionId": "session-1",
+        "promptId": "p-2",
+        "recorded": true,
+        "status": "interrupted"
+      },
+      {
+        "op": "submitPrompt",
+        "sessionId": "session-1",
+        "promptId": "p-9",
+        "recorded": false
+      }
+    ]
+  }
+}

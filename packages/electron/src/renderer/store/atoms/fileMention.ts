@@ -18,6 +18,7 @@ import { atomFamily } from '../debug/atomFamilyRegistry';
 import { getFileIcon } from '@nimbalyst/runtime/ui/icons/fileIcons';
 import type { TypeaheadOption } from '../../components/Typeahead/GenericTypeahead';
 import { isPathInsideWorkspace } from './workspacePathPrefix';
+import { createRequestSequence } from '../listeners/requestSequence';
 
 // ============================================================
 // Types
@@ -172,15 +173,30 @@ function resultsToOptions(results: FileSearchResult[], workspacePath: string): T
 // ============================================================
 
 /**
+ * One token per workspace: the @-mention list, Quick Open and the card picker
+ * all write the same options atom, so only the newest search may.
+ */
+const fileMentionSearches = createRequestSequence();
+
+/**
  * Search for files matching a query using the ripgrep-based QuickOpen cache.
  * Results are stored directly in fileMentionOptionsAtom.
  */
 export const searchFileMentionAtom = atom(
   null,
-  async (get, set, { workspacePath, query }: { workspacePath: string; query: string }) => {
+  async (get, set, { workspacePath, query, signal }: { workspacePath: string; query: string; signal?: AbortSignal }) => {
     const api = (window as any).electronAPI || (window as any).electron;
-    if (!api?.searchWorkspaceFileNames) return;
+    if (!api?.searchWorkspaceFileNames || signal?.aborted) return;
 
+    const token = fileMentionSearches.next(workspacePath);
+    const isLatest = () => fileMentionSearches.isLatest(workspacePath, token);
+    // An older picker closing must not cancel a newer picker's request.
+    const cancel = () => {
+      if (!isLatest()) return;
+      fileMentionSearches.bump(workspacePath);
+      set(documentsLoadingAtom(workspacePath), false);
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
     set(documentsLoadingAtom(workspacePath), true);
 
     try {
@@ -208,6 +224,7 @@ export const searchFileMentionAtom = atom(
           if (Array.isArray(recent) && recent.length > 0) {
             const inWorkspace = recent.filter(p => isPathInsideWorkspace(p, workspacePath));
             if (inWorkspace.length > 0) {
+              if (!isLatest()) return;
               set(
                 fileMentionOptionsAtom(workspacePath),
                 inWorkspace.map(p => fileToOption(p, workspacePath))
@@ -222,15 +239,18 @@ export const searchFileMentionAtom = atom(
       }
 
       // Main owns cache freshness, including scans invalidated by file watcher events.
+      if (!isLatest()) return;
       const results: FileSearchResult[] = await api.searchWorkspaceFileNames(workspacePath, query);
 
-      if (Array.isArray(results)) {
+      if (Array.isArray(results) && isLatest()) {
         set(fileMentionOptionsAtom(workspacePath), resultsToOptions(results, workspacePath));
       }
     } catch (err) {
       console.error('[fileMention] Search failed:', err);
     } finally {
-      set(documentsLoadingAtom(workspacePath), false);
+      signal?.removeEventListener('abort', cancel);
+      // An older search finishing must not clear the loading state of a newer one.
+      if (isLatest()) set(documentsLoadingAtom(workspacePath), false);
     }
   }
 );
@@ -260,6 +280,8 @@ export const selectFileMentionAtom = atom(
 export const clearFileMentionSearchAtom = atom(
   null,
   (get, set, workspacePath: string) => {
+    fileMentionSearches.bump(workspacePath);
+    set(documentsLoadingAtom(workspacePath), false);
     set(fileMentionOptionsAtom(workspacePath), []);
   }
 );

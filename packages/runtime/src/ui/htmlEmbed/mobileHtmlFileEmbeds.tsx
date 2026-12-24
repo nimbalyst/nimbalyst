@@ -17,6 +17,7 @@ import { setEmbedPluginCallbacks } from '../../editor/plugins/EmbedPlugin/EmbedP
 import { setEmbeddableExtensions } from '../../editor/plugins/EmbedPlugin/embeddableExtensions';
 import { HtmlEmbedFrame } from './HtmlEmbedFrame';
 import { readHtmlEmbedTheme } from './htmlEmbedTheme';
+import { isDashboardFileReference } from '../../utils/dashboardFiles';
 
 import './mobileHtmlFileEmbeds.css';
 
@@ -70,7 +71,19 @@ export function parseMobileEmbedHeight(value: string | undefined): number | unde
 export function installMobileHtmlEmbeds(host: MobileHtmlEmbedHost): MobileHtmlEmbeds {
   const requests = createEmbedFileRequests((id, src) => host.requestFile(id, src));
 
-  const MobileHtmlFileEmbed: React.FC<EmbedFrameProps> = ({ src, label, attrs }) => {
+  const MobileHtmlFileEmbed: React.FC<EmbedFrameProps> = (props) => (
+    // A dashboard runs only in the desktop dashboard viewer. Never read it or
+    // frame it here: this sandbox allows remote assets and popups.
+    isDashboardFileReference(props.src) ? (
+      <div className="mobile-html-embed" contentEditable={false} data-embed-src={props.src}>
+        <div className="mobile-html-embed__placeholder">
+          <span>{props.label || props.src} is a dashboard. Open it in Nimbalyst on desktop.</span>
+        </div>
+      </div>
+    ) : <MobileHtmlPageEmbed {...props} />
+  );
+
+  const MobileHtmlPageEmbed: React.FC<EmbedFrameProps> = ({ src, label, attrs }) => {
     const [result, setResult] = useState<FileResult | null>(null);
     // The mobile apps are dark only.
     const theme = useMemo(() => readHtmlEmbedTheme('dark'), []);

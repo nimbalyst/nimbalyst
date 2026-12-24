@@ -1,4 +1,5 @@
 import { BrowserWindow } from 'electron';
+import { getExtensionPanelPromptSource, getExtensionWidgetPromptSource, getMcpAppPromptSource } from '@nimbalyst/runtime/ai/server/promptAttribution';
 import { logger } from '../../utils/logger';
 import { beginSessionStop } from './sessionStopGeneration';
 import {
@@ -62,17 +63,31 @@ export async function stopSessionQueuedWork(sessionId: string): Promise<StoppedQ
  */
 export function broadcastStoppedPrompts(
   sessionId: string,
-  rows: ReadonlyArray<{ id: string; prompt?: string | null; createdAt?: number; attachments?: unknown[] | null }>,
+  rows: ReadonlyArray<{
+    id: string;
+    prompt?: string | null;
+    createdAt?: number;
+    attachments?: unknown[] | null;
+    documentContext?: { promptProvenance?: unknown } | null;
+  }>,
 ): void {
   if (rows.length === 0) return;
   const payload = {
     sessionId,
-    prompts: rows.map((row) => ({
-      id: row.id,
-      prompt: row.prompt ?? '',
-      timestamp: row.createdAt,
-      attachments: row.attachments,
-    })),
+    prompts: rows.map((row) => {
+      const widget = getExtensionWidgetPromptSource(row.documentContext?.promptProvenance);
+      const panel = getExtensionPanelPromptSource(row.documentContext?.promptProvenance);
+      const app = getMcpAppPromptSource(row.documentContext?.promptProvenance);
+      return {
+        id: row.id,
+        prompt: row.prompt ?? '',
+        timestamp: row.createdAt,
+        attachments: row.attachments,
+        ...(widget && { widgetSender: { extensionId: widget.extensionId } }),
+        ...(panel && { panelSender: { extensionId: panel.extensionId } }),
+        ...(app && { mcpAppSender: { serverName: app.serverName } }),
+      };
+    }),
   };
   for (const window of BrowserWindow.getAllWindows()) {
     if (!window.isDestroyed()) window.webContents.send(QUEUED_PROMPTS_STOPPED_CHANNEL, payload);

@@ -5,6 +5,11 @@ export type ToolDecision = { behavior: 'allow' | 'deny'; updatedInput?: any; mes
 interface TrustStatus {
   trusted: boolean;
   mode: string | null;
+  /**
+   * Set only by a headless host (`packages/node`), where no person can answer
+   * a permission prompt. Never set on the desktop.
+   */
+  noInteractiveApprover?: boolean;
 }
 
 interface ResolveImmediateToolDecisionDeps {
@@ -69,6 +74,15 @@ export async function resolveImmediateToolDecision(
 
   if (toolName === 'EnterPlanMode') {
     deps.setCurrentMode('planning');
+    // On a headless host the fall-through below ends at a permission prompt
+    // nobody can answer, and the turn waits forever. Its policy allows every
+    // tool, so the mode change is allowed. The desktop never sets the flag.
+    if (!hookAsked && pathForTrust && deps.trustChecker) {
+      const trust = deps.trustChecker(pathForTrust);
+      if (trust.trusted && trust.mode === 'bypass-all' && trust.noInteractiveApprover === true) {
+        return { behavior: 'allow', updatedInput: input };
+      }
+    }
     return null; // Let SDK handle natively
   }
 

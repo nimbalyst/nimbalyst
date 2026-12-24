@@ -112,7 +112,7 @@ export const PromptsMenuButton: React.FC<PromptsMenuButtonProps> = ({
                     ) : kind === 'answer' ? (
                       <MaterialSymbol icon="help" size={14} className="text-[var(--nim-primary)]" />
                     ) : (
-                      <MaterialSymbol icon="smart_toy" size={14} />
+                      <MaterialSymbol icon={kind === 'widgetPrompt' ? 'extension' : 'smart_toy'} size={14} />
                     )}
                   </div>
                   {kind === 'answer' ? (
@@ -122,9 +122,9 @@ export const PromptsMenuButton: React.FC<PromptsMenuButtonProps> = ({
                         {truncatePrompt(prompt.answerText ?? '')}
                       </div>
                     </div>
-                  ) : kind === 'agentPrompt' ? (
+                  ) : kind === 'agentPrompt' || kind === 'widgetPrompt' ? (
                     <div className="prompts-item-text flex-1 min-w-0 text-[13px] leading-snug">
-                      <div className="text-[var(--nim-text-faint)] text-[11px]">From another session</div>
+                      <div className="text-[var(--nim-text-faint)] text-[11px]">{prompt.senderLabel}</div>
                       <div className="text-[var(--nim-text-muted)] italic overflow-hidden text-ellipsis line-clamp-2">
                         {truncatePrompt(prompt.promptText)}
                       </div>

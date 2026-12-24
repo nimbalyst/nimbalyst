@@ -1,5 +1,7 @@
 # Welcome to Nimbalyst
 
+[Open your own project](nimbalyst://action/open-project-manager) whenever you are ready; this tutorial stays in your recent projects.
+
 This project is a small, connected workspace you can explore without setting anything up. Open the files, change some text, prompt and interact with the agent , follow a tracker reference, and notice how documents, data, plans, and visual editors stay together.
 
 ## What to try
@@ -41,7 +43,7 @@ On Windows and Linux, use Ctrl wherever this table says Cmd.
 
 | Action | Shortcut |
 | --- | --- |
-| Open the project manager | `Cmd+P` |
+| Open or switch projects | `Cmd+P` |
 | Switch to Files mode | `Cmd+E` |
 | Switch to Agent mode | `Cmd+K` |
 | Switch to Tracker mode | `Cmd+T` |
@@ -54,4 +56,4 @@ On Windows and Linux, use Ctrl wherever this table says Cmd.
 
 Use this workspace as a reference, then bring the same mix of notes, data, designs, tracked work, and a wiki into a project of your own.
 
-[Open the project manager](nimbalyst://action/open-project-manager)
+[Open your own project](nimbalyst://action/open-project-manager)

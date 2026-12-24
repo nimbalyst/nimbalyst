@@ -12,6 +12,7 @@
  * the two would balloon the migration's blast radius. The plan calls for
  * branching at the backend selector, which is exactly what this delivers.
  */
+import type { DatabaseBackupResult } from '../../database/PGLiteDatabaseWorker';
 import * as fs from 'fs/promises';
 import * as fsSync from 'fs';
 import * as path from 'path';
@@ -191,7 +192,7 @@ export class SQLiteBackupService {
    * both failed verification. A second caller awaits the in-flight backup
    * instead of starting another.
    */
-  private inFlight: Promise<{ success: boolean; error?: string }> | null = null;
+  private inFlight: Promise<DatabaseBackupResult> | null = null;
   private metadata: BackupMetadata = {
     currentBackup: null,
     previousBackup: null,
@@ -241,7 +242,7 @@ export class SQLiteBackupService {
    * While one is running, further calls share its result rather than
    * starting a second copy.
    */
-  createBackup(): Promise<{ success: boolean; error?: string }> {
+  createBackup(): Promise<DatabaseBackupResult> {
     if (this.inFlight) {
       this.log('info', '[SQLite Backup] Backup already in flight; joining it instead of starting another');
       return this.inFlight;
@@ -254,7 +255,7 @@ export class SQLiteBackupService {
     return this.inFlight;
   }
 
-  private async doCreateBackup(): Promise<{ success: boolean; error?: string }> {
+  private async doCreateBackup(): Promise<DatabaseBackupResult> {
     this.metadata.lastBackupAttempt = new Date().toISOString();
 
     // Declared outside the try so the catch can clean up the temp .sqlite and
@@ -303,7 +304,7 @@ export class SQLiteBackupService {
       }
       await this.saveMetadata();
       this.log('info', '[SQLite Backup] Backup finished', { rotated });
-      return { success: true };
+      return { success: true, backupPath: path.join(this.backupDir, BACKUP_FILENAMES.current) };
     } catch (err) {
       this.log('error', '[SQLite Backup] Failed to create backup', err);
       if (tempPath) {

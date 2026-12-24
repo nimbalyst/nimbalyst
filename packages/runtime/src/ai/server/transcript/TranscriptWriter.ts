@@ -18,6 +18,10 @@ import type {
   SubagentPayload,
   TurnEndedPayload,
 } from './types';
+import {
+  codexExtensionHostAlias, codexUnboundExtensionHostAlias, extensionToolCallAliases, extensionToolWaitAlias,
+  type ExtensionToolInteraction,
+} from './parsers/extensionToolRows';
 
 export class TranscriptWriter {
   private seededSequence: number | null = null;
@@ -31,7 +35,7 @@ export class TranscriptWriter {
 
   constructor(
     private store: ITranscriptEventStore,
-    private provider: string,
+    readonly provider: string,
   ) {}
 
   /**
@@ -57,6 +61,10 @@ export class TranscriptWriter {
       createdAt?: Date;
       promptActor?: UserMessagePayload['promptActor'];
       promptOrigin?: string;
+      extensionWidget?: UserMessagePayload['extensionWidget'];
+      extensionPanel?: UserMessagePayload['extensionPanel'];
+      mcpApp?: UserMessagePayload['mcpApp'];
+      agentSession?: UserMessagePayload['agentSession'];
       rawMessageId?: number;
     },
   ): Promise<TranscriptEvent> {
@@ -66,6 +74,10 @@ export class TranscriptWriter {
       ...(options?.attachments ? { attachments: options.attachments } : {}),
       ...(options?.promptActor ? { promptActor: options.promptActor } : {}),
       ...(options?.promptOrigin ? { promptOrigin: options.promptOrigin } : {}),
+      ...(options?.extensionWidget ? { extensionWidget: options.extensionWidget } : {}),
+      ...(options?.extensionPanel ? { extensionPanel: options.extensionPanel } : {}),
+      ...(options?.mcpApp ? { mcpApp: options.mcpApp } : {}),
+      ...(options?.agentSession ? { agentSession: options.agentSession } : {}),
       ...(options?.rawMessageId ? { rawMessageId: options.rawMessageId } : {}),
     };
 
@@ -82,6 +94,7 @@ export class TranscriptWriter {
     sessionId: string,
     text: string,
     options?: {
+      subagentId?: string;
       mode?: 'agent' | 'planning' | 'auto';
       createdAt?: Date;
       thinking?: string;
@@ -109,7 +122,7 @@ export class TranscriptWriter {
     if (
       last &&
       last.eventType === 'assistant_message' &&
-      last.subagentId === null &&
+      last.subagentId === (options?.subagentId ?? null) &&
       last.mode === mode
     ) {
       const mergedText = (last.searchableText ?? '') + text;
@@ -131,6 +144,7 @@ export class TranscriptWriter {
 
     return this.insertEvent(sessionId, {
       eventType: 'assistant_message',
+      subagentId: options?.subagentId ?? null,
       searchableText: text,
       searchable: true,
       payload: payload as unknown as Record<string, unknown>,
@@ -201,12 +215,16 @@ export class TranscriptWriter {
       mcpServer?: string | null;
       mcpTool?: string | null;
       providerToolCallId?: string | null;
+      providerToolCallAliases?: string[];
+      rawReference?: ToolCallPayload['rawReference'];
+      extensionInteraction?: ExtensionToolInteraction;
       subagentId?: string | null;
       createdAt?: Date;
     },
   ): Promise<TranscriptEvent> {
     const payload: ToolCallPayload = {
       toolName: params.toolName,
+      ...(params.rawReference && { rawReference: params.rawReference }),
       toolDisplayName: params.toolDisplayName,
       status: 'running',
       description: params.description ?? null,
@@ -215,15 +233,39 @@ export class TranscriptWriter {
       mcpServer: params.mcpServer ?? null,
       mcpTool: params.mcpTool ?? null,
     };
+    const identity = params.extensionInteraction?.identity;
+    const aliases = identity ? extensionToolCallAliases(identity) : params.providerToolCallAliases;
+    const codexIdentity = this.provider === 'openai-codex' ? identity : undefined;
+    if (codexIdentity) {
+      aliases?.push(codexExtensionHostAlias(codexIdentity.callId, codexIdentity.toolName));
+      if (!codexIdentity.codexTurnId && !codexIdentity.codexEditGroupId) {
+        aliases?.push(codexUnboundExtensionHostAlias(codexIdentity.callId, codexIdentity.toolName));
+      }
+    }
 
     return this.insertEvent(sessionId, {
       eventType: 'tool_call',
       searchableText: null,
       searchable: false,
-      payload: payload as unknown as Record<string, unknown>,
-      providerToolCallId: params.providerToolCallId ?? null,
+      payload: { ...payload, ...(aliases && { providerToolCallAliases: aliases }),
+        ...(params.extensionInteraction && { extensionInteraction: params.extensionInteraction }) },
+      providerToolCallId: codexIdentity ? extensionToolWaitAlias(codexIdentity.waitId) : params.providerToolCallId ?? null,
       subagentId: params.subagentId ?? null,
       createdAt: params.createdAt,
+    });
+  }
+
+  async updateExtensionToolInteraction(event: TranscriptEvent, interaction: ExtensionToolInteraction): Promise<void> {
+    const currentAliases = event.payload.providerToolCallAliases;
+    const aliases = new Set([...(Array.isArray(currentAliases) ? currentAliases : []), ...extensionToolCallAliases(interaction.identity)]);
+    if (this.provider === 'openai-codex') {
+      const { callId, toolName } = interaction.identity;
+      aliases.add(codexExtensionHostAlias(callId, toolName));
+    }
+    await this.store.mergeEventPayload(event.id, {
+      extensionInteraction: interaction,
+      providerToolCallAliases: [...aliases],
+      ...(interaction.answer && { status: 'completed' }),
     });
   }
 

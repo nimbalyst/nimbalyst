@@ -41,15 +41,36 @@ import type {
   VoiceContextProvider,
 } from './types';
 import type { CollabContentAdapter } from '@nimbalyst/extension-sdk';
-import type { EditorHostProps } from '@nimbalyst/extension-sdk';
+import type { AgentPanelContribution, AgentPanelProps, EditorHostProps } from '@nimbalyst/extension-sdk';
 import { registerVoiceContextProvider } from './VoiceContextProviderRegistry';
 import { MONACO_BASE_THEMES } from '@nimbalyst/extension-sdk';
 import { getExtensionPlatformService } from './ExtensionPlatformService';
 import { registerThemeContribution } from '../editor/themes/registry';
 import { registerCollabContentAdapter } from '@nimbalyst/collab-adapters';
 import { createDeferredExtensionEditor } from './DeferredExtensionEditor';
+import {
+  extensionMcpToolFullName,
+  isEligibleExtensionTranscriptWidget,
+  namespaceExtensionToolName,
+  sanitizeExtensionMcpToolName,
+} from '../ai/server/services/mcpTopology';
+import { adaptExtensionToolWidget } from '../ui/AgentTranscript/contributions/ExtensionToolWidgetAdapter';
+import {
+  clearTranscriptToolWidgets,
+  setTranscriptToolWidgets,
+  type TranscriptToolWidgetRegistry,
+} from '../ui/AgentTranscript/contributions/TranscriptToolWidgetContributions';
 
 const MANIFEST_FILENAME = 'manifest.json';
+const EXTENSION_DEACTIVATION_TIMEOUT_MS = 5_000;
+
+export function getValidExtensionAITools(module: ExtensionModule): ExtensionAITool[] {
+  if (!Array.isArray(module.aiTools)) return [];
+  return module.aiTools.filter(tool =>
+    tool !== null && typeof tool === 'object' &&
+    typeof tool.name === 'string' && tool.name.trim().length > 0
+  );
+}
 
 const DEFERRED_EDITOR_MANIFEST_KEYS = new Set([
   'customEditors',
@@ -101,6 +122,13 @@ export function shouldDeferExtensionBundle(manifest: ExtensionManifest): boolean
   }
 
   return true;
+}
+
+export interface LoadedAgentPanel {
+  id: `ext:${string}:${string}`;
+  extensionId: string;
+  contribution: AgentPanelContribution;
+  component: ComponentType<AgentPanelProps>;
 }
 
 /**
@@ -186,6 +214,7 @@ function validateManifest(
     !contributions?.transformers &&
     !contributions?.hostComponents &&
     !contributions?.panels &&
+    !contributions?.agentPanels &&
     !contributions?.settingsPanel &&
     !contributions?.settingsRoutes &&
     !contributions?.newFileMenu &&
@@ -203,6 +232,7 @@ function validateManifest(
     !contributions?.transformers &&
     !contributions?.hostComponents &&
     !contributions?.panels &&
+    !contributions?.agentPanels &&
     !contributions?.settingsPanel &&
     !contributions?.settingsRoutes &&
     !contributions?.newFileMenu &&
@@ -784,6 +814,33 @@ function validateManifest(
         }
       }
 
+      if (contributions.agentPanels !== undefined) {
+        if (!Array.isArray(contributions.agentPanels)) {
+          errors.push({
+            error: "Invalid 'contributions.agentPanels' - should be an array",
+            field: 'contributions.agentPanels',
+          });
+        } else {
+          const panelIds = new Set<string>();
+          contributions.agentPanels.forEach((panel, index) => {
+            if (!panel || typeof panel !== 'object' ||
+                !(['id', 'title', 'icon', 'component'] as const).every(key =>
+                  typeof panel[key] === 'string' && panel[key].trim())) {
+              errors.push({
+                error: 'An Agent panel requires an id, title, icon and component',
+                field: `contributions.agentPanels[${index}]`,
+              });
+              return;
+            }
+            if (panelIds.has(panel.id)) {
+              const field = `contributions.agentPanels[${index}].id`;
+              errors.push({ error: `Duplicate Agent panel id '${panel.id}' at ${field}`, field });
+            }
+            panelIds.add(panel.id);
+          });
+        }
+      }
+
       // Validate settingsPanel
       if (contributions.settingsPanel !== undefined) {
         const settingsPanel = contributions.settingsPanel as Record<string, unknown>;
@@ -1281,9 +1338,21 @@ export class ExtensionLoader {
   private loadedExtensions = new Map<string, LoadedExtension>();
   private deferredExtensions = new Map<string, DiscoveredExtension>();
   private loadingExtensions = new Map<string, Promise<ExtensionLoadResult>>();
+  private unloadingExtensions = new Map<string, Promise<void>>();
   private deferredEditorComponents = new Map<string, ComponentType<EditorHostProps>>();
   private listeners = new Set<() => void>();
   private loadSequence = 0;
+  private transcriptToolWidgets = new Map<string, TranscriptToolWidgetRegistry>();
+  private transcriptWidgetAdapters = new WeakMap<
+    NonNullable<ExtensionAITool['transcriptWidget']>,
+    Map<string, ReturnType<typeof adaptExtensionToolWidget>>
+  >();
+
+  private withdrawInteractiveTools(extension: LoadedExtension, reason: 'extension-reloaded' | 'extension-disabled'): void {
+    if (typeof window === 'undefined' || !getValidExtensionAITools(extension.module).some(tool => tool.interactive)) return;
+    const { electronAPI } = window as Window & { electronAPI?: { send(channel: string, ...args: unknown[]): void } };
+    electronAPI?.send('mcp:extension-tool-withdrawn', extension.manifest.id, reason);
+  }
 
   /**
    * Discover all extensions in both user and built-in extensions directories
@@ -1504,6 +1573,7 @@ export class ExtensionLoader {
       !contributions?.transformers &&
       !contributions?.hostComponents &&
       !contributions?.panels &&
+      !contributions?.agentPanels &&
       !contributions?.settingsPanel &&
       !contributions?.settingsRoutes &&
       !contributions?.newFileMenu &&
@@ -1522,6 +1592,7 @@ export class ExtensionLoader {
       !contributions?.transformers &&
       !contributions?.hostComponents &&
       !contributions?.panels &&
+      !contributions?.agentPanels &&
       !contributions?.settingsPanel &&
       !contributions?.settingsRoutes &&
       !contributions?.newFileMenu &&
@@ -1640,6 +1711,8 @@ export class ExtensionLoader {
    * Unload an extension by ID
    */
   async unloadExtension(extensionId: string): Promise<void> {
+    const pending = this.unloadingExtensions.get(extensionId);
+    if (pending) return pending;
     const loaded = this.loadedExtensions.get(extensionId);
     if (!loaded) {
       if (this.deferredExtensions.delete(extensionId)) {
@@ -1653,55 +1726,54 @@ export class ExtensionLoader {
       return;
     }
 
+    const unloading = Promise.resolve().then(() => this.finishUnload(loaded));
+    this.unloadingExtensions.set(extensionId, unloading);
+    this.withdrawInteractiveTools(loaded, 'extension-reloaded');
+    const source = `extension:${extensionId}`;
+    this.transcriptToolWidgets.delete(source);
+    clearTranscriptToolWidgets(source);
+    if (loaded.manifest.contributions?.agentPanels?.length) this.notifyListeners();
     try {
-      // Call deactivate if it exists
-      if (loaded.module.deactivate) {
-        await loaded.module.deactivate();
-      }
-
-      // Dispose all subscriptions
-      for (const subscription of loaded.context.subscriptions) {
-        try {
-          subscription.dispose();
-        } catch (error) {
-          console.error(
-            `[ExtensionLoader] Error disposing subscription for ${extensionId}:`,
-            error
-          );
-        }
-      }
-
-      // Remove injected styles
-      loaded.disposeStyles?.();
-
-      // Unregister theme contributions
-      if (loaded.themeUnregisters) {
-        for (const fn of loaded.themeUnregisters) {
-          try {
-            fn();
-          } catch (error) {
-            console.error(
-              `[ExtensionLoader] Error unregistering theme for ${extensionId}:`,
-              error
-            );
-          }
-        }
-        loaded.themeUnregisters = [];
-      }
-
-      // Remove from loaded extensions
-      this.loadedExtensions.delete(extensionId);
-      this.notifyListeners();
-
-      console.info(
-        `[ExtensionLoader] Unloaded extension: ${loaded.manifest.name}`
-      );
-    } catch (error) {
-      console.error(
-        `[ExtensionLoader] Error unloading extension ${extensionId}:`,
-        error
-      );
+      await unloading;
+    } finally {
+      this.unloadingExtensions.delete(extensionId);
     }
+  }
+
+  private async finishUnload(loaded: LoadedExtension): Promise<void> {
+    const extensionId = loaded.manifest.id;
+    if (loaded.module.deactivate) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const timeout = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(
+            `deactivate() timed out after ${EXTENSION_DEACTIVATION_TIMEOUT_MS} ms`,
+          )), EXTENSION_DEACTIVATION_TIMEOUT_MS);
+        });
+        await Promise.race([loaded.module.deactivate(), timeout]);
+      } catch (error) {
+        console.error(`[ExtensionLoader] Error deactivating ${extensionId}:`, error);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    const cleanup = [
+      ...loaded.context.subscriptions.map(subscription => () => subscription.dispose()),
+      ...(loaded.disposeStyles ? [loaded.disposeStyles] : []),
+      ...(loaded.themeUnregisters ?? []),
+    ];
+    for (const dispose of cleanup) {
+      try {
+        dispose();
+      } catch (error) {
+        console.error(`[ExtensionLoader] Error disposing resources for ${extensionId}:`, error);
+      }
+    }
+    loaded.themeUnregisters = [];
+    this.loadedExtensions.delete(extensionId);
+    this.notifyListeners();
+    console.info(`[ExtensionLoader] Unloaded extension: ${loaded.manifest.name}`);
   }
 
   /**
@@ -1722,6 +1794,7 @@ export class ExtensionLoader {
     const loaded = this.loadedExtensions.get(extensionId);
     if (loaded) {
       loaded.enabled = false;
+      this.withdrawInteractiveTools(loaded, 'extension-disabled');
       this.notifyListeners();
       return;
     }
@@ -1812,7 +1885,7 @@ export class ExtensionLoader {
     for (const loaded of this.loadedExtensions.values()) {
       if (!loaded.enabled) continue;
 
-      const extensionTools = loaded.module.aiTools || [];
+      const extensionTools = getValidExtensionAITools(loaded.module);
       for (const tool of extensionTools) {
         tools.push({
           extensionId: loaded.manifest.id,
@@ -2192,6 +2265,24 @@ export class ExtensionLoader {
     return panels;
   }
 
+  /** Agent panel modes are available only while their extension is loaded and enabled. */
+  getAgentPanels(): LoadedAgentPanel[] {
+    const panels = new Map<LoadedAgentPanel['id'], LoadedAgentPanel>();
+    for (const { manifest, module, enabled } of this.loadedExtensions.values()) {
+      if (!enabled || this.unloadingExtensions.has(manifest.id)) continue;
+      const components = module.agentPanels ?? {};
+      for (const contribution of manifest.contributions?.agentPanels ?? []) {
+        const component = Object.hasOwn(components, contribution.component)
+          ? components[contribution.component] : undefined;
+        if (component) {
+          const id = `ext:${manifest.id}:${contribution.id}` as const;
+          panels.set(id, { id, extensionId: manifest.id, contribution, component });
+        }
+      }
+    }
+    return [...panels.values()];
+  }
+
   /**
    * Get all settings panel contributions from loaded extensions.
    * These appear in the Settings screen under the "Extensions" section.
@@ -2299,6 +2390,11 @@ export class ExtensionLoader {
   }
 
   private notifyListeners(): void {
+    try {
+      this.syncTranscriptToolWidgets();
+    } catch (error) {
+      console.error('[ExtensionLoader] Error syncing transcript tool widgets:', error);
+    }
     for (const listener of this.listeners) {
       try {
         listener();
@@ -2306,6 +2402,56 @@ export class ExtensionLoader {
         console.error('[ExtensionLoader] Error in listener:', error);
       }
     }
+  }
+
+  private syncTranscriptToolWidgets(): void {
+    const candidates = this.getAITools().map(({ extensionId, tool }) => {
+      const namespaced = namespaceExtensionToolName(extensionId, tool.name);
+      return {
+        extensionId,
+        widget: tool.transcriptWidget,
+        name: extensionMcpToolFullName(extensionId, namespaced),
+        dispatchName: sanitizeExtensionMcpToolName(namespaced),
+      };
+    });
+    const occurrences = new Map<string, number>();
+    for (const { dispatchName } of candidates) {
+      occurrences.set(dispatchName, (occurrences.get(dispatchName) ?? 0) + 1);
+    }
+
+    const next = new Map<string, Record<string, ReturnType<typeof adaptExtensionToolWidget>>>();
+    for (const { extensionId, widget, name, dispatchName } of candidates) {
+      if (!widget || this.unloadingExtensions.has(extensionId)) continue;
+      if (!isEligibleExtensionTranscriptWidget(extensionId, typeof widget === 'function' || typeof widget === 'object', occurrences.get(dispatchName) ?? 0)) continue;
+
+      const source = `extension:${extensionId}`;
+      let adapters = this.transcriptWidgetAdapters.get(widget);
+      if (!adapters) {
+        adapters = new Map();
+        this.transcriptWidgetAdapters.set(widget, adapters);
+      }
+      let adapter = adapters.get(extensionId);
+      if (!adapter) {
+        adapter = adaptExtensionToolWidget(widget, extensionId);
+        adapters.set(extensionId, adapter);
+      }
+      const registry = next.get(source) ?? {};
+      registry[name] = adapter;
+      next.set(source, registry);
+    }
+
+    for (const source of this.transcriptToolWidgets.keys()) {
+      if (!next.has(source)) clearTranscriptToolWidgets(source);
+    }
+    for (const [source, registry] of next) {
+      const previous = this.transcriptToolWidgets.get(source);
+      const names = Object.keys(registry);
+      if (!previous || names.length !== Object.keys(previous).length ||
+          names.some(name => registry[name] !== previous[name])) {
+        setTranscriptToolWidgets(source, registry);
+      }
+    }
+    this.transcriptToolWidgets = next;
   }
 
   /**

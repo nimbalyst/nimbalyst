@@ -17,6 +17,7 @@
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 
 import { SettingsControlService } from "../services/SettingsControlService";
+import type { InteractivePromptCallExtra } from "./tools/interactivePromptKeepalive";
 import {
   buildExtensionInventory,
   scanInstalledExtensions,
@@ -79,7 +80,7 @@ const TOOLS = [
         workspacePath: { type: "string", description: "Absolute workspace path." },
         enableSessionSync: {
           type: "boolean",
-          description: "Set true to add this project to session sync, false to remove. Omit to leave unchanged.",
+          description: "Set true to sync this project's sessions to the phone, false to stop. In all-projects mode (settings_get_overview sessionSync.projectMode = 'all') false adds the project to the exclusions and true removes it from them; in selected mode it adds or removes the project from the selection. Omit to leave unchanged.",
         },
         enableDocumentSync: {
           type: "boolean",
@@ -145,7 +146,7 @@ const TOOLS = [
   {
     name: "ai_set_default_model",
     description:
-      "Set the default AI model for new sessions, in the form 'provider:model' (e.g. 'claude-code:sonnet'). The provider must already be configured.",
+      "Set the default AI model for new sessions, in the form 'provider:model' (e.g. 'claude-code:sonnet'). The provider must already be configured. Call ai_list_models for the ids this install offers.",
     inputSchema: {
       type: "object",
       properties: { providerModel: { type: "string" } },
@@ -208,7 +209,7 @@ const TOOLS = [
   {
     name: "workspace_set_trust",
     description:
-      "Set the agent trust mode for a workspace. Permission modes: 'ask' (smart per-tool permission prompts), 'allow-all' (auto-approve file edits), 'bypass-all' (Agent-verified when allowAllUsesClassifier is true; Allow everything otherwise). The classifier flag is preserved unless allowAllUsesClassifier is passed; the loosest setting is mode='bypass-all' with allowAllUsesClassifier=false. The result reports permissionMode and allowAllUsesClassifier before and after. Users can change it in Settings > Project > Agent Permissions. Set trusted=false to untrust. Bypass-all is powerful -- ask the user to confirm via AskUserQuestion before using it on unfamiliar projects.",
+      "Set the agent trust mode for a workspace. Permission modes: 'ask' (smart per-tool permission prompts), 'allow-all' (auto-approve file edits), 'bypass-all' (Agent-verified when allowAllUsesClassifier is true; Allow everything otherwise). The classifier flag is preserved unless allowAllUsesClassifier is passed; the loosest setting is mode='bypass-all' with allowAllUsesClassifier=false. The result reports permissionMode and allowAllUsesClassifier before and after. Users can change it in Settings > Project > Agent Permissions. Set trusted=false to untrust. Changing a project other than this session's own waits for the user to confirm, in every permission mode; if they decline or do not answer, nothing changes. Bypass-all is powerful -- ask the user to confirm via AskUserQuestion before using it on unfamiliar projects.",
     inputSchema: {
       type: "object",
       properties: {
@@ -265,6 +266,8 @@ export async function dispatchSettingsTool(
   rawArgs: unknown,
   aiSessionId: string,
   workspaceId: string | undefined,
+  /** `ownProject` is the project the caller's token names, if it names one. */
+  call: { request?: unknown; extra?: InteractivePromptCallExtra; ownProject?: string } = {},
 ): Promise<{ content: Array<{ type: string; text: string }>; isError: boolean }> {
   const toolName = name.replace(/^mcp__nimbalyst-[a-z]+__/, "");
   const args = (rawArgs ?? {}) as Record<string, any>;
@@ -365,7 +368,7 @@ export async function dispatchSettingsTool(
             trusted: !!args.trusted,
             mode: args.mode,
             allowAllUsesClassifier: args.allowAllUsesClassifier,
-          }),
+          }, { workspacePath: call.ownProject, call }),
         );
 
       case "tracker_set_issue_key_prefix":

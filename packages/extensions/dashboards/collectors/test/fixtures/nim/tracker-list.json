@@ -1,0 +1,26 @@
+{
+  "items": [
+    {"id":"t1","primaryType":"task","typeTags":["task"],"issueKey":"DEMO-12","source":"native","archived":false,"syncStatus":"synced",
+     "system":{"workspace":"/private/path/demo","createdAt":"2026-12-01T10:00:00Z","updatedAt":"2026-12-16T08:00:00Z","linkedPullRequests":[{"remote":"example/demo","number":42,"url":"https://github.com/example/demo/pull/42"}],"comments":[{"body":"PRIVATE-TRACKER-COMMENT"}]},
+     "fields":{"title":"Worktree status shows mixed separators","status":"in-progress","priority":"high","description":"PRIVATE-DESCRIPTION"}},
+    {"id":"t2","primaryType":"task","typeTags":["task"],"issueKey":"DEMO-14","source":"native","archived":false,"syncStatus":"synced",
+     "system":{"workspace":"/private/path/demo","createdAt":"2026-12-02T10:00:00Z","updatedAt":"2026-12-16T08:05:00Z"},
+     "fields":{"title":"Relay cutover <script>alert(1)</script>","status":"blocked","priority":"high"}},
+    {"id":"t3","primaryType":"bug","typeTags":["bug"],"localKey":"DEMO.3","source":"native","archived":false,"syncStatus":"local",
+     "system":{"workspace":"/private/path/demo","createdAt":"2026-12-05T10:00:00Z","updatedAt":"2026-12-17T02:40:00Z"},
+     "fields":{"title":"Retire legacy payload table","status":"Blocked","priority":"medium"}},
+    {"id":"t4","primaryType":"task","typeTags":["task"],"issueKey":"DEMO-20","source":"native","archived":false,"syncStatus":"synced",
+     "system":{"workspace":"/private/path/demo","createdAt":"2026-12-10T10:00:00Z","updatedAt":"2026-12-10T10:00:00Z"},
+     "fields":{"title":"Keyboard reorder for columns","status":"to-do","priority":"medium"}},
+    {"id":"t5","primaryType":"task","typeTags":["task"],"issueKey":"DEMO-9","source":"native","archived":false,"syncStatus":"synced",
+     "system":{"workspace":"/private/path/demo","createdAt":"2026-11-10T10:00:00Z","updatedAt":"2026-12-11T10:00:00Z"},
+     "fields":{"title":"Shipped already","status":"done","priority":"low"}},
+    {"id":"m1","primaryType":"milestone","typeTags":["milestone"],"issueKey":"DEMO-1","source":"native","archived":false,"syncStatus":"synced",
+     "system":{"workspace":"/private/path/demo","createdAt":"2026-11-01T10:00:00Z","updatedAt":"2026-12-01T10:00:00Z"},
+     "fields":{"title":"0.87 alpha","status":"in-progress","targetDate":"2026-12-22"}},
+    {"id":"m2","primaryType":"milestone","typeTags":["milestone"],"issueKey":"DEMO-2","source":"native","archived":false,"syncStatus":"synced",
+     "system":{"workspace":"/private/path/demo","createdAt":"2026-11-01T10:00:00Z","updatedAt":"2026-12-01T10:00:00Z"},
+     "fields":{"title":"Dashboards, step 1","status":"planned"}}
+  ],
+  "count": 7
+}

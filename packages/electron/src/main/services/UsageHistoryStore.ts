@@ -1,9 +1,6 @@
 import Store from '../utils/privateSettingsStore';
-import {
-  recordUsageWeekSamples,
-  type UsageWeekRecord,
-  type UsageWeekSample,
-} from '../../shared/usageHistory';
+import { recordUsageWeekSamples, usageWeekSamples, type UsageWeekRecord } from '../../shared/usageHistory';
+import type { ProviderUsageSnapshot } from '../../shared/providerUsage';
 
 interface UsageHistoryFile {
   weeks: UsageWeekRecord[];
@@ -24,8 +21,9 @@ class UsageHistoryStore {
     return this.store;
   }
 
-  /** Records the samples and returns this provider's history (meters starting with `${provider}:`). */
-  record(provider: 'claude' | 'codex', samples: UsageWeekSample[], now = Date.now()): UsageWeekRecord[] {
+  /** Records the snapshot's weekly meters and returns this provider's history (meters starting with `${provider}:`). */
+  record(snapshot: ProviderUsageSnapshot, now = Date.now()): UsageWeekRecord[] {
+    const samples = usageWeekSamples(snapshot);
     const store = this.getStore();
     const stored = store.get('weeks');
     let weeks = Array.isArray(stored) ? stored : [];
@@ -33,7 +31,7 @@ class UsageHistoryStore {
       weeks = recordUsageWeekSamples(weeks, samples, now);
       store.set('weeks', weeks);
     }
-    return weeks.filter(week => week.meter.startsWith(`${provider}:`));
+    return weeks.filter(week => week.meter.startsWith(`${snapshot.provider}:`));
   }
 }
 

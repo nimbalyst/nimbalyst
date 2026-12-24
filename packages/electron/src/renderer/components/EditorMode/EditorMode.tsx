@@ -418,6 +418,7 @@ const EditorMode = forwardRef<EditorModeRef, EditorModeProps>(function EditorMod
     // Save dirty tabs before closing to prevent data loss
     if (isDirty && saveTabByIdRef.current) {
       await saveTabByIdRef.current(tabId);
+      if (store.get(editorDirtyAtom(editorKey))) return;
     }
     currentTabs.removeTab(tabId);
   }, []); // No dependencies - uses refs for all mutable state

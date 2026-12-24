@@ -356,6 +356,29 @@ describe('moveLocalWikiToTeam', () => {
     expect(report).toMatchObject({ verified: true, editorPagesWritten: 2 });
   });
 
+  it('moves a dashboard as a dashboard page, never an HTML page, with its source unchanged', async () => {
+    const opened = await makeWiki();
+    const source = '<script>document.title = "q"</script><a href="Notes.md">Notes</a>';
+    writeFileSync(path.join(opened.dir, 'Queue.dashboard.html'), source);
+    await opened.wiki.command({ type: 'register-document', title: 'Notes', parentFolderId: null, body: 'n\n' });
+    await opened.wiki.rescan();
+    const queue = (await opened.wiki.snapshot()).pages.find((page) => page.path === 'Queue.dashboard.html')!.id;
+    const server = fakeServer();
+    const written = new Map<string, string>();
+    const content = {
+      writeEditorPage: async (page: { documentId: string; text: string }) => (written.set(page.documentId, page.text), { ok: true as const, outcome: 'seeded' as const }),
+      uploadFile: async () => ({ ok: false as const, code: 'unused', message: 'unused' }),
+    };
+    const loadEditorModels = async () => ({ editorCodecs: { documentTypes: ['html', 'dashboard'] } }) as never;
+
+    const report = await moveLocalWikiToTeam(opened, {}, { call: server.call, ...noWait, loadEditorModels, content });
+
+    expect(server.pages.get(queue)).toMatchObject({ kind: 'editorPage', documentType: 'dashboard', fileExtension: '.dashboard.html', editorId: 'builtin.dashboard', body: '' });
+    // Its links are not rewritten: a dashboard's bytes are what was reviewed.
+    expect(written.get(`t-${queue}`)).toBe(source);
+    expect(report).toMatchObject({ verified: true, counts: { skipped: 0 } });
+  });
+
   it("uploads a typed page's images into its body document, and writes nothing into a page the server refused as another type", async () => {
     const opened = await makeWiki();
     const trackers = path.join(opened.projectRoot, '.nimbalyst', 'trackers');

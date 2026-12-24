@@ -11,7 +11,8 @@
  */
 
 import type { RawMessage } from '../TranscriptTransformer';
-import type { TranscriptEvent, InteractivePromptPayload, TurnEndedPayload, UserMessagePayload, PermissionDeniedReasonType } from '../types';
+import type { ExtensionToolPresented, ExtensionToolResponse } from './extensionToolRows';
+import type { TranscriptEvent, InteractivePromptPayload, TurnEndedPayload, UserMessagePayload, PermissionDeniedReasonType, ToolCallRawReference } from '../types';
 
 // ---------------------------------------------------------------------------
 // Parse context (provided by the transformer to parsers)
@@ -28,7 +29,7 @@ export interface ParseContext {
    * Scoped to the current session so that providers that reuse short item IDs
    * (e.g. Codex `item_1`) don't collide with events from other sessions.
    */
-  findByProviderToolCallId(id: string): Promise<TranscriptEvent | null>;
+  findByProviderToolCallId(id: string, order?: 'oldest' | 'latest'): Promise<TranscriptEvent | null>;
   /**
    * Find the most recent active (running/pending) tool_call event whose
    * canonical providerToolCallId is either the raw id directly or a Codex
@@ -52,15 +53,20 @@ export interface UserMessageDescriptor {
   inputType?: 'user' | 'system_message';
   attachments?: UserMessagePayload['attachments'];
   createdAt?: Date;
-  /** Stamped from the raw row's metadata by `stampPromptSource`, not by parsers. */
+  /** Stamped from the raw row's metadata after provider parsing. */
   promptActor?: UserMessagePayload['promptActor'];
   promptOrigin?: string;
+  extensionWidget?: UserMessagePayload['extensionWidget'];
+  extensionPanel?: UserMessagePayload['extensionPanel'];
+  mcpApp?: UserMessagePayload['mcpApp'];
+  agentSession?: UserMessagePayload['agentSession'];
   rawMessageId?: number;
 }
 
 export interface AssistantMessageDescriptor {
   type: 'assistant_message';
   text: string;
+  subagentId?: string;
   mode?: 'agent' | 'planning' | 'auto';
   createdAt?: Date;
   /**
@@ -115,12 +121,14 @@ export interface SystemMessageDescriptor {
 export interface ToolCallStartedDescriptor {
   type: 'tool_call_started';
   toolName: string;
+  rawReference?: ToolCallRawReference;
   toolDisplayName: string;
   arguments: Record<string, unknown>;
   targetFilePath?: string | null;
   mcpServer?: string | null;
   mcpTool?: string | null;
   providerToolCallId?: string | null;
+  providerToolCallAliases?: string[];
   subagentId?: string | null;
   createdAt?: Date;
 }
@@ -192,6 +200,7 @@ export interface TurnEndedDescriptor {
 }
 
 export type CanonicalEventDescriptor =
+  | { type: 'extension_tool_interaction'; row: ExtensionToolPresented | ExtensionToolResponse; createdAt: Date; rawReference?: ToolCallRawReference }
   | UserMessageDescriptor
   | AssistantMessageDescriptor
   | SystemMessageDescriptor

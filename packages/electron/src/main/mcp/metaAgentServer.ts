@@ -3,7 +3,7 @@ import type { OrchestrationMessageKind } from '@nimbalyst/runtime/ai/server/type
  * Meta-agent (child-session orchestration) tool surface — `create_session`,
  * `spawn_session`, `send_prompt`, `list_queued_prompts`, `respond_to_prompt`,
  * `get_session_status`, `get_session_result`, `list_spawned_sessions`,
- * `list_worktrees`, `consume_session_inbox`.
+ * `list_worktrees`, `ai_list_models`, `consume_session_inbox`.
  *
  * MCP consolidation: these tools are served by the unified internal MCP HTTP
  * server's `/mcp/host` endpoint (`nimbalyst-host`). This module exports the tool
@@ -98,6 +98,11 @@ interface MetaAgentToolFns {
     metaSessionId: string,
     workspaceId: string
   ) => Promise<string>;
+  listModels: (
+    metaSessionId: string,
+    workspaceId: string,
+    args: { query?: string }
+  ) => Promise<string>;
   createSession: (
     metaSessionId: string,
     workspaceId: string,
@@ -174,8 +179,12 @@ const REPORTING_SCHEMA = {
   type: "string",
   enum: ["none", "final", "messages"],
   description:
-    "How the new session reports back to you. \"none\" (default): nothing, fire and forget. \"final\": you are notified when it completes, errors or needs input, and its final response is the report. \"messages\": as final, and it may also send material changes mid-run. Choose messages only when you will act on them before it finishes.",
+    "How the new session reports back to you. \"none\" (default): fire and forget. \"final\": automatic mode forwards lifecycle updates and the final response; manual mode requires a deliberate send_prompt for any return. \"messages\": as final, with informational reports for material changes mid-run. In either mode, explicitly authorize an actionable return in the brief when you need parent inspection, a decision, or continuation.",
 };
+
+/** Where a valid model id comes from, shared by every tool that takes one. */
+const MODEL_ARG_GUIDANCE =
+  "Ids are specific to this install: call ai_list_models to find the id for a model the user named rather than guessing or searching files. A name that matches exactly one offered model (e.g. 'sonnet') is resolved for you and the result reports the id used in modelResolution; a name that matches several returns the candidates.";
 
 /**
  * The single source-of-truth list of meta-agent tools, in MCP
@@ -199,9 +208,24 @@ export const META_AGENT_TOOL_DEFS: Array<{
     },
   },
   {
+    name: "ai_list_models",
+    description:
+      "List the AI models this install offers for sessions: the enabled models from the user's configured providers, grouped by provider, plus the current default. Use it whenever the user names a model (\"use neon\", \"try it on the codex model\") to find the exact id to pass as `model` to spawn_session or create_session, or to ai_set_default_model. Pass query to filter by name. Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description:
+            "Optional words to filter by; a model is returned when its id, name or provider name contains every word (e.g. 'neon', 'gpt 5.5').",
+        },
+      },
+    },
+  },
+  {
     name: "create_session",
     description:
-      "Create a worker session for part of a task you are coordinating. It nests under you in the session tree, shares your working directory, and is seeded with an initial prompt. Set reporting to \"final\" when you need its result. For unrelated work, or for continuing this work in a fresh session, use spawn_session with isolated=true or besideCaller=true where that tool is available. Pass toolScope to control the child's capabilities: use \"read\" or \"write\" for analyze/research tasks so the child cannot run builds or claim to have run them; \"full\" (default) grants run_command.",
+      "Create a worker session for part of a task you are coordinating. It nests under you in the session tree, shares your working directory, and is seeded with an initial prompt. Set reporting to \"final\" and specify any required return in the brief. For unrelated work, or for continuing this work in a fresh session, use spawn_session with isolated=true or besideCaller=true where that tool is available. Pass toolScope to control the child's capabilities: use \"read\" or \"write\" for analyze/research tasks so the child cannot run builds or claim to have run them; \"full\" (default) grants run_command.",
     inputSchema: {
       type: "object",
       properties: {
@@ -216,7 +240,8 @@ export const META_AGENT_TOOL_DEFS: Array<{
         },
         model: {
           type: "string",
-          description: "Optional explicit model identifier.",
+          description:
+            "Optional explicit model identifier. " + MODEL_ARG_GUIDANCE,
         },
         prompt: {
           type: "string",
@@ -253,7 +278,7 @@ export const META_AGENT_TOOL_DEFS: Array<{
       "Start another session from this one. Choose the setup from what the user asked for:\n" +
       "- Unrelated work (\"start a new session to fix that other bug\", \"track this down separately\"): isolated=true and reporting \"none\". It is an independent top-level session that does and commits its own work; do not wait for it or check on it.\n" +
       "- The same work continued in a fresh session (context is too long, or a handoff to a successor): besideCaller=true and reporting \"none\". It sits beside you, so a chain of handoffs stays flat.\n" +
-      "- Workers for one task you are coordinating (the user asked you to orchestrate, split up or parallelize a piece of work): omit both flags so it nests under you in the session tree, and set reporting \"final\" so you get its result.\n" +
+      "- Workers for one task you are coordinating (the user asked you to orchestrate, split up or parallelize a piece of work): omit both flags so it nests under you in the session tree, set reporting \"final\", and specify any required return in the brief.\n" +
       "The new session runs in your working directory (your worktree, if you are in one); pass useWorktree=true only when the user asks for a separate branch. Reporting defaults to \"none\" (fire and forget). Used by /launch-new-session.",
     inputSchema: {
       type: "object",
@@ -285,7 +310,8 @@ export const META_AGENT_TOOL_DEFS: Array<{
         model: {
           type: "string",
           description:
-            "Optional explicit model identifier (e.g. 'claude-code:opus'). When omitted, the new session uses the global default model unless inheritModel=true. Wins over inheritModel when both are set.",
+            "Optional explicit model identifier (e.g. 'claude-code:opus'). When omitted, the new session uses the global default model unless inheritModel=true. Wins over inheritModel when both are set. " +
+            MODEL_ARG_GUIDANCE,
         },
         inheritModel: {
           type: "boolean",
@@ -375,13 +401,13 @@ export const META_AGENT_TOOL_DEFS: Array<{
   {
     name: "send_prompt",
     description:
-      "Queue a follow-up prompt for a session. An instruction to an idle session starts processing immediately; a report or status is batched and delivered within a few minutes, subject to session admission checks. Sustained report traffic uses a longer batching delay, never a delivery hold. A busy session reads reports only between its turns; a report sent while your previous one is still unread is added to that queued message, and the result says how many it holds. Do not message the session that started you unless it asked for reports.",
+      "Queue a follow-up prompt for a session. An instruction to an idle session starts processing immediately; a report or status is batched and delivered within a few minutes, subject to session admission checks. Sustained report traffic uses a longer batching delay, never a delivery hold. A busy session reads reports only between its turns; a report sent while your previous one is still unread is added to that queued message, and the result says how many it holds. Do not message the session that started you unless it asked for reports or explicitly requested an action on your return.",
     inputSchema: {
       type: "object",
       properties: {
         sessionId: {
           type: "string",
-          description: "The target child session ID.",
+          description: "The target session ID.",
         },
         prompt: {
           type: "string",
@@ -501,6 +527,7 @@ export const META_AGENT_TOOL_DEFS: Array<{
 // BaseAgentProvider.META_AGENT_ALLOWED_TOOLS.
 const EXTENSION_META_AGENT_ALLOWED_TOOLS = new Set<string>([
   "list_worktrees",
+  "ai_list_models",
   "create_session",
   "get_session_status",
   "get_session_result",
@@ -557,6 +584,10 @@ export async function dispatchMetaAgentTool(
   switch (toolName) {
     case "list_worktrees":
       return toolFns.listWorktrees(aiSessionId, effectiveWorkspaceId);
+    case "ai_list_models":
+      return toolFns.listModels(aiSessionId, effectiveWorkspaceId, {
+        query: typeof args?.query === "string" ? args.query : undefined,
+      });
     case "create_session":
       return toolFns.createSession(aiSessionId, effectiveWorkspaceId, (args ?? {}) as CreateSessionArgs);
     case "spawn_session":

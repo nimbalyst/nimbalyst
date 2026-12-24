@@ -125,7 +125,7 @@ export const TranscriptSidebar: React.FC<TranscriptSidebarProps> = ({
                         fontWeight: 600,
                         flexShrink: 0
                       }}>
-                        #{index + 1}
+                        {marker.senderLabel ?? `#${index + 1}`}
                       </span>
                       <div style={{
                         flex: 1,

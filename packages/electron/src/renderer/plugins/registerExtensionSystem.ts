@@ -29,6 +29,8 @@ import { initializeExtensionDocumentHeaderBridge, syncExtensionDocumentHeaders }
 import { syncExtensionEditors } from '../extensions/ExtensionEditorBridge';
 import { initializeExtensionThemeBridge } from '../extensions/ExtensionThemeBridge';
 import { initializeExtensionAgentProviderSync } from '../store/extensionAgentProviderSync';
+import { syncExtensionAgentPanelsAtom } from '../store/atoms/extensionAgentPanels';
+import { store } from '@nimbalyst/runtime/store';
 import { hiddenTabManager } from '../services/HiddenTabManager';
 import { selectFileForExtensionTest } from './extensionTestOpenFile';
 
@@ -59,6 +61,7 @@ let rendererEvalListenerSetup = false;
 
 // Track if extension test listeners are set up
 let extensionTestListenersSetup = false;
+let agentPanelSyncInitialized = false;
 
 /**
  * Set up IPC listener for screenshot capture requests from main process.
@@ -663,6 +666,13 @@ export async function registerExtensionSystem(): Promise<void> {
     // ModelIdentifier as extensions load / re-scan / unload (not only at
     // startup), so a provider enabled after launch is recognized immediately.
     initializeExtensionAgentProviderSync();
+    if (!agentPanelSyncInitialized) {
+      const loader = getExtensionLoader();
+      const syncAgentPanels = () => store.set(syncExtensionAgentPanelsAtom, loader.getAgentPanels());
+      loader.subscribe(syncAgentPanels);
+      syncAgentPanels();
+      agentPanelSyncInitialized = true;
+    }
 
     // Expose extension tools bridge on window in dev mode for Playwright page.evaluate() access
     if (process.env.NODE_ENV !== 'production') {

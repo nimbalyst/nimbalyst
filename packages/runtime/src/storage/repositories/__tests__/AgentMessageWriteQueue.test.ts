@@ -599,3 +599,46 @@ describe('AgentMessageWriteQueue — database outage retention', () => {
     }
   });
 });
+
+describe('AgentMessageWriteQueue — flushBuffered (bounded kick before a host decision)', () => {
+  it('writes the rows buffered at call time, then leaves later rows to the idle timer', async () => {
+    vi.useFakeTimers();
+    try {
+      const { writer, batches } = makeRecordingWriter();
+      const queue = new AgentMessageWriteQueue({ writer, idleFlushMs: 200 });
+      const mine = queue.enqueue(makeMessage({ content: 'mine' }));
+      await queue.flushBuffered();
+      queue.enqueue(makeMessage({ sessionId: 'session-b', content: 'later' }));
+      await mine;
+      await Promise.resolve();
+      expect(batches.map((b) => b.map((m) => m.content))).toEqual([['mine']]);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(batches.map((b) => b.map((m) => m.content))).toEqual([['mine'], ['later']]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not force a retry while the database is refusing writes (the backoff owns it)', async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const queue = new AgentMessageWriteQueue({
+        writer: async () => { calls += 1; throw codedError(DB_REQUEST_NOT_SUBMITTED); },
+        idleFlushMs: 200,
+        retryBaseMs: 500,
+        logger: { warn: () => {} },
+      });
+      void queue.enqueue(makeMessage()).catch(() => {});
+      await vi.advanceTimersByTimeAsync(200);
+      expect(calls).toBe(1);
+      await queue.flushBuffered();
+      expect(calls).toBe(1);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(calls).toBe(2);
+      await queue.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

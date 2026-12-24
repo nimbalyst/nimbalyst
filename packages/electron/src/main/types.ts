@@ -15,7 +15,12 @@ export interface TabState {
 }
 
 export interface WindowState {
-    mode: 'document' | 'workspace' | 'agentic-coding';
+    /**
+     * `empty` is a project window with no project yet: it shows the start page
+     * and becomes a `workspace` window when a project is bound to it. It is
+     * never a project window for lookups, session save, or the menus.
+     */
+    mode: 'document' | 'workspace' | 'agentic-coding' | 'empty';
     filePath: string | null;
     /**
      * The window's primary / create-time workspace path. Kept stable for

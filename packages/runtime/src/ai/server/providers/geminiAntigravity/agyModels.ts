@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { scrubProviderApiKeys } from '../../providerApiKeyScrub';
 import type { AIModel } from '../../types';
 import { EFFORT_LEVELS, type EffortLevel } from '../../effortLevels';
@@ -11,6 +11,19 @@ import { AGY_EFFORT_SUFFIX } from '../../agentCapabilities';
 export { agyInlineEffortLevel } from '../../agentCapabilities';
 
 const execFileAsync = promisify(execFile);
+
+export type AgyExecFile = (
+  command: string,
+  args: string[],
+  options: { timeout: number; windowsHide: boolean; env: NodeJS.ProcessEnv },
+) => Promise<{ stdout: string }>;
+
+const inFlightAgyModelListings = new Set<{
+  command: string;
+  env: NodeJS.ProcessEnv;
+  exec: AgyExecFile;
+  promise: Promise<AIModel[]>;
+}>();
 
 export function resolveAgyBinaryPath(options?: {
   enhancedPath?: string | null;
@@ -116,15 +129,42 @@ export function parseAgyModels(output: string): AIModel[] {
   return [...models.values()];
 }
 
-export async function listAgyModels(command: string, env: NodeJS.ProcessEnv): Promise<AIModel[]> {
-  const defaultModel: AIModel = { id: 'antigravity-gemini-agent:agy/default', name: 'Antigravity CLI (default model)', provider: 'antigravity-gemini-agent' };
-  try {
-    const { stdout } = await execFileAsync(command, ['models'], {
-      timeout: 10000, windowsHide: true, env: scrubProviderApiKeys({ ...process.env, ...env }),
-    });
-    return [defaultModel, ...parseAgyModels(stdout)];
-  } catch {
-    // A fresh installation may require login before listing account models.
+export function listAgyModels(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  exec: AgyExecFile = execFileAsync,
+): Promise<AIModel[]> {
+  // The same binary can serve different profiles. Only share an equivalent
+  // invocation, and never serialize the child environment into a cache key.
+  const childEnv = scrubProviderApiKeys({ ...process.env, ...env });
+  for (const pending of inFlightAgyModelListings) {
+    if (pending.command === command && pending.exec === exec && isDeepStrictEqual(pending.env, childEnv)) {
+      return pending.promise;
+    }
   }
-  return [defaultModel];
+
+  const defaultModel: AIModel = {
+    id: 'antigravity-gemini-agent:agy/default',
+    name: 'Antigravity CLI (default model)',
+    provider: 'antigravity-gemini-agent',
+  };
+  const promise = (async () => {
+    try {
+      const { stdout } = await exec(command, ['models'], {
+        timeout: 10000,
+        windowsHide: true,
+        env: childEnv,
+      });
+      return [defaultModel, ...parseAgyModels(stdout)];
+    } catch {
+      // A fresh installation may require login before listing account models.
+    }
+    return [defaultModel];
+  })().finally(() => {
+    inFlightAgyModelListings.delete(listing);
+  });
+
+  const listing = { command, env: childEnv, exec, promise };
+  inFlightAgyModelListings.add(listing);
+  return promise;
 }

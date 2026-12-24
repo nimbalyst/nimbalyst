@@ -1,0 +1,9 @@
+{
+  "type": "reply",
+  "reqId": "r2",
+  "ok": true,
+  "result": {
+    "projectId": "prj_1",
+    "created": true
+  }
+}

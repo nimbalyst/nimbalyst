@@ -1,1 +1,1 @@
-export { ProjectTrustToast } from './ProjectTrustToast';
+export { ProjectTrustNotice as ProjectTrustToast, ProjectTrustNotice } from './ProjectTrustNotice';

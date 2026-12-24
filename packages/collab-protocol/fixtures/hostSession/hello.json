@@ -1,0 +1,21 @@
+{
+  "type": "hello",
+  "reqId": "r1",
+  "protocol": {
+    "min": 1,
+    "max": 1
+  },
+  "client": {
+    "name": "Nimbalyst",
+    "version": "0.88.0",
+    "instanceId": "client-1"
+  },
+  "renders": {
+    "decisionKinds": [
+      "askUserQuestion"
+    ]
+  },
+  "accepts": [
+    "devices.v1"
+  ]
+}

@@ -3,7 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../SettingsService', () => ({
   // Spawn limits at their defaults (#1931, #2102).
-  getSettingsService: () => ({ get: (key: string) => (key === 'agent.maxConcurrentChildSessions' ? 4 : key === 'agent.maxLifetimeChildSessions' ? 50 : undefined) }),
+  getSettingsService: () => ({
+    get(key: string) {
+      if (key === 'ai.childReportingMode') return 'automatic';
+      if (key === 'agent.maxConcurrentChildSessions') return 4;
+      if (key === 'agent.maxLifetimeChildSessions') return 50;
+      return undefined;
+    },
+  }),
 }));
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
   AISessionsRepository: {
@@ -52,6 +59,9 @@ vi.mock('../SyncManager', () => ({
 vi.mock('../../utils/ipcRegistry', () => ({ safeHandle: vi.fn() }));
 vi.mock('../../utils/store', () => ({ getDefaultAIModel: () => null }));
 vi.mock('../../utils/timestampUtils', () => ({ toMillis: (v: unknown) => v }));
+// MetaAgentService reads the model catalog only for list_models and spawn-by-name;
+// loaded for real it pulls in every provider behind the mocked `ai/server/types`.
+vi.mock('../ai/agentModelCatalog', () => ({ listModelsForAgent: vi.fn(), loadAgentModelCatalog: vi.fn() }));
 vi.mock('../WorktreeStore', () => ({ createWorktreeStore: vi.fn() }));
 vi.mock('../GitWorktreeService', () => ({ GitWorktreeService: class {} }));
 vi.mock('../../database/PGLiteDatabaseWorker', () => ({ database: { query: vi.fn().mockResolvedValue({ rows: [{ in_flight: '0', total: '0' }] }) } }));

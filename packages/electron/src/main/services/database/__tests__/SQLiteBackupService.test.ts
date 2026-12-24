@@ -280,8 +280,8 @@ describe('SQLiteBackupService', () => {
     const [a, b] = await Promise.all([first, second]);
 
     expect(backupSpy).toHaveBeenCalledTimes(1);
-    expect(a).toEqual({ success: true });
-    expect(b).toEqual({ success: true });
+    expect(a).toEqual({ success: true, backupPath: slotPath('current') });
+    expect(b).toEqual({ success: true, backupPath: slotPath('current') });
 
     // The guard must clear once the backup settles so the next window runs.
     await injected.createBackup();
@@ -301,7 +301,7 @@ describe('SQLiteBackupService', () => {
     expect(verify).toHaveBeenCalledTimes(1);
 
     // A later call must start a fresh backup rather than replay the failure.
-    expect(await injected.createBackup()).toEqual({ success: true });
+    expect(await injected.createBackup()).toEqual({ success: true, backupPath: slotPath('current') });
     expect(verify).toHaveBeenCalledTimes(2);
   });
 

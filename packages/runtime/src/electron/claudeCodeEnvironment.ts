@@ -376,3 +376,45 @@ export function setupClaudeCodeEnvironment(): NodeJS.ProcessEnv {
 
   return managedClaudeEnvironment(env);
 }
+
+/**
+ * Environment for app-run Claude CLI commands that are not turns
+ * (`claude auth status`, `claude auth login`, the terminal sign-in).
+ *
+ * Built in the same layers a real turn uses (sdkOptionsBuilder): process env,
+ * then the login-shell env, then `~/.claude/settings.json` env, each with
+ * ANTHROPIC_API_KEY and OPENAI_API_KEY removed; the updater disabled; PATH
+ * replaced by the enhanced PATH; and on Windows HOME mirrored from
+ * USERPROFILE. A sign-in that runs with a different HOME, CLAUDE_CONFIG_DIR or
+ * provider setting writes credentials where sessions never read them, so any
+ * change to the turn's layering must be mirrored here.
+ */
+export function buildClaudeCliAuxiliaryEnvironment(layers: {
+  processEnv: NodeJS.ProcessEnv;
+  shellEnv?: Record<string, string> | null;
+  settingsEnv?: Record<string, string> | null;
+  enhancedPath?: string | null;
+  platform?: NodeJS.Platform;
+}): NodeJS.ProcessEnv {
+  const strip = (source: Record<string, string | undefined> | null | undefined): Record<string, string | undefined> => {
+    if (!source) return {};
+    const { ANTHROPIC_API_KEY: _anthropic, OPENAI_API_KEY: _openai, ...rest } = source;
+    return rest;
+  };
+  const env: NodeJS.ProcessEnv = managedClaudeEnvironment({
+    ...strip(layers.processEnv),
+    ...strip(layers.shellEnv),
+    ...strip(layers.settingsEnv),
+  });
+  if (layers.enhancedPath) {
+    env.PATH = layers.enhancedPath;
+  }
+  if ((layers.platform ?? process.platform) === 'win32') {
+    const winHome = env.USERPROFILE || layers.processEnv.USERPROFILE;
+    if (winHome) {
+      env.HOME = winHome;
+      env.USERPROFILE = winHome;
+    }
+  }
+  return env;
+}

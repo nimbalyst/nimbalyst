@@ -8,6 +8,8 @@
 
 .floating-text-format-popup {
   display: flex;
+  flex-wrap: wrap;
+  max-width: calc(100% - 16px);
   align-items: center;
   background: var(--nim-bg-secondary);
   padding: 4px;

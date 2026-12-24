@@ -35,7 +35,7 @@ vi.mock('../../../store/atoms/sessions', () => {
   const selected = atom(null);
   const worktreeId = atom(null);
   return {
-    selectedWorkstreamAtom: () => selected,
+    viewedWorkstreamAtom: () => selected,
     sessionWorktreeIdAtom: () => worktreeId,
   };
 });

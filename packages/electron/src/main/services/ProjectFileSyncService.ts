@@ -26,7 +26,7 @@ import { exceedsProjectSyncLimit, OversizedFileWarnings, projectSyncTitle, store
 import { keepDivergedRemoteCopy } from './projectFileSyncConflicts';
 import { isInWiki, isProjectSyncPath, isWikiMarkerPath, PROJECT_SYNC_CANDIDATES, ProjectSyncWikiRules, wikiMarkerFirst } from './sync/projectSyncWikiRules';
 import { parseDiskStamp, persistDiskStamps, stampMatches, type DiskStamp, type ScannedFile } from './projectFileSyncDiskCache';
-import { planRemoteWrite, readLocalCopy, UnknownLocalCopyWarnings } from './projectFileSyncLocalState';
+import { LOCAL_COPY_PROBES_PER_WORKSPACE, LocalCopyReader, mapBounded, planRemoteWrite, UnknownLocalCopyWarnings } from './projectFileSyncLocalState';
 
 interface SyncedFileState {
   syncId: string;
@@ -43,7 +43,16 @@ type RemoteWriteOutcome =
   // A delete held for its re-check that a later remote offer or delete of the doc replaced: nothing done.
   | 'superseded'
   // A held delete whose doc is open with unsaved edits at the re-check: nothing done or deferred.
-  | 'dirty-at-recheck';
+  | 'dirty-at-recheck'
+  // A delete planned while a newer version of the doc, offered here, could not be written yet: nothing done.
+  | 'newer-unwritten';
+
+/** The workspace folder is not the one sync started with in this app run: no manifest is built from it. */
+class ReplacedWorkspaceError extends Error {
+  constructor(workspacePath: string) {
+    super(`Workspace ${workspacePath} was replaced at its path since sync started; no manifest is built from it`);
+  }
+}
 
 /**
  * A delete decided on a missing file, held for its re-check. A remote offer or
@@ -114,6 +123,20 @@ export class ProjectFileSyncService {
   /** Per project, a count of local saves and deletes seen; see syncProject. */
   private localDiskEvents = new Map<string, number>();
   private unknownLocalWarnings = new UnknownLocalCopyWarnings();
+  /** Reads local copies and remembers each workspace's folder for the life of the process; never reset. */
+  private localCopies = new LocalCopyReader();
+  /**
+   * Versions offered here that are not written yet, from the start of their first look (an unknown local copy, a
+   * write that failed, or one deferred for a dirty editor keeps them), as content hash -> the `messageSeq` of the
+   * latest look that noted it, by project and syncId. While one stands, a delete planned for any other version of
+   * the doc is refused: `fileDelete` carries no version and would remove it. A write ends its own version and those
+   * noted by looks that began no later than its own; a version found here, or a push the server says it holds, ends
+   * only its own; a push the server just stored ends its own and those noted before it was sent; a baseline that
+   * goes, a server delete or a disconnect end them all.
+   */
+  private unwritten = new Map<string, Map<string, number>>();
+  /** Remote versions already kept as a conflict copy in this app run, by project, syncId and content hash. */
+  private keptRemoteCopies = new Set<string>();
   /** Watcher unlinks whose path is being checked again, by path; a save of the path, or a later unlink of it, supersedes the check. */
   private localDeleteChecks = new Map<string, DocHold>();
   /** Deletes waiting for their re-check, by project and syncId (two projects can hold a doc at the same relative path). */
@@ -253,7 +276,11 @@ export class ProjectFileSyncService {
       let startupManifest: ProjectSyncManifestFile[] | null = await timeStartupPhase(
         `ProjectFileSync.buildManifest(${projectName})`,
         () => this.buildManifest(workspacePath, encryptedProjectId, { seedBaseline: true }),
-      );
+      ).catch((err) => {
+        // Still connected, so the pause can lift when the folder is back; each request's build refuses meanwhile.
+        if (err instanceof ReplacedWorkspaceError) return null;
+        throw err;
+      });
       const sweptAt = Date.now();
 
       // Connect with a manifest *builder* (not a static array): every reconnect
@@ -278,6 +305,7 @@ export class ProjectFileSyncService {
               && !fullRehash
               && (this.localDiskEvents.get(encryptedProjectId) ?? 0) === eventsBeforeSweep
               && Date.now() - sweptAt <= STARTUP_MANIFEST_REUSE_MS
+              && !(await this.localCopies.rootReplaced(workspacePath))
             ) {
               return handoff;
             }
@@ -307,6 +335,8 @@ export class ProjectFileSyncService {
     opts: { seedBaseline: boolean; fullRehash?: boolean },
   ): Promise<ProjectSyncManifestFile[]> {
     const startedAt = Date.now();
+    // The first sweep remembers the folder; a stand-in found now, or after the walk, gives no manifest.
+    if (await this.localCopies.rootReplaced(workspacePath)) throw new ReplacedWorkspaceError(workspacePath);
     const scanned = await this.scanSyncFiles(workspacePath);
     const mdFiles = scanned.map((f) => f.filePath);
     const manifest: ProjectSyncManifestFile[] = [];
@@ -338,6 +368,7 @@ export class ProjectFileSyncService {
     // Read + sha256 on a worker thread. Only digests come back, so file
     // contents never cross the thread boundary.
     const hashedByPath = new Map((await hashProjectFiles(toHash)).map((h) => [h.filePath, h]));
+    if (await this.localCopies.rootReplaced(workspacePath)) throw new ReplacedWorkspaceError(workspacePath);
     const freshStamps: Array<{ syncId: string; stamp: DiskStamp }> = [];
 
     for (const { file, syncId, cachedHash } of entries) {
@@ -430,6 +461,10 @@ export class ProjectFileSyncService {
     // Any way out but the proven-unchanged one below counts as a change.
     let changed = true;
     try {
+      // Pushed only when the workspace is verifiably the folder sync started
+      // with both before and after the read: a stand-in at the path (paused) or
+      // a root that cannot be checked sends nothing.
+      if (!(await this.localCopies.rootVerified(workspacePath))) return;
       const stat = await fs.stat(filePath);
       if (exceedsProjectSyncLimit(stat.size, relativePath)) {
         this.oversizedWarnings.warn(filePath, stat.size);
@@ -438,6 +473,7 @@ export class ProjectFileSyncService {
       // Stat came before the read, so if the file changes in between, the stamp
       // carries the older mtime and the next manifest build rehashes it.
       const content = await fs.readFile(filePath, 'utf-8');
+      if (!(await this.localCopies.rootVerified(workspacePath))) return;
       const title = projectSyncTitle(filePath);
       const stamp: DiskStamp = { hash: this.sha256(content), size: stat.size, mtime: Math.floor(stat.mtimeMs) };
 
@@ -462,6 +498,7 @@ export class ProjectFileSyncService {
       // and the push below is what the server gets.
       this.supersedeHeldDelete(encryptedProjectId, syncId);
 
+      const sentAt = this.messageSeq;
       const outcome = await this.provider.pushFileContent(
         encryptedProjectId,
         syncId,
@@ -473,7 +510,7 @@ export class ProjectFileSyncService {
 
       // Content the server stored is the agreed baseline (durable so the
       // conflict guard survives a restart).
-      await this.setBaselinesForStored(encryptedProjectId, outcome, [{ syncId, content, lastModifiedAt: Math.floor(stat.mtimeMs) }]);
+      await this.setBaselinesForStored(encryptedProjectId, outcome, [{ syncId, content, lastModifiedAt: Math.floor(stat.mtimeMs) }], sentAt);
       await this.recordDiskStamps(encryptedProjectId, [{ syncId, stamp }]);
     } catch (err) {
       logger.main.error(`[ProjectFileSync] Failed to push file save:`, err);
@@ -563,7 +600,7 @@ export class ProjectFileSyncService {
     const ended = () => check.superseded || this.lifeOf(encryptedProjectId) !== check.life;
     let held = false;
     try {
-      const local = await readLocalCopy(filePath, workspacePath);
+      const local = await this.localCopies.read(filePath, workspacePath);
       if (ended() || this.lastMessageAbout.get(key) !== lookBegan) return;
       if (local.kind === 'unknown') {
         this.unknownLocalWarnings.warn(workspacePath, filePath, local);
@@ -578,7 +615,7 @@ export class ProjectFileSyncService {
       held = true;
       await this.waitBeforeLocalDelete();
       if (ended()) return;
-      const again = await readLocalCopy(filePath, workspacePath);
+      const again = await this.localCopies.read(filePath, workspacePath);
       // Checked after the last read: a save, unlink, remote message or disconnect may have come during the wait or the read.
       if (ended()) return;
       if (again.kind === 'unknown') {
@@ -611,6 +648,9 @@ export class ProjectFileSyncService {
       for (const key of map.keys()) {
         if (key.startsWith(`${encryptedProjectId}\0`)) map.delete(key);
       }
+    }
+    for (const key of this.unwritten.keys()) {
+      if (key.startsWith(`${encryptedProjectId}\0`)) this.unwritten.delete(key);
     }
   }
 
@@ -650,6 +690,7 @@ export class ProjectFileSyncService {
     this.diskStamps.clear();
     this.lastMessageAbout.clear();
     this.lastUnreadableAbout.clear();
+    this.unwritten.clear();
     for (const timer of this.writeSuppressionTimers.values()) {
       clearTimeout(timer);
     }
@@ -679,9 +720,12 @@ export class ProjectFileSyncService {
     const overtaken = (syncId: string) => (this.lastUnreadableAbout.get(this.docKey(projectId, syncId)) ?? -1) > arrivedAt;
     // Pushes whose ack was lost and which the server says it holds are agreed
     // content; settle them before the diff below consults the baseline.
+    // A version handed over before this response may be newer than a push it
+    // confirms (saved elsewhere after the server built the response), so a
+    // confirmed push ends only its own recorded version (ADV-R2-1).
     for (const p of response.confirmedPushes ?? []) {
       if (!live()) return;
-      await this.setBaseline(projectId, p.syncId, p.contentHash, p.lastModifiedAt);
+      await this.setBaseline(projectId, p.syncId, p.contentHash, p.lastModifiedAt, 'own');
     }
     const cache = this.fileMapFor(projectId);
     if (!cache || !live()) return;
@@ -709,7 +753,10 @@ export class ProjectFileSyncService {
     if (recheck.length > 0) {
       try {
         await this.waitBeforeLocalDelete();
-        for (const held of recheck) record(await this.writeRemoteFileToDisk(projectId, cache.workspacePath, held.file, held), held.file.syncId);
+        // Together, so their folder and root checks are shared; each still probes its own path. At most one probe
+        // bound of them at a time, counting the re-push read and upload a restored or edited doc goes on to.
+        const again = await mapBounded(recheck, LOCAL_COPY_PROBES_PER_WORKSPACE, (held) => this.writeRemoteFileToDisk(projectId, cache.workspacePath, held.file, held));
+        recheck.forEach((held, i) => record(again[i], held.file.syncId));
       } finally {
         for (const held of recheck) this.releaseHeldDelete(held);
       }
@@ -728,6 +775,7 @@ export class ProjectFileSyncService {
       if (!live()) return;
       if (overtaken(syncId)) continue;
       this.supersedeHeldDelete(projectId, syncId);
+      this.unwritten.delete(this.docKey(projectId, syncId));
       const filePath = cache.fileMap.get(syncId);
       if (filePath) {
         // Don't delete a file open with unsaved edits; defer until the editor is
@@ -751,7 +799,10 @@ export class ProjectFileSyncService {
         lastModifiedAt: number;
       }> = [];
 
-      for (const syncId of response.needFromClient) {
+      // Read and pushed only when the workspace is verifiably the folder sync
+      // started with both before and after the reads.
+      const verified = await this.localCopies.rootVerified(cache.workspacePath);
+      for (const syncId of verified ? response.needFromClient : []) {
         if (!live()) return;
         if (overtaken(syncId)) continue;
         const filePath = cache.fileMap.get(syncId);
@@ -778,15 +829,16 @@ export class ProjectFileSyncService {
       const readPhaseMs = Date.now() - pushPhaseStart;
       logger.main.info(`[ProjectFileSync] handleSyncResponse read ${filesToPush.length}/${response.needFromClient.length} needFromClient files in ${readPhaseMs}ms`);
 
-      if (filesToPush.length > 0 && live()) {
+      if (filesToPush.length > 0 && (await this.localCopies.rootVerified(cache.workspacePath)) && live()) {
         const networkStart = Date.now();
         // Asked again per doc once encrypted, right before the send.
+        const sentAt = this.messageSeq;
         const outcome = await this.provider!.pushFileBatch(projectId, filesToPush, { stillValid: (syncId) => !overtaken(syncId) });
         // The server requested these because the client's copy was newer; once
         // it stores them, both sides agree on the local content. Advance the
         // baseline so a later legitimate remote edit isn't wrongly rejected as
         // locally-diverged.
-        await this.setBaselinesForStored(projectId, outcome, filesToPush);
+        await this.setBaselinesForStored(projectId, outcome, filesToPush, sentAt);
         logger.main.info(`[ProjectFileSync] Pushed ${filesToPush.length} files to server (${outcome.stored.length} stored, ${outcome.rejected.length} rejected, ${outcome.unconfirmed.length} unconfirmed, ${outcome.cancelled?.length ?? 0} overtaken) in ${Date.now() - networkStart}ms`);
       }
     }
@@ -808,6 +860,7 @@ export class ProjectFileSyncService {
     const cache = this.fileMapFor(_projectId);
     if (!cache) return;
     this.supersedeHeldDelete(_projectId, syncId);
+    this.unwritten.delete(this.docKey(_projectId, syncId));
 
     const filePath = cache.fileMap.get(syncId);
     if (filePath) {
@@ -887,7 +940,7 @@ export class ProjectFileSyncService {
   private async applyRemoteDelete(_projectId: string, _syncId: string, filePath: string): Promise<void> {
     // Inside the Local wiki, a delete whose page id now lives elsewhere was a move: the stale copy goes to the wiki trash.
     const workspacePath = this.workspacePathFor(_projectId);
-    if (workspacePath && await this.wikiRules.applyRemoteDelete(_projectId, workspacePath, _syncId, filePath)) return;
+    if (workspacePath && !(await this.localCopies.rootReplaced(workspacePath)) && await this.wikiRules.applyRemoteDelete(_projectId, workspacePath, _syncId, filePath)) return;
     // Keep the baseline and file-map entry: the file is still on disk, so the
     // conflict guard must keep working and the next sweep must still see it.
     logger.main.debug(
@@ -948,6 +1001,12 @@ export class ProjectFileSyncService {
     if (!held) this.supersedeHeldDelete(projectId, file.syncId);
     const key = this.docKey(projectId, file.syncId);
     const lookBegan = this.lastMessageAbout.get(key);
+    // The offered version counts as not written here from its first look until
+    // it, or a version offered after it, is written, or it is found here (or the
+    // server deletes the doc, or the project disconnects): a newer message may
+    // overtake this look, and a delete planned for an older offer must not
+    // remove this version.
+    if (!held) this.noteUnwritten(projectId, file, lookBegan);
     const life = held ? held.life : responseLife ?? this.lifeOf(projectId);
     const since = held ? held.since : arrivedAt ?? lookBegan!;
     // A message that could not be decrypted came after this offer: see lastUnreadableAbout.
@@ -970,7 +1029,7 @@ export class ProjectFileSyncService {
     try {
       // Only a confirmed absence reads as "not here"; a copy that exists but
       // cannot be read is unknown and is neither deleted nor overwritten.
-      const local = await readLocalCopy(filePath, workspacePath);
+      const local = await this.localCopies.read(filePath, workspacePath);
       const localHash = local.kind === 'present' ? this.sha256(local.content) : '';
       const baseline = this.projectStates.get(projectId)?.get(file.syncId);
       const plan = planRemoteWrite({
@@ -995,6 +1054,7 @@ export class ProjectFileSyncService {
         // runs this whole guard again. A newer message about the doc since this
         // look began decides for itself, so nothing is retried for it.
         if (local.kind === 'unknown') this.unknownLocalWarnings.warn(workspacePath, filePath, local);
+        this.noteUnwritten(projectId, file, lookBegan);
         if (this.lastMessageAbout.get(key) === lookBegan) {
           this.retryUnknownLater(projectId, file.syncId, attempt, (next) => this.writeRemoteFileToDisk(projectId, workspacePath, file, 'wait', next, undefined, since));
         }
@@ -1005,6 +1065,7 @@ export class ProjectFileSyncService {
         // Already in sync: nothing to write (avoids disk IO + watcher noise).
         if (plan === 'in-sync') {
           this.diskStampsFor(projectId).set(file.syncId, { hash: localHash, size: local.size, mtime: local.mtimeMs });
+          this.forgetUnwritten(projectId, file.syncId, file.contentHash);
           return 'in-sync';
         }
 
@@ -1016,7 +1077,7 @@ export class ProjectFileSyncService {
           logger.main.warn(
             `[ProjectFileSync] Refusing stale remote overwrite (local mtime ${local.mtimeMs} >= remote ${file.lastModifiedAt}): ${file.relativePath}; re-pushing local`,
           );
-          await keepDivergedRemoteCopy(filePath, file, localHash, baseline?.contentHash);
+          await this.keepRemoteCopyOnce(projectId, filePath, file, localHash, baseline?.contentHash);
           await this.repushUnlessOvertaken(projectId, workspacePath, file, filePath, overtakenByUnreadable);
           return 'kept-local-newer';
         }
@@ -1028,7 +1089,7 @@ export class ProjectFileSyncService {
           logger.main.warn(
             `[ProjectFileSync] Refusing remote overwrite of locally-diverged file: ${file.relativePath}; re-pushing local`,
           );
-          await keepDivergedRemoteCopy(filePath, file, localHash, baseline?.contentHash);
+          await this.keepRemoteCopyOnce(projectId, filePath, file, localHash, baseline?.contentHash);
           await this.repushUnlessOvertaken(projectId, workspacePath, file, filePath, overtakenByUnreadable);
           return 'kept-local-diverged';
         }
@@ -1048,6 +1109,13 @@ export class ProjectFileSyncService {
         // the newer one. No await between this check and the hold. An offer
         // that a message this desktop could not read came after never deletes.
         if (overtakenByUnreadable()) return 'superseded';
+        // A newer version offered here that is not written stands for the same
+        // reason, also one whose look this look overtook: the delete sent for
+        // this one would remove it.
+        if (this.hasOtherUnwritten(projectId, file)) {
+          logger.main.info(`[ProjectFileSync] Not deleting ${file.relativePath}: a newer version offered here could not be written yet; the next sync offers it again`);
+          return 'newer-unwritten';
+        }
         if (!held && this.lastMessageAbout.get(key) !== lookBegan) return 'superseded';
         if (Array.isArray(deletes)) {
           deletes.push(this.holdDelete(projectId, file, life, since));
@@ -1092,7 +1160,9 @@ export class ProjectFileSyncService {
       }
 
       // The two sides now agree on this content -- record it as the baseline.
-      await this.setBaseline(projectId, file.syncId, file.contentHash, file.lastModifiedAt);
+      // Versions offered before this look began are older and end with it; one
+      // whose look began later may be newer and stays recorded (ADV-R2-1).
+      await this.setBaseline(projectId, file.syncId, file.contentHash, file.lastModifiedAt, { notedBy: lookBegan ?? -1 });
       // Stamp what was written so the next manifest build does not read it back.
       const written = await fs.stat(filePath);
       await this.recordDiskStamps(projectId, [{
@@ -1110,8 +1180,54 @@ export class ProjectFileSyncService {
       return 'written';
     } catch (err) {
       logger.main.error(`[ProjectFileSync] Failed to write remote file: ${file.relativePath}`, err);
+      this.noteUnwritten(projectId, file, lookBegan);
       return 'failed';
     }
+  }
+
+  /**
+   * Records an offered version that was not written here by the look that began at `lookBegan` (the latest
+   * message number when it has none), unless it is the agreed one.
+   */
+  private noteUnwritten(projectId: string, file: ProjectSyncFileUpdate, lookBegan: number | undefined): void {
+    if (file.contentHash === this.projectStates.get(projectId)?.get(file.syncId)?.contentHash) return;
+    const key = this.docKey(projectId, file.syncId);
+    const versions = this.unwritten.get(key) ?? new Map<string, number>();
+    const noted = lookBegan ?? this.messageSeq;
+    versions.set(file.contentHash, Math.max(versions.get(file.contentHash) ?? noted, noted));
+    this.unwritten.set(key, versions);
+  }
+
+  /**
+   * Whether a version of the doc other than `file`'s was offered here and not written. Any other version counts,
+   * whatever its timestamp: device clocks differ.
+   */
+  private hasOtherUnwritten(projectId: string, file: ProjectSyncFileUpdate): boolean {
+    const versions = this.unwritten.get(this.docKey(projectId, file.syncId));
+    return versions !== undefined && [...versions.keys()].some((hash) => hash !== file.contentHash);
+  }
+
+  /**
+   * Ends recorded versions of the doc: every one when no hash is given, else `contentHash`'s own and those noted by
+   * looks that began no later than `notedBy`.
+   */
+  private forgetUnwritten(projectId: string, syncId: string, contentHash?: string, notedBy = -1): void {
+    const key = this.docKey(projectId, syncId);
+    const versions = this.unwritten.get(key);
+    if (!versions) return;
+    for (const [hash, noted] of [...versions]) {
+      if (contentHash === undefined || hash === contentHash || noted <= notedBy) versions.delete(hash);
+    }
+    if (versions.size === 0) this.unwritten.delete(key);
+  }
+
+  /** One conflict copy per remote version per app run: each resync offers the same version again. */
+  private async keepRemoteCopyOnce(
+    projectId: string, filePath: string, file: ProjectSyncFileUpdate, localHash: string, baselineHash: string | undefined,
+  ): Promise<void> {
+    const key = `${this.docKey(projectId, file.syncId)}\0${file.contentHash}`;
+    if (this.keptRemoteCopies.has(key)) return;
+    if (await keepDivergedRemoteCopy(filePath, file, localHash, baselineHash)) this.keptRemoteCopies.add(key);
   }
 
   private holdDelete(projectId: string, file: ProjectSyncFileUpdate, life: string, since: number): HeldDelete {
@@ -1182,14 +1298,23 @@ export class ProjectFileSyncService {
    * Record the last-synced baseline (content hash + mtime) for a file, both
    * in the in-memory cache and the durable `project_file_sync_baseline` table so
    * it survives a restart.
+   *
+   * @param ends which recorded unwritten versions of the doc it ends (see
+   *   `unwritten`): all of them (a first sweep), only its own (`'own'`), or its
+   *   own and those noted by looks that began no later than `notedBy` (a write,
+   *   or a push the server just stored, by when it was sent).
    */
-  private async setBaseline(projectId: string, syncId: string, contentHash: string, mtime: number): Promise<void> {
+  private async setBaseline(
+    projectId: string, syncId: string, contentHash: string, mtime: number, ends: 'all' | 'own' | { notedBy: number } = 'all',
+  ): Promise<void> {
     let state = this.projectStates.get(projectId);
     if (!state) {
       state = new Map();
       this.projectStates.set(projectId, state);
     }
     state.set(syncId, { syncId, contentHash, lastSyncedMtime: mtime });
+    if (ends === 'all') this.forgetUnwritten(projectId, syncId);
+    else this.forgetUnwritten(projectId, syncId, contentHash, ends === 'own' ? -1 : ends.notedBy);
 
     try {
       await database.query(
@@ -1206,15 +1331,22 @@ export class ProjectFileSyncService {
     }
   }
 
-  /** A push only moves the baseline for files the server confirmed it stored (NIM-7337). */
+  /**
+   * A push only moves the baseline for files the server confirmed it stored (NIM-7337).
+   *
+   * @param sentAt the `messageSeq` when the push was sent. The push replaced on the server only the versions offered
+   *   before it, so it ends those records and its own; a version offered while it was in flight (a batch can wait on
+   *   later frames) may be newer than it on the server and stays recorded.
+   */
   private async setBaselinesForStored(
     projectId: string,
     outcome: ProjectFilePushOutcome,
     files: Array<{ syncId: string; content: string; lastModifiedAt: number }>,
+    sentAt: number,
   ): Promise<void> {
     const stored = storedSyncIds(outcome);
     for (const f of files) {
-      if (stored.has(f.syncId)) await this.setBaseline(projectId, f.syncId, this.sha256(f.content), f.lastModifiedAt);
+      if (stored.has(f.syncId)) await this.setBaseline(projectId, f.syncId, this.sha256(f.content), f.lastModifiedAt, { notedBy: sentAt });
     }
   }
 
@@ -1279,6 +1411,7 @@ export class ProjectFileSyncService {
   private async deleteBaseline(projectId: string, syncId: string): Promise<void> {
     this.projectStates.get(projectId)?.delete(syncId);
     this.diskStamps.get(projectId)?.delete(syncId);
+    this.forgetUnwritten(projectId, syncId);
     try {
       await database.query(
         `DELETE FROM project_file_sync_baseline WHERE project_id = $1 AND sync_id = $2`,
@@ -1299,13 +1432,22 @@ export class ProjectFileSyncService {
   ): Promise<void> {
     if (!this.provider) return;
     try {
-      const content = await fs.readFile(filePath, 'utf-8');
+      // As for a save: the workspace is verifiably the original before and after the read.
+      if (!(await this.localCopies.rootVerified(workspacePath))) return;
       const stat = await fs.stat(filePath);
+      const relativePath = path.relative(workspacePath, filePath);
+      // The server refuses it, and every resync would read and send it again.
+      if (exceedsProjectSyncLimit(stat.size, relativePath)) {
+        this.oversizedWarnings.warn(filePath, stat.size);
+        return;
+      }
+      const content = await fs.readFile(filePath, 'utf-8');
+      if (!(await this.localCopies.rootVerified(workspacePath))) return;
       // Checked after the reads, and by the provider again once the push is
       // encrypted, right before it is sent: a newer message may come meanwhile.
       if (!stillCurrent()) return;
-      const relativePath = path.relative(workspacePath, filePath);
       const title = projectSyncTitle(filePath);
+      const sentAt = this.messageSeq;
       const outcome = await this.provider.pushFileContent(
         projectId,
         syncId,
@@ -1315,7 +1457,7 @@ export class ProjectFileSyncService {
         Math.floor(stat.mtimeMs),
         { stillValid: stillCurrent },
       );
-      await this.setBaselinesForStored(projectId, outcome, [{ syncId, content, lastModifiedAt: Math.floor(stat.mtimeMs) }]);
+      await this.setBaselinesForStored(projectId, outcome, [{ syncId, content, lastModifiedAt: Math.floor(stat.mtimeMs) }], sentAt);
     } catch (err) {
       logger.main.error(`[ProjectFileSync] Failed to re-push local file: ${filePath}`, err);
     }
@@ -1378,7 +1520,7 @@ export class ProjectFileSyncService {
     const lookBegan = this.lastMessageAbout.get(key);
     const life = this.lifeOf(projectId);
 
-    const local = await readLocalCopy(filePath, workspacePath);
+    const local = await this.localCopies.read(filePath, workspacePath);
     // A newer message about the doc (a local save, a remote offer) or a
     // disconnect during the read decides instead of this delete.
     if (this.lastMessageAbout.get(key) !== lookBegan || this.lifeOf(projectId) !== life) return;

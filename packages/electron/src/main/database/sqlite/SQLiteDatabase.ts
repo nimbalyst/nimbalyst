@@ -23,7 +23,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import type { AppDatabaseBackupService } from '../PGLiteDatabaseWorker';
+import type { AppDatabaseBackupService, DatabaseBackupResult } from '../PGLiteDatabaseWorker';
 import {
   DatabaseInstrumentation,
   type QueryKind,
@@ -350,7 +350,7 @@ export class SQLiteDatabase {
     return verifyBackupFile(backupPath);
   }
 
-  async createBackup(): Promise<{ success: boolean; error?: string }> {
+  async createBackup(): Promise<DatabaseBackupResult> {
     if (!this.backupService) {
       return { success: false, error: 'Backup service not initialized' };
     }

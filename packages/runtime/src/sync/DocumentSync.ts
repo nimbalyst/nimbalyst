@@ -1928,6 +1928,12 @@ export class DocumentSyncProvider {
         /* ignore */
       }
       this.ws = null;
+      // The old socket's close event arrives after this point and is ignored as
+      // stale, so handleDisconnect() never runs for it. Reset the per-connection
+      // state here: the new socket must run its sync-complete step again, and an
+      // update still waiting for an ack on the old socket must be sent again.
+      this.synced = false;
+      this.requeueInflightPendingUpdate();
     }
     this.connecting = false;
 

@@ -16,7 +16,7 @@ import {selectedMachineAtom, machineSessionSelectionsAtom} from './remoteMachine
  * 4. Use addSessionAtom/removeSessionAtom for optimistic updates
  */
 
-import { atom, type Getter, type Setter } from 'jotai';
+import { atom, type Getter, type SetStateAction, type Setter } from 'jotai';
 import { atomFamily } from '../debug/atomFamilyRegistry';
 import { store } from '@nimbalyst/runtime/store';
 import { ModelIdentifier, type ChatAttachment, type SessionData } from '@nimbalyst/runtime/ai/server/types';
@@ -30,6 +30,8 @@ import { isWorkstreamContainer, unreadSessionIdsInScope, type SessionListScope }
 import { workstreamStateAtom, setWorkstreamActiveChildAtom } from './workstreamState';
 import { clearSessionUnreadAtom, markSessionUnreadAtom } from './sessionActivity';
 import { aiInputHistoryAtom } from './aiInputUndo';
+import { hostSessionShownAtom, hostSessionShownIn, selectedHostSessionAtom } from './hostSessions';
+import { activeWorkspacePathAtom } from './openProjects';
 
 // SessionMeta is imported from @nimbalyst/runtime (canonical type).
 // Re-export for consumers that import from the store.
@@ -96,12 +98,28 @@ export const sessionListRootFromRegistryAtom = atom((get) => {
  */
 export const sessionListAtom = atom<SessionInfo[]>([]);
 
+/** The local session last made active, whether or not it is the one shown. */
+const localActiveSessionIdAtom = atom<string | null>(null);
+
 /**
  * Currently active session ID.
  * Used to determine which session panel is shown and
  * whether new messages should mark a session as unread.
+ *
+ * Reads as null while this window's project shows a remote host session
+ * (`hostSessionShownAtom`): no local session is the active one then, so
+ * voice, notifications, shortcuts and row highlights act on none. Writes
+ * keep the local value, which reads again once a local session is shown.
+ * Not persisted.
  */
-export const activeSessionIdAtom = atom<string | null>(null);
+export const activeSessionIdAtom = atom(
+  (get) => (get(hostSessionShownAtom) ? null : get(localActiveSessionIdAtom)),
+  // The same write type as the primitive it replaced: a value or a functional update.
+  (_get, set, next: SetStateAction<string | null>) => set(localActiveSessionIdAtom, next),
+);
+
+/** Last host turn observed in this window. A processing flag alone cannot identify it. */
+export const sessionHostTurnIdAtom = atomFamily((_sessionId: string) => atom<string | null>(null));
 
 /**
  * Per-session processing state.
@@ -369,27 +387,70 @@ export function isInteractivePromptTool(toolName: string): boolean {
  * answerable (see #1341 and `isStrandedPromptAck` in TranscriptProjector).
  */
 export function hasUnansweredInteractivePrompt(
-  messages: Array<{ type?: string; interactivePrompt?: { status?: string }; toolCall?: { toolName?: string; result?: unknown } }>
+  messages: Array<{
+    type?: string;
+    createdAt?: Date;
+    interactivePrompt?: { status?: string; promptType?: string; requestId?: string };
+    toolCall?: { toolName?: string; result?: unknown; arguments?: Record<string, unknown>; providerToolCallId?: string | null };
+  }>,
+  resolvedPermissions: readonly string[] = [],
+  livePromptAt = 0,
 ): boolean {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
     // Everything before the last user message was superseded by it.
-    if (msg.type === 'user_message') return false;
+    if (msg.type === 'user_message') {
+      return !!msg.createdAt && livePromptAt > new Date(msg.createdAt).getTime();
+    }
+    // A canonical permission can also carry a synthetic ToolPermission call.
+    // Skip the entire row, and use the same fallback ID as ToolPermissionWidget.
+    const requestId = msg.interactivePrompt?.promptType === 'permission_request'
+      ? msg.interactivePrompt.requestId
+      : msg.toolCall?.toolName && stripMcpPrefix(msg.toolCall.toolName) === 'ToolPermission'
+        ? msg.toolCall.arguments?.requestId || msg.toolCall.providerToolCallId
+        : undefined;
+    if (typeof requestId === 'string' && resolvedPermissions.includes(requestId)) continue;
     // Interactive prompts projected from canonical events
     if (msg.type === 'interactive_prompt' && msg.interactivePrompt?.status === 'pending') return true;
     // Interactive tools stored as tool_calls (from TranscriptTransformer)
     if (msg.toolCall?.toolName && isInteractivePromptTool(msg.toolCall.toolName) && !msg.toolCall.result) return true;
   }
-  return false;
+  return livePromptAt > 0;
 }
+
+// A resolve event can beat the transcript update by several refreshes.
+// Keep a bounded history per session across transcript remounts.
+const recentPermissionAnswersAtom = atomFamily((_sessionId: string) => atom<string[]>([]));
+
+// Only the badge disregards earlier live events. Voice mode still uses the
+// original prompt list, and the transcript can still show durable questions.
+export const promptsAtTurnEndAtom = atomFamily((_sessionId: string) =>
+  atom<WeakSet<PendingPrompt> | null>(null)
+);
 
 export const refreshPendingPromptsAtom = atom(
   null,
-  (get, set, sessionId: string) => {
-    // Pending prompts are now rendered from canonical transcript events via widgets.
-    // Update the unified pending interactive prompt state from session messages.
+  (get, set, sessionId: string, resolvedPermissionId?: string) => {
+    const answers = recentPermissionAnswersAtom(sessionId);
+    const pending = sessionPendingPromptsAtom(sessionId);
+    if (resolvedPermissionId) {
+      set(answers, ids => [...ids.filter(id => id !== resolvedPermissionId).slice(-63), resolvedPermissionId]);
+      set(pending, prompts => prompts.filter(p =>
+        p.promptType !== 'permission_request' || p.promptId !== resolvedPermissionId
+      ));
+    }
+    const badge = sessionHasPendingInteractivePromptAtom(sessionId);
     const messages = get(sessionMessagesAtom(sessionId));
-    set(sessionHasPendingInteractivePromptAtom(sessionId), hasUnansweredInteractivePrompt(messages));
+    const resolved = get(answers);
+    // A parallel prompt can arrive via IPC before its row. Do not resurrect
+    // an abandoned prompt after a terminal event or a newer user message.
+    const prompts = get(pending);
+    const latest = prompts[prompts.length - 1];
+    const livePromptAt = latest && get(badge) && !get(promptsAtTurnEndAtom(sessionId))?.has(latest)
+      && (resolved.length || prompts.some(p => p.promptType === 'permission_request'))
+      ? latest.createdAt
+      : undefined;
+    set(badge, hasUnansweredInteractivePrompt(messages, resolved, livePromptAt));
   }
 );
 
@@ -1001,6 +1062,14 @@ export const sessionCurrentTodosAtom = atomFamily((sessionId: string) =>
   atom((get) => {
     const raw = get(sessionStoreAtom(sessionId))?.metadata?.currentTodos;
     return Array.isArray(raw) ? raw : EMPTY_SESSION_TODOS;
+  })
+);
+
+/** For a session another project's agent started with ask_project: that project's name. */
+export const sessionAskedByProjectAtom = atomFamily((sessionId: string) =>
+  atom((get) => {
+    const ask = get(sessionStoreAtom(sessionId))?.metadata?.projectAsk as { sourceProjectName?: unknown } | undefined;
+    return typeof ask?.sourceProjectName === 'string' ? ask.sourceProjectName : null;
   })
 );
 
@@ -1900,8 +1969,12 @@ export const cleanupSessionAtom = atom(null, (get, set, sessionId: string) => {
   sessionArchivedAtom.remove(sessionId);
   sessionProcessingAtom.remove(sessionId);
   sessionProcessingStateAtom.remove(sessionId);
+  sessionHostTurnIdAtom.remove(sessionId);
   sessionUnreadAtom.remove(sessionId);
   sessionPendingPromptAtom.remove(sessionId);
+  sessionPendingPromptsAtom.remove(sessionId);
+  promptsAtTurnEndAtom.remove(sessionId);
+  recentPermissionAnswersAtom.remove(sessionId);
   sessionHasPendingInteractivePromptAtom.remove(sessionId);
   sessionLastReadAtom.remove(sessionId);
   sessionDraftInputAtom.remove(sessionId);
@@ -2107,6 +2180,17 @@ export const sessionListLoadingAtom = atom<boolean>(false);
 export const sessionListWorkspaceAtom = atom<string | null>(null);
 
 /**
+ * The project whose session list the registry last loaded successfully.
+ * `sessionListLoadingAtom` is false before the first load and after a failed
+ * one, so "the registry is empty" alone does not mean the project has no
+ * sessions; this does, together with an empty registry.
+ */
+export const sessionListLoadedWorkspaceAtom = atom<string | null>(null);
+
+/** True when the registry holds no sessions. */
+export const sessionRegistryEmptyAtom = atom((get) => get(sessionRegistryAtom).size === 0);
+
+/**
  * Show archived sessions toggle.
  */
 export const showArchivedSessionsAtom = atom<boolean>(false);
@@ -2185,6 +2269,7 @@ export const refreshSessionListAtom = atom(
 
         set(sessionRegistryAtom, registry);
         set(sessionLaunchCountsAtom, result.launchedSessionCounts ?? {});
+        set(sessionListLoadedWorkspaceAtom, workspacePath);
 
         // Navigation only needs the hierarchy. Update badges once Git finishes.
         void set(refreshSessionCountsAtom, workspacePath);
@@ -2376,6 +2461,17 @@ export const selectedWorkstreamAtom = atomFamily((_workspacePath: string) =>
   atom<{ type: WorkstreamType; id: string } | null>(null)
 );
 
+/**
+ * The local workstream the person is looking at: the stored selection, or
+ * null while that project shows a remote host session in its place. Read this,
+ * not `selectedWorkstreamAtom`, for anything that acts on "the workstream on
+ * screen" (a new session's parent, the workstream panel's actions). The stored
+ * selection, its restore and the selection fallback are untouched.
+ */
+export const viewedWorkstreamAtom = atomFamily((workspacePath: string) =>
+  atom((get) => (hostSessionShownIn(get, workspacePath) ? null : get(selectedWorkstreamAtom(workspacePath))))
+);
+
 // Persist helper for selected workstream - called inline (no debounce needed,
 // selection only changes on user click, not on rapid programmatic events).
 // Using a standalone function avoids stale-closure issues after Vite HMR
@@ -2421,6 +2517,8 @@ export const setSelectedWorkstreamAtom = atom(
   }) => {
     const prev = get(selectedWorkstreamAtom(workspacePath));
     set(selectedWorkstreamAtom(workspacePath), selection);
+    // A local selection replaces a remote host session shown in its place (memory only).
+    if (selection) set(selectedHostSessionAtom(workspacePath), null);
     if (selection) {
       const session = get(sessionRegistryAtom).get(selection.id);
       if (session) {
@@ -2499,6 +2597,9 @@ export const setActiveSessionInWorkstreamAtom = atom(
     // A workstream container has no transcript and must never be the active session.
     if (get(sessionRegistryAtom).get(sessionId)?.sessionType === 'workstream') return;
     set(setWorkstreamActiveChildAtom, { workstreamId, childId: sessionId });
+    // Opening a local session replaces a remote host session shown in its place (memory only).
+    const shownWorkspace = get(activeWorkspacePathAtom);
+    if (shownWorkspace) set(selectedHostSessionAtom(shownWorkspace), null);
     set(markSessionReadAtom, sessionId);
     // Also set the global active session so components like VoiceModeButton
     // (which live outside of the workstream context) can read it.

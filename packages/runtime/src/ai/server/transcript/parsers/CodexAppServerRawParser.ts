@@ -18,7 +18,13 @@
 
 import type { RawMessage } from '../TranscriptTransformer';
 import { parseMcpToolName } from '../utils';
-import { buildCodexToolLookupId } from '../../toolLookupIds';
+import { isExtensionServerConfigKey } from '../../services/mcpTopology';
+import {
+  CODEX_EXTENSION_TURN_ALIAS_PREFIX, codexExtensionHostAlias, codexExtensionToolTurnAlias,
+  codexUnboundExtensionHostAlias, extensionToolWaitAlias,
+  type ExtensionToolInteraction,
+} from './extensionToolRows';
+import { buildCodexToolLookupId, parseCodexToolLookupId } from '../../toolLookupIds';
 import { DECLINED_COMMAND_RESULT, DECLINED_FILE_CHANGE_RESULT } from '../../protocols/codexAppServer/approvalDecisions';
 import { isTombstoned } from '../../../../storage/toolOutputRetention';
 import type {
@@ -214,7 +220,7 @@ export class CodexAppServerRawParser implements IRawMessageParser {
     const method = envelope.method;
     const params = envelope.params;
     if (!method || !params) return descriptors;
-    if (this.isDuplicateNotification(method, params)) {
+    if (this.isDuplicateNotification(method, params, msg.metadata?.editGroupId)) {
       return descriptors;
     }
 
@@ -222,13 +228,13 @@ export class CodexAppServerRawParser implements IRawMessageParser {
       case 'item/started': {
         const item = params.item;
         if (!item || typeof item !== 'object') break;
-        descriptors.push(...await this.parseItemStarted(msg, item, context));
+        descriptors.push(...await this.parseItemStarted(msg, item, context, this.extractTurnId(params)));
         break;
       }
       case 'item/completed': {
         const item = params.item;
         if (!item || typeof item !== 'object') break;
-        descriptors.push(...await this.parseItemCompleted(msg, item, context));
+        descriptors.push(...await this.parseItemCompleted(msg, item, context, this.extractTurnId(params)));
         break;
       }
       case 'turn/completed': {
@@ -275,12 +281,17 @@ export class CodexAppServerRawParser implements IRawMessageParser {
     msg: RawMessage,
     item: AppServerItem,
     context: ParseContext,
+    turnId: string | null,
   ): Promise<CanonicalEventDescriptor[]> {
     if (item.type === 'mcpToolCall') {
       if (!item.id || !item.server || !item.tool) return [];
       const rawItemId = item.id;
-      const editGroupId = await this.resolveEditGroupId(msg, rawItemId, context);
       const toolName = `mcp__${item.server}__${item.tool}`;
+      const extensionName = isExtensionServerConfigKey(item.server) ? toolName : undefined;
+      const alias = extensionName && turnId ? codexExtensionToolTurnAlias(rawItemId, turnId) : undefined;
+      const invocation = extensionName && await this.resolveExtensionInvocation(msg, rawItemId, context, extensionName, alias, 'start');
+      if (invocation === null) return [];
+      const editGroupId = invocation ? invocation.id : await this.resolveEditGroupId(msg, rawItemId, context);
       const parsed = parseMcpToolName(toolName);
       return [{
         type: 'tool_call_started',
@@ -291,6 +302,7 @@ export class CodexAppServerRawParser implements IRawMessageParser {
         mcpServer: parsed?.server ?? item.server,
         mcpTool: parsed?.tool ?? item.tool,
         providerToolCallId: editGroupId,
+        ...(extensionName && { providerToolCallAliases: this.extensionBindingAliases(msg, rawItemId, alias) }),
         createdAt: msg.createdAt,
       }];
     }
@@ -310,6 +322,7 @@ export class CodexAppServerRawParser implements IRawMessageParser {
     msg: RawMessage,
     item: AppServerItem,
     context: ParseContext,
+    turnId: string | null,
   ): Promise<CanonicalEventDescriptor[]> {
     const descriptors: CanonicalEventDescriptor[] = [];
     switch (item.type) {
@@ -328,7 +341,7 @@ export class CodexAppServerRawParser implements IRawMessageParser {
         break;
       }
       case 'mcpToolCall': {
-        descriptors.push(...await this.parseMcpToolCall(msg, item, context));
+        descriptors.push(...await this.parseMcpToolCall(msg, item, context, turnId));
         break;
       }
       case 'commandExecution': {
@@ -354,16 +367,19 @@ export class CodexAppServerRawParser implements IRawMessageParser {
     return descriptors;
   }
 
-  private isDuplicateNotification(method: string, params: AppServerEnvelope['params']): boolean {
+  private isDuplicateNotification(method: string, params: AppServerEnvelope['params'], editGroupId: unknown): boolean {
     const notificationKey = this.buildNotificationKey(method, params);
     if (!notificationKey) {
       return false;
     }
 
-    const turnId = this.extractTurnId(params) ?? 'no-turn';
-    const seenKeys = this.seenNotificationKeysByTurnId.get(turnId) ?? new Set<string>();
-    if (!this.seenNotificationKeysByTurnId.has(turnId)) {
-      this.seenNotificationKeysByTurnId.set(turnId, seenKeys);
+    const item = params?.item;
+    const extensionEditGroup = item?.type === 'mcpToolCall' && item.server && isExtensionServerConfigKey(item.server) &&
+      typeof editGroupId === 'string' && parseCodexToolLookupId(editGroupId)?.itemId === item.id ? editGroupId : undefined;
+    const scope = this.extractTurnId(params) ?? extensionEditGroup ?? 'no-turn';
+    const seenKeys = this.seenNotificationKeysByTurnId.get(scope) ?? new Set<string>();
+    if (!this.seenNotificationKeysByTurnId.has(scope)) {
+      this.seenNotificationKeysByTurnId.set(scope, seenKeys);
     }
 
     if (seenKeys.has(notificationKey)) {
@@ -591,21 +607,27 @@ export class CodexAppServerRawParser implements IRawMessageParser {
     msg: RawMessage,
     item: AppServerItem,
     context: ParseContext,
+    turnId: string | null,
   ): Promise<CanonicalEventDescriptor[]> {
     if (!item.id || !item.server || !item.tool) return [];
     const rawItemId = item.id;
+    const toolName = `mcp__${item.server}__${item.tool}`;
+    const extensionName = isExtensionServerConfigKey(item.server) ? toolName : undefined;
+    const alias = extensionName && turnId ? codexExtensionToolTurnAlias(rawItemId, turnId) : undefined;
+    const key = alias ?? rawItemId;
     // If `parseItemStarted` already emitted a tool_call_started for this
     // rawItemId in the same batch, skip re-emitting it -- otherwise we'd
     // produce two started descriptors for the same providerToolCallId. The
     // writer dedupes by id, but emitting cleanly here keeps reparse output
     // identical to live-stream output.
-    const startedAlreadyEmitted = this.inFlightSyntheticIds.has(rawItemId);
-    const editGroupId = await this.resolveEditGroupId(msg, rawItemId, context);
-    const toolName = `mcp__${item.server}__${item.tool}`;
+    const startedAlreadyEmitted = this.inFlightSyntheticIds.has(key);
+    const invocation = extensionName && await this.resolveExtensionInvocation(msg, rawItemId, context, extensionName, alias, 'completion');
+    if (invocation === null) return [];
+    const editGroupId = invocation ? invocation.id : await this.resolveEditGroupId(msg, rawItemId, context);
     const parsed = parseMcpToolName(toolName);
 
     const descriptors: CanonicalEventDescriptor[] = [];
-    if (!startedAlreadyEmitted) {
+    if (!startedAlreadyEmitted && !(invocation && invocation.existing)) {
       descriptors.push({
         type: 'tool_call_started',
         toolName,
@@ -615,6 +637,7 @@ export class CodexAppServerRawParser implements IRawMessageParser {
         mcpServer: parsed?.server ?? item.server,
         mcpTool: parsed?.tool ?? item.tool,
         providerToolCallId: editGroupId,
+        ...(extensionName && { providerToolCallAliases: this.extensionBindingAliases(msg, rawItemId, alias) }),
         createdAt: msg.createdAt,
       });
     }
@@ -628,7 +651,7 @@ export class CodexAppServerRawParser implements IRawMessageParser {
         result: resultText,
         isError,
       });
-      this.inFlightSyntheticIds.delete(rawItemId);
+      this.inFlightSyntheticIds.delete(key);
     }
     return descriptors;
   }
@@ -725,6 +748,62 @@ export class CodexAppServerRawParser implements IRawMessageParser {
       contextCompacted: false,
       createdAt: msg.createdAt,
     }];
+  }
+
+  private extensionBindingAliases(msg: RawMessage, rawItemId: string, turnAlias?: string): string[] {
+    const group = msg.metadata?.editGroupId;
+    const editGroup = typeof group === 'string' && parseCodexToolLookupId(group)?.itemId === rawItemId ? group
+      : buildCodexToolLookupId(rawItemId, msg.createdAt.getTime(), msg.id);
+    return turnAlias ? [turnAlias, editGroup] : [editGroup];
+  }
+
+  private async resolveExtensionInvocation(
+    msg: RawMessage, rawItemId: string, context: ParseContext, toolName: string,
+    turnAlias: string | undefined, phase: 'start' | 'completion',
+  ): Promise<{ id: string; existing: boolean } | null> {
+    const fromMetadata = msg.metadata?.editGroupId;
+    const editGroup = typeof fromMetadata === 'string' && parseCodexToolLookupId(fromMetadata)?.itemId === rawItemId ? fromMetadata : undefined;
+    const byGroup = editGroup ? await context.findByProviderToolCallId(editGroup) : null;
+    const byTurn = turnAlias ? await context.findByProviderToolCallId(turnAlias) : null;
+    const exact = byGroup ?? byTurn;
+    const unresolved = () => {
+      console.warn(`[CodexAppServerRawParser] Unresolved Codex extension tool ${phase}`, {
+        sessionId: context.sessionId, rowId: msg.id, rawItemId, editGroup, turnAlias,
+      });
+      return null;
+    };
+    if (byGroup && byTurn && byGroup.id !== byTurn.id) return unresolved();
+    if (exact) {
+      if (exact.payload.toolName !== toolName) return unresolved();
+      const interaction = exact.payload.extensionInteraction as ExtensionToolInteraction | undefined;
+      if (interaction) {
+        const aliases = exact.payload.providerToolCallAliases;
+        const otherTurn = turnAlias && Array.isArray(aliases) && aliases.some(alias =>
+          typeof alias === 'string' && alias.startsWith(CODEX_EXTENSION_TURN_ALIAS_PREFIX) && alias !== turnAlias);
+        if (interaction.identity.callId !== rawItemId || otherTurn) return unresolved();
+        return { id: extensionToolWaitAlias(interaction.identity.waitId), existing: true };
+      }
+      return exact.providerToolCallId ? { id: exact.providerToolCallId, existing: true } : unresolved();
+    }
+
+    const unbound = await context.findByProviderToolCallId(codexUnboundExtensionHostAlias(rawItemId, toolName), 'oldest');
+    if (unbound) {
+      // Only starts consume the queue. A late completion that missed its
+      // scoped lookup cannot claim a different publication of the same raw ID.
+      const interaction = unbound.payload.extensionInteraction as ExtensionToolInteraction | undefined;
+      if (phase !== 'start' || (!editGroup && !turnAlias) || !interaction) return unresolved();
+      return { id: extensionToolWaitAlias(interaction.identity.waitId), existing: true };
+    }
+    if (!editGroup && !turnAlias && await context.findByProviderToolCallId(codexExtensionHostAlias(rawItemId, toolName))) {
+      return unresolved();
+    }
+
+    // Ordinary Codex extension tool with no host publication. Use its native
+    // identity and leave previous extension waits untouched.
+    const key = turnAlias ?? rawItemId;
+    const id = editGroup ?? this.inFlightSyntheticIds.get(key) ?? buildCodexToolLookupId(rawItemId, msg.createdAt.getTime(), msg.id);
+    this.inFlightSyntheticIds.set(key, id);
+    return { id, existing: false };
   }
 
   private async resolveEditGroupId(msg: RawMessage, rawItemId: string, context: ParseContext): Promise<string> {

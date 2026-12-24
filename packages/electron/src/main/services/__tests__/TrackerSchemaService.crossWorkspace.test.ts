@@ -15,9 +15,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Same electron / ipc / chokidar mocks as the sibling TrackerSchemaService tests
 // so the real service can run headless against temp workspace dirs.
-const { mockSafeHandle, mockWatch, mockWindowSend, testWindows, windowWorkspaces } = vi.hoisted(() => {
+const { mockSafeHandle, mockWatch, mockWindowSend, testWindows, windowWorkspaces, testDb } = vi.hoisted(() => {
   const mockWindowSend = vi.fn();
   return {
+    // Null unless a test installs a fake DB mirror for a DB-only type.
+    testDb: { current: null as null | { query: (sql: string, params?: unknown[]) => Promise<unknown> } },
     mockSafeHandle: vi.fn(),
     mockWatch: vi.fn(() => ({
       on() {
@@ -70,7 +72,7 @@ vi.mock('chokidar', () => ({
 // trackerTypeDefStore -> getDatabase), which drags in the sync/auth graph. Stub
 // it so this file owns its state; DB writes are best-effort and tolerate null.
 vi.mock('../../database/initialize', () => ({
-  getDatabase: () => null,
+  getDatabase: () => testDb.current,
 }));
 
 // Keep schema loading independent of the team/auth graph during hook setup.
@@ -225,6 +227,7 @@ describe('TrackerSchemaService cross-workspace isolation (#1035)', () => {
     testWindows.list = [{ id: 1, isDestroyed: () => false, webContents: { send: mockWindowSend } }];
     windowWorkspaces.clear();
     mockWindowSend.mockClear();
+    testDb.current = null;
 
     service = await import('../TrackerSchemaService');
     scope = await import('../tracker/trackerSchemaScope');
@@ -423,5 +426,106 @@ describe('TrackerSchemaService cross-workspace isolation (#1035)', () => {
     scope.runWithTrackerSchemaWorkspace(wsB, () => {
       expect(service.getTrackerSchema('gadget')).toBeUndefined();
     });
+  });
+
+  it("guards a reset in another workspace against that workspace's own schema", async () => {
+    // A is active and has no `gadget`. Resetting B's `gadget` removes every
+    // field, so it must need confirmation. Reading the active view found no
+    // `gadget`, skipped the guard, and deleted B's file.
+    service.initTrackerSchemaService(wsA);
+    const gadgetFile = path.join(wsB, '.nimbalyst', 'trackers', 'gadget.yaml');
+
+    await expect(service.resetWorkspaceTrackerSchemaOverride(wsB, 'gadget')).rejects.toMatchObject({
+      code: 'TRACKER_SCHEMA_CHANGE_BLOCKED',
+    });
+    await expect(fs.access(gadgetFile)).resolves.toBeUndefined();
+
+    // The confirm surface prices the same change for B.
+    const preview = await service.previewWorkspaceTrackerSchemaChange(wsB, 'gadget');
+    expect(preview.verdict.allowed).toBe(false);
+
+    await service.resetWorkspaceTrackerSchemaOverride(wsB, 'gadget', { confirmDestructive: true });
+    await expect(fs.access(gadgetFile)).rejects.toThrow();
+  });
+
+  it("guards an overwrite in another workspace against that workspace's own schema", async () => {
+    // A is active and has no `gadget`. Replacing B's `gadget` with a model that
+    // drops its title field is a removal and must need confirmation.
+    service.initTrackerSchemaService(wsA);
+    const gadgetFile = path.join(wsB, '.nimbalyst', 'trackers', 'gadget.yaml');
+    const before = await fs.readFile(gadgetFile, 'utf-8');
+    const stripped = gadgetYaml()
+      .replace(/fields:[\s\S]*?roles:\n  title: title\n/, 'fields:\n  - name: summary\n    type: string\n\nroles:\n  title: summary\n');
+
+    await expect(
+      service.upsertWorkspaceTrackerSchema(wsB, stripped, { overwrite: true }),
+    ).rejects.toMatchObject({ code: 'TRACKER_SCHEMA_CHANGE_BLOCKED' });
+    expect(await fs.readFile(gadgetFile, 'utf-8')).toBe(before);
+  });
+  it("guards a builtin patch in another workspace against that workspace's own patch", async () => {
+    // A is active with the plain builtin `task`. B patches `task` with an extra
+    // field. Replacing B's patch with one that no longer adds it removes the
+    // field from B's items; diffed against A's builtin it looked additive.
+    service.initTrackerSchemaService(wsA);
+    await service.upsertWorkspaceTrackerSchemaPatch(wsB, {
+      type: 'task',
+      fields: [{ name: 'severity', set: { type: 'string' } }],
+    } as never);
+    const patchFile = path.join(wsB, '.nimbalyst', 'trackers', 'task.patch.yaml');
+    const before = await fs.readFile(patchFile, 'utf-8');
+    expect(before).toContain('severity');
+
+    await expect(
+      service.upsertWorkspaceTrackerSchemaPatch(wsB, {
+        type: 'task',
+        fields: [{ name: 'status', options: { set: [{ value: 'archived', label: 'Archived' }] } }],
+      } as never),
+    ).rejects.toMatchObject({ code: 'TRACKER_SCHEMA_CHANGE_BLOCKED' });
+    expect(await fs.readFile(patchFile, 'utf-8')).toBe(before);
+  });
+
+  it("guards a write to another workspace's DB-only team type", async () => {
+    // `cog` exists in B only as a synced team row in the DB mirror, with no
+    // YAML. A is active and has no `cog`. Writing a `cog` YAML that drops its
+    // `severity` field is a team removal and must need confirmation.
+    const cogModel = {
+      type: 'cog',
+      displayName: 'Cog',
+      displayNamePlural: 'Cogs',
+      icon: 'campaign',
+      color: '#0f766e',
+      modes: { inline: true, fullDocument: false },
+      sharing: 'team',
+      draftByDefault: false,
+      idPrefix: 'cog',
+      idFormat: 'ulid',
+      fields: [
+        { name: 'title', type: 'string', required: true },
+        { name: 'severity', type: 'string' },
+      ],
+      roles: { title: 'title' },
+    };
+    testDb.current = {
+      query: async (sql: string, params?: unknown[]) => {
+        if (/FROM tracker_type_defs/.test(sql) && /synced_model/.test(sql) && params?.[0] === wsB) {
+          return {
+            rows: [{ type: 'cog', source: 'sync', model: JSON.stringify(cogModel), sync_id: 1, synced_model: null }],
+          };
+        }
+        return { rows: [] };
+      },
+    };
+    service.initTrackerSchemaService(wsA);
+    const cogFile = path.join(wsB, '.nimbalyst', 'trackers', 'cog.yaml');
+    const stripped = sprocketYaml()
+      .replace('type: sprocket', 'type: cog')
+      .replace('displayName: Sprocket', 'displayName: Cog')
+      .replace('displayNamePlural: Sprockets', 'displayNamePlural: Cogs')
+      .replace('idPrefix: spr', 'idPrefix: cog');
+
+    await expect(service.upsertWorkspaceTrackerSchema(wsB, stripped)).rejects.toMatchObject({
+      code: 'TRACKER_SCHEMA_CHANGE_BLOCKED',
+    });
+    await expect(fs.access(cogFile)).rejects.toThrow();
   });
 });

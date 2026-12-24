@@ -37,7 +37,13 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     return;
   }
   if (typeof message.id !== 'number') return;
+  // One line per request, with this process's pid, so a test can see what
+  // each spawned child was asked and in what order.
+  if (process.env.COPILOT_ACP_TEST_METHOD_LOG) {
+    fs.appendFileSync(process.env.COPILOT_ACP_TEST_METHOD_LOG, `${process.pid} ${message.method}\n`, 'utf8');
+  }
 
+  if (process.env.COPILOT_ACP_TEST_EXIT_ON === message.method) process.exit(17);
   const result = message.method === 'session/new'
     ? { sessionId: 'mock-copilot-session' }
     : {};

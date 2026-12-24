@@ -420,6 +420,9 @@ export interface ExtensionContributions {
    */
   panels?: PanelContribution[];
 
+  /** Session-scoped modes in Agent mode's right panel. */
+  agentPanels?: AgentPanelContribution[];
+
   /**
    * Settings panel shown in the Settings screen under "Extensions" section.
    */
@@ -838,7 +841,7 @@ export interface ExtensionModule {
   /** Called when extension is activated */
   activate?: (context: ExtensionContext) => void | Promise<void>;
 
-  /** Called when extension is deactivated */
+  /** Called on unload. The host waits up to 5 seconds before disposing resources. */
   deactivate?: () => void | Promise<void>;
 
   /** React components exported by the extension */
@@ -876,6 +879,9 @@ export interface ExtensionModule {
    * Keys are panel IDs matching the `panels` contribution in manifest.json.
    */
   panels?: Record<string, PanelExport>;
+
+  /** Agent panel components keyed by `contributions.agentPanels[].component`. */
+  agentPanels?: Record<string, ComponentType<AgentPanelProps>>;
 
   /**
    * Settings components for the Settings screen.
@@ -948,6 +954,58 @@ export type ExtensionAIToolAccess =
       kind: 'editor-write';
     };
 
+/** A mode in the Agent right-panel switcher and window menu. */
+export interface AgentPanelContribution {
+  id: string;
+  title: string;
+  /** Material Symbols icon name. */
+  icon: string;
+  /** Key in the extension module's `agentPanels` export. */
+  component: string;
+}
+
+/** The panel is mounted for the session shown beside it. */
+export interface AgentPanelProps {
+  sessionId: string;
+  workspacePath: string;
+  host: {
+    /** Queue an attributed message for this session. */
+    sendMessage(text: string): Promise<{ queuedPromptId: string }>;
+  };
+}
+
+/** Session-scoped operations exposed to an extension's transcript widget. */
+export interface ExtensionToolWidgetHost {
+  /** Present while awaiting input. Rejects values other than plain JSON up to 64 KiB UTF-8. */
+  submit?(result: unknown): Promise<void>;
+  /** Present only while the host accepts input for this call. */
+  cancel?(reason?: string): Promise<void>;
+  /** Queue text for the session that rendered this widget, including from a finished card. */
+  sendMessage(text: string): Promise<{ queuedPromptId: string }>;
+  openFile(path: string): void;
+}
+
+/** Stable props for an extension's transcript tool widget. */
+export interface ExtensionToolWidgetProps {
+  toolCall: {
+    id: string;
+    arguments: Record<string, unknown>;
+    /** This status union can gain new values. */
+    status: 'running' | 'awaiting-input' | 'completed' | 'error' | 'cancelled';
+    /** The successful handler result of an interactive tool, as plain JSON. */
+    presented?: unknown;
+    result?: string;
+    isError?: boolean;
+  };
+  sessionId: string;
+  workspacePath?: string;
+  /** Whether this is the current, still-running call in its execution window. */
+  isLive: boolean;
+  isExpanded: boolean;
+  onToggle(): void;
+  host: ExtensionToolWidgetHost;
+}
+
 /**
  * AI tool definition from an extension.
  */
@@ -957,6 +1015,22 @@ export interface ExtensionAITool {
 
   /** Description for the AI */
   description: string;
+
+  /** Renders calls to this tool in the desktop transcript. */
+  transcriptWidget?: ComponentType<ExtensionToolWidgetProps>;
+
+  /**
+   * On supported desktop MCP sessions, present the successful handler result
+   * and await the widget's `submit` or `cancel`. Defaults to `false`.
+   * A wait has no host deadline unless `timeoutMs` is a positive safe integer
+   * in milliseconds. The deadline begins when the host presents the result.
+   * The handler still has 30 seconds. Return `success: true` with plain JSON
+   * data to start the wait. Undefined object properties are omitted. A
+   * handler failure returns a tool error.
+   * Cancellation returns `{ cancelled: true, reason? }` as a successful tool
+   * result. A deadline supplies the reason `timeout`.
+   */
+  interactive?: boolean | { timeoutMs?: number };
 
   /**
    * JSON Schema for tool parameters.

@@ -1,0 +1,321 @@
+{
+  "sourceTime": "2026-12-18T16:44:00Z",
+  "complete": true,
+  "rows": [
+    {
+      "kind": "source",
+      "target": "tracker:demo"
+    },
+    {
+      "kind": "total",
+      "metric": "in_progress",
+      "value": 9
+    },
+    {
+      "kind": "total",
+      "metric": "blocked",
+      "value": 2
+    },
+    {
+      "kind": "total",
+      "metric": "ready",
+      "value": 14
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-31",
+      "title": "Worktree status shows mixed separators on Windows",
+      "type": "task",
+      "status": "in-progress",
+      "state": "in_progress",
+      "priority": "high",
+      "updatedAt": "2026-12-18T10:44:00Z",
+      "linkedPr": 2041
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-32",
+      "title": "Dashboard access review",
+      "type": "task",
+      "status": "in-progress",
+      "state": "in_progress",
+      "priority": "medium",
+      "updatedAt": "2026-12-18T03:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-33",
+      "title": "Collector recipes",
+      "type": "task",
+      "status": "in-progress",
+      "state": "in_progress",
+      "priority": "medium",
+      "updatedAt": "2026-12-17T20:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-34",
+      "title": "Release notes table labels",
+      "type": "task",
+      "status": "in-progress",
+      "state": "in_progress",
+      "priority": "medium",
+      "updatedAt": "2026-12-17T13:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-35",
+      "title": "Session list virtualization",
+      "type": "task",
+      "status": "in-progress",
+      "state": "in_progress",
+      "priority": "medium",
+      "updatedAt": "2026-12-17T06:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-36",
+      "title": "Search index rebuild on rename",
+      "type": "task",
+      "status": "in-progress",
+      "state": "in_progress",
+      "priority": "medium",
+      "updatedAt": "2026-12-16T23:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-37",
+      "title": "Theme tokens for charts",
+      "type": "task",
+      "status": "in-progress",
+      "state": "in_progress",
+      "priority": "medium",
+      "updatedAt": "2026-12-16T16:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-38",
+      "title": "Settings import validation",
+      "type": "task",
+      "status": "in-progress",
+      "state": "in_progress",
+      "priority": "medium",
+      "updatedAt": "2026-12-16T09:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-39",
+      "title": "Offline banner copy",
+      "type": "task",
+      "status": "in-progress",
+      "state": "in_progress",
+      "priority": "medium",
+      "updatedAt": "2026-12-16T02:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-18",
+      "title": "Relay cutover for sync",
+      "type": "task",
+      "status": "blocked",
+      "state": "blocked",
+      "priority": "high",
+      "updatedAt": "2026-12-16T16:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-22",
+      "title": "Retire the legacy payload table <script>alert(1)</script>",
+      "type": "task",
+      "status": "blocked",
+      "state": "blocked",
+      "priority": "medium",
+      "updatedAt": "2026-12-17T10:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-50",
+      "title": "Keyboard reorder for board columns",
+      "type": "task",
+      "status": "to-do",
+      "state": "ready",
+      "priority": "high",
+      "updatedAt": "2026-12-17T00:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-51",
+      "title": "Paste tables with alignment",
+      "type": "task",
+      "status": "to-do",
+      "state": "ready",
+      "priority": "high",
+      "updatedAt": "2026-12-16T13:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-52",
+      "title": "Per-project default model",
+      "type": "task",
+      "status": "to-do",
+      "state": "ready",
+      "priority": "high",
+      "updatedAt": "2026-12-16T02:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-53",
+      "title": "Embed placeholder text",
+      "type": "task",
+      "status": "to-do",
+      "state": "ready",
+      "priority": "medium",
+      "updatedAt": "2026-12-15T15:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-54",
+      "title": "Export selected rows",
+      "type": "task",
+      "status": "to-do",
+      "state": "ready",
+      "priority": "medium",
+      "updatedAt": "2026-12-15T04:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-55",
+      "title": "History view paging",
+      "type": "task",
+      "status": "to-do",
+      "state": "ready",
+      "priority": "medium",
+      "updatedAt": "2026-12-14T17:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-56",
+      "title": "Diff view word wrap",
+      "type": "task",
+      "status": "to-do",
+      "state": "ready",
+      "priority": "medium",
+      "updatedAt": "2026-12-14T06:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-57",
+      "title": "Inline rename in file tree",
+      "type": "task",
+      "status": "to-do",
+      "state": "ready",
+      "priority": "medium",
+      "updatedAt": "2026-12-13T19:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-58",
+      "title": "Tooltip delay setting",
+      "type": "task",
+      "status": "to-do",
+      "state": "ready",
+      "priority": "medium",
+      "updatedAt": "2026-12-13T08:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-59",
+      "title": "Clipboard image paste",
+      "type": "task",
+      "status": "to-do",
+      "state": "ready",
+      "priority": "medium",
+      "updatedAt": "2026-12-12T21:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-60",
+      "title": "Markdown footnotes",
+      "type": "task",
+      "status": "to-do",
+      "state": "ready",
+      "priority": "medium",
+      "updatedAt": "2026-12-12T10:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-61",
+      "title": "Spellcheck languages list",
+      "type": "task",
+      "status": "to-do",
+      "state": "ready",
+      "priority": "medium",
+      "updatedAt": "2026-12-11T23:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-62",
+      "title": "Sidebar resize persistence",
+      "type": "task",
+      "status": "to-do",
+      "state": "ready",
+      "priority": "medium",
+      "updatedAt": "2026-12-11T12:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "item",
+      "key": "DEMO-63",
+      "title": "Status bar timing",
+      "type": "task",
+      "status": "to-do",
+      "state": "ready",
+      "priority": "medium",
+      "updatedAt": "2026-12-11T01:44:00Z",
+      "linkedPr": null
+    },
+    {
+      "kind": "milestone",
+      "key": "DEMO-2",
+      "title": "0.87 alpha",
+      "status": "in-progress",
+      "dueDate": "2026-12-22"
+    },
+    {
+      "kind": "milestone",
+      "key": "DEMO-3",
+      "title": "Dashboards, step 1",
+      "status": "planned",
+      "dueDate": null
+    },
+    {
+      "kind": "milestone",
+      "key": "DEMO-4",
+      "title": "Relay cutover",
+      "status": "planned",
+      "dueDate": null
+    }
+  ]
+}

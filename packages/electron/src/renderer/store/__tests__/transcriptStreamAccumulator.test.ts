@@ -104,6 +104,122 @@ function createHarness(dbMessages: TranscriptViewMessage[] = []): Harness {
 }
 
 describe('TranscriptStreamAccumulator', () => {
+  it('logs each generation switch once for streamed events and bulk reparses', () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const h = createHarness([{ ...makeDbMessage(1, 'user_message', 'go'), transcriptGeneration: 1 }]);
+      h.acc.expectSnapshot(SESSION_ID, 2);
+      expect(info).toHaveBeenCalledTimes(1);
+      h.dbMessages = [{ ...makeDbMessage(2, 'user_message', 'go'), transcriptGeneration: 2 }];
+      for (const generation of [2, 3, 3, 2]) {
+        h.acc.apply({ ...makeAssistantEvent(generation + 10, 'reply'), transcriptGeneration: generation });
+      }
+      expect(info.mock.calls).toEqual([
+        ['[TranscriptStream] generation changed sessionId=test-session from=1 to=2'],
+        ['[TranscriptStream] generation changed sessionId=test-session from=2 to=3'],
+      ]);
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  const agent = (id: number): TranscriptEvent => ({
+    ...makeAssistantEvent(id, ''), eventType: 'subagent', subagentId: String(id),
+    payload: { agentType: 'Agent', prompt: 'Read files', status: 'running' },
+  });
+
+  it('does not repeat a lead fragment when its merged snapshot arrives before the live event', () => {
+    const start = [makeUserEvent(1, 'question'), agent(2), makeAssistantEvent(3, 'A')];
+    const h = createHarness(TranscriptProjector.project(start).messages);
+    const child = { ...makeAssistantEvent(4, 'child'), subagentId: '2' };
+    h.acc.apply(child);
+    h.tickFrame();
+    const fragment = makeAssistantEvent(5, 'B');
+    const snapshot = TranscriptProjector.project([...start, child, fragment]).messages;
+    h.dbMessages = snapshot;
+    h.acc.apply(fragment);
+    h.tickFrame();
+    expect(h.dbMessages[2].text).toBe('AB');
+    expect(h.dbMessages).toBe(snapshot);
+    h.acc.apply(makeAssistantEvent(5, 'BC'));
+    h.tickFrame();
+    expect(h.dbMessages.map(row => row.text)).toEqual(['question', snapshot[1].text, 'ABC']);
+  });
+
+  it('keeps later snapshot parts when a queued update overlaps an earlier join', () => {
+    const start = [agent(1), makeAssistantEvent(2, 'A')];
+    const h = createHarness(TranscriptProjector.project(start).messages);
+    const child = { ...makeAssistantEvent(3, 'child'), subagentId: '1' };
+    h.acc.apply(child);
+    h.acc.apply(makeAssistantEvent(4, 'B'));
+    h.tickFrame();
+    const snapshot = TranscriptProjector.project([
+      ...start, child, makeAssistantEvent(4, 'BC'), makeAssistantEvent(5, 'D'),
+    ]).messages;
+    h.dbMessages = snapshot;
+    h.acc.apply(makeAssistantEvent(4, 'B'));
+    h.tickFrame();
+    expect(h.dbMessages).toBe(snapshot);
+  });
+
+  it('joins the lead across a child reply without repeating text or replacing unchanged rows', () => {
+    const start = [makeUserEvent(1, 'question'), agent(2), makeAssistantEvent(3, 'A')];
+    const snapshot = TranscriptProjector.project(start).messages;
+    const h = createHarness(snapshot);
+    const child = { ...makeAssistantEvent(4, 'child'), subagentId: '2' };
+    h.acc.apply(child);
+    h.acc.apply(makeAssistantEvent(5, 'B'));
+    h.tickFrame();
+    expect(h.dbMessages.map(row => row.id)).toEqual([1, 2, 3]);
+    const card = h.dbMessages[1];
+    const update = makeAssistantEvent(5, 'BC');
+    h.acc.apply(update);
+    h.tickFrame();
+    expect(h.dbMessages).toEqual(TranscriptProjector.project([...start, child, update]).messages);
+    expect(h.dbMessages[0]).toBe(snapshot[0]);
+    expect(h.dbMessages[1]).toBe(card);
+    h.dbMessages = TranscriptProjector.project([...start, child, update]).messages;
+    h.acc.apply(makeAssistantEvent(5, 'BCD'));
+    h.tickFrame();
+    expect(h.dbMessages[2].text).toBe('ABCD');
+    expect(snapshot[2].text).toBe('A');
+  });
+
+  it('borrows nested snapshot cards without lifting their children to the top level', () => {
+    const [outer, inner] = TranscriptProjector.project([agent(1), agent(2)]).messages;
+    outer.subagent!.childEvents = [inner];
+    const h = createHarness([outer]);
+    h.acc.apply({ ...makeAssistantEvent(3, 'deep'), subagentId: '2' });
+    h.tickFrame();
+    expect(h.dbMessages).toHaveLength(1);
+    expect(h.dbMessages[0].subagent!.childEvents[0].subagent!.childEvents[0].text).toBe('deep');
+    expect(inner.subagent!.childEvents).toEqual([]);
+  });
+
+  it('keeps new child messages inside a snapshotted agent across frames and parent updates', () => {
+    const owner = 'agent-call';
+    const parent: TranscriptEvent = {
+      ...makeAssistantEvent(2, ''), eventType: 'subagent', subagentId: owner,
+      payload: { agentType: 'Agent', prompt: 'Read files', status: 'running' },
+    };
+    const child = (id: number, text: string) => ({ ...makeAssistantEvent(id, text), subagentId: owner });
+    const snapshot = TranscriptProjector.project([parent, child(3, 'earlier'), makeAssistantEvent(4, 'lead reply')]).messages;
+    const h = createHarness(snapshot);
+    h.acc.apply(child(5, 'first'));
+    h.tickFrame();
+    h.acc.apply(child(6, 'second'));
+    h.tickFrame();
+    h.acc.apply(child(5, 'updated'));
+    h.acc.apply({ ...parent, payload: { ...parent.payload, status: 'completed', resultSummary: 'finished' } });
+    h.tickFrame();
+    expect(h.dbMessages.map(message => message.id)).toEqual([2, 4]);
+    expect(h.dbMessages[0].subagent?.childEvents.map(message => [message.id, message.text]))
+      .toEqual([[3, 'earlier'], [5, 'updated'], [6, 'second']]);
+    expect(h.dbMessages[0].subagent?.status).toBe('completed');
+    expect(h.dbMessages[1]).toBe(snapshot[1]);
+    expect(snapshot[0].subagent?.childEvents.map(message => message.id)).toEqual([3]);
+  });
+
   it('does not retain events for a session this window has not loaded', () => {
     // Every window receives every session's events; one that never opened the
     // session used to keep all of them (base64 tool results included) forever.
@@ -324,10 +440,9 @@ describe('TranscriptStreamAccumulator', () => {
     expect(h.dbMessages.map((m) => m.id)).toEqual([200, 201, 202, 203, 204, 205, 206]);
   });
   it('asks for a reload when the screen shows more messages than the rebuild will, and shows the reply once it lands', async () => {
-    // The window opened the session while its subagent ran, so the children
-    // streamed in without their parent and sit at top level. The rebuild nests
-    // them again and never reaches the on-screen count. External CLI ingest and
-    // blocked-agent rows send no reload of their own.
+    // Older snapshots can have children at top level. The rebuild nests them
+    // and never reaches the old row count. External CLI ingest and blocked
+    // agent rows send no reload of their own.
     const cc = (id: number, payload: Record<string, unknown>, direction: 'input' | 'output' = 'output', sessionId = 'A'): RawMessage => ({
       id, sessionId, source: 'claude-code', direction, content: JSON.stringify(payload), createdAt: new Date(id),
     });
@@ -369,6 +484,11 @@ describe('TranscriptStreamAccumulator', () => {
       await runtime.processNewMessages('A', 'claude-code');
       frame();
     }
+    const grouped = atom.get('A')!;
+    const card = grouped.find(row => row.type === 'subagent')!;
+    expect(card.subagent!.childEvents).toHaveLength(5);
+    atom.set('A', [...grouped.map(row => row === card
+      ? { ...row, subagent: { ...card.subagent!, childEvents: [] } } : row), ...card.subagent!.childEvents]);
     await runtime.getCanonicalEvents('B', 'claude-code');
     frame();
     raw.push(cc(20, { type: 'assistant', message: { id: 'm2', model: 'claude-x', content: [{ type: 'text', text: 'Audit finished: 3 issues' }] } }));
@@ -726,6 +846,22 @@ describe('TranscriptStreamAccumulator', () => {
   });
 
   describe('text patch fast path', () => {
+    it('keeps the full joined reply when the first live fragment streams more text', () => {
+      const h = createHarness();
+      h.acc.apply(agent(1));
+      h.acc.apply(makeAssistantEvent(2, 'A'));
+      h.acc.apply({ ...makeAssistantEvent(3, 'child'), subagentId: '1' });
+      h.acc.apply(makeAssistantEvent(4, 'C'));
+      h.tickFrame();
+      expect(h.dbMessages[1].text).toBe('AC');
+      expect(h.dbMessages[1].textParts).toHaveLength(2);
+
+      h.acc.apply(makeAssistantEvent(2, 'AB'));
+      h.tickFrame();
+      expect(h.dbMessages[1].text).toBe('ABC');
+      expect(h.dbMessages[1].textParts).toEqual([{ id: 2, length: 2 }, { id: 4, length: 1 }]);
+    });
+
     it('publishes a new object for the patched message only, so memoized rows see the text', () => {
       const h = createHarness();
       h.acc.apply(makeUserEvent(9, 'prompt'));

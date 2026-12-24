@@ -29,7 +29,16 @@ export const WIKI_EDITOR_PAGE_TYPES: Readonly<Record<string, string>> = {
   '.calc.md': 'calc.md',
   '.canvas': 'canvas',
   '.html': 'html',
+  '.dashboard.html': 'dashboard',
 };
+
+/** A Nimbalyst dashboard's page type. It runs only in the desktop dashboard viewer. */
+export const DASHBOARD_DOCUMENT_TYPE = 'dashboard';
+
+/** A dashboard file name (`*.dashboard.html`, any case). */
+export function isDashboardFileName(fileName: string): boolean {
+  return fileName.toLowerCase().endsWith('.dashboard.html');
+}
 
 function suffixOf(pattern: string): string | null {
   return pattern.startsWith('*.') && !pattern.slice(2).includes('*') ? pattern.slice(1).toLowerCase() : null;
@@ -37,6 +46,8 @@ function suffixOf(pattern: string): string | null {
 
 /** The editor whose file pattern matches a file name or suffix; the longest suffix wins (`.calc.md` over `.md`). */
 export function matchEditor(manifests: readonly BrowserExtensionManifest[], fileName: string): WikiEditorMatch | null {
+  // A dashboard is never an HTML page: no editor in the browser view runs one.
+  if (isDashboardFileName(fileName)) return null;
   const lower = fileName.toLowerCase();
   let best: (WikiEditorMatch & { suffix: string }) | null = null;
   for (const manifest of manifests) {

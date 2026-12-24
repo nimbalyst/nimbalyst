@@ -387,14 +387,29 @@ export const trackingPlan = {
 };
 
 // Preserved as data because the CLI does not expose the report helpers.
-// Independently checked against the dashboard and analytics-query contracts.
-// Mirrors the live console-owned (owner: ui) insights and Nimbalyst Usage
-// dashboard (obj_s79sb7xxbc0wand4j0bfn3hk, revision 5, 2026-12-07). The
-// console copy is authoritative; edit there, then update this mirror.
-// Desktop insights filter on the event property is_dev_user=false instead of
-// the not_internal segment: segment-filtered reports returned 0 because the
-// segment's first membership snapshot postdates its Dec 7 publish.
+// Mirrors the live console-owned (owner: ui) insights and dashboards as of
+// 2026-12-12: Nimbalyst Usage (obj_s79sb7xxbc0wand4j0bfn3hk, revision 6) and
+// Nimbalyst Mobile (obj_gvd4h7r30cv25yfchex3hehw, revision 2). The console
+// copy is authoritative; edit there, then update this mirror.
+// Dev builds are excluded by the project's analytics settings (unit installs,
+// internal filter is_dev_user = true), not by per-insight filters: every
+// report leaves those events out unless a query sets includeInternal.
+// Mobile events carry no is_dev_user property, so internal phone builds are
+// included. Platform splits filter to platform_group app: imported history
+// before Dec 5, 2026 has no normalized platform.
 // extension_weekly_activity and extension_usage are not live.
+export const analytics = {
+  "unit": "installs",
+  "internal": [
+    {
+      "property": "is_dev_user",
+      "type": "boolean",
+      "op": "eq",
+      "value": true
+    }
+  ]
+};
+
 export const insights = [
   {
     "id": "nimbalyst_active_users",
@@ -430,17 +445,7 @@ export const insights = [
       "windows": [
         "dau",
         "wau"
-      ],
-      "filters": {
-        "where": [
-          {
-            "property": "is_dev_user",
-            "type": "boolean",
-            "op": "eq",
-            "value": false
-          }
-        ]
-      }
+      ]
     }
   },
   {
@@ -470,28 +475,18 @@ export const insights = [
       },
       "unit": "week",
       "periods": 4,
-      "mode": "on",
-      "filters": {
-        "where": [
-          {
-            "property": "is_dev_user",
-            "type": "boolean",
-            "op": "eq",
-            "value": false
-          }
-        ]
-      }
+      "mode": "on"
     }
   },
   {
     "id": "nimbalyst_onboarding",
-    "name": "Onboarding to first AI session",
+    "name": "First launch to first AI response (24 hours)",
     "query": {
       "v": "analytics.1",
       "kind": "funnel",
       "order": "ordered",
       "window": {
-        "value": 30,
+        "value": 1,
         "unit": "day"
       },
       "steps": [
@@ -499,28 +494,29 @@ export const insights = [
           "event": "first_launch_claude_check"
         },
         {
-          "event": "trust_dialog_saved"
+          "event": "workspace_opened",
+          "where": [
+            {
+              "property": "source",
+              "type": "string",
+              "op": "not_in",
+              "values": [
+                "startup_restore",
+                "tutorial"
+              ]
+            }
+          ]
         },
         {
-          "event": "onboarding_completed"
+          "event": "ai_message_submit_attempted"
         },
         {
-          "event": "file_created"
+          "event": "ai_message_sent"
         },
         {
-          "event": "create_ai_session"
+          "event": "ai_response_received"
         }
-      ],
-      "filters": {
-        "where": [
-          {
-            "property": "is_dev_user",
-            "type": "boolean",
-            "op": "eq",
-            "value": false
-          }
-        ]
-      }
+      ]
     }
   },
   {
@@ -530,16 +526,6 @@ export const insights = [
       "v": "analytics.1",
       "kind": "trend",
       "interval": "week",
-      "filters": {
-        "where": [
-          {
-            "property": "is_dev_user",
-            "type": "boolean",
-            "op": "eq",
-            "value": false
-          }
-        ]
-      },
       "series": [
         {
           "events": [
@@ -655,16 +641,6 @@ export const insights = [
       "v": "analytics.1",
       "kind": "trend",
       "interval": "week",
-      "filters": {
-        "where": [
-          {
-            "property": "is_dev_user",
-            "type": "boolean",
-            "op": "eq",
-            "value": false
-          }
-        ]
-      },
       "series": [
         {
           "event": "ai_message_sent",
@@ -711,16 +687,6 @@ export const insights = [
       "v": "analytics.1",
       "kind": "trend",
       "interval": "week",
-      "filters": {
-        "where": [
-          {
-            "property": "is_dev_user",
-            "type": "boolean",
-            "op": "eq",
-            "value": false
-          }
-        ]
-      },
       "series": [
         {
           "events": [
@@ -768,6 +734,156 @@ export const insights = [
           "label": "Any observed activity"
         }
       ]
+    }
+  },
+  {
+    "id": "desktop_active_by_platform",
+    "name": "Weekly active desktop installs by platform",
+    "query": {
+      "v": "analytics.1",
+      "kind": "active_users",
+      "active": {
+        "events": [
+          {
+            "event": "daily_active"
+          },
+          {
+            "event": "user_created"
+          },
+          {
+            "event": "editor_type_opened"
+          },
+          {
+            "event": "ai_message_sent"
+          },
+          {
+            "event": "file_created"
+          },
+          {
+            "event": "tracker_item_mutated"
+          },
+          {
+            "event": "collab_document_first_edited"
+          }
+        ]
+      },
+      "windows": [
+        "wau"
+      ],
+      "filters": {
+        "where": [
+          {
+            "column": "platform_group",
+            "op": "eq",
+            "value": "app"
+          }
+        ]
+      },
+      "breakdown": {
+        "by": "column",
+        "column": "platform"
+      }
+    }
+  },
+  {
+    "id": "desktop_retention_by_platform",
+    "name": "New-install cohorts by platform: meaningful work W0-W4",
+    "query": {
+      "v": "analytics.1",
+      "kind": "retention",
+      "start": {
+        "event": "user_created"
+      },
+      "return": {
+        "events": [
+          {
+            "event": "ai_message_sent"
+          },
+          {
+            "event": "file_created"
+          },
+          {
+            "event": "tracker_item_mutated"
+          },
+          {
+            "event": "collab_document_first_edited"
+          }
+        ]
+      },
+      "unit": "week",
+      "periods": 4,
+      "mode": "on",
+      "filters": {
+        "where": [
+          {
+            "column": "platform_group",
+            "op": "eq",
+            "value": "app"
+          }
+        ]
+      },
+      "breakdown": {
+        "by": "column",
+        "column": "platform"
+      }
+    }
+  },
+  {
+    "id": "desktop_lifecycle",
+    "name": "Desktop installs: new, returning, resurrected, dormant",
+    "query": {
+      "v": "analytics.1",
+      "kind": "lifecycle",
+      "interval": "week",
+      "active": {
+        "events": [
+          {
+            "event": "daily_active"
+          },
+          {
+            "event": "user_created"
+          },
+          {
+            "event": "editor_type_opened"
+          },
+          {
+            "event": "ai_message_sent"
+          },
+          {
+            "event": "file_created"
+          },
+          {
+            "event": "tracker_item_mutated"
+          },
+          {
+            "event": "collab_document_first_edited"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "desktop_release_adoption",
+    "name": "Desktop release adoption",
+    "query": {
+      "v": "analytics.1",
+      "kind": "release_adoption",
+      "interval": "week",
+      "limit": 12,
+      "filters": {
+        "platforms": [
+          "macos",
+          "windows",
+          "linux"
+        ],
+        "where": [
+          {
+            "column": "platform_group",
+            "op": "eq",
+            "value": "app"
+          }
+        ]
+      }
     }
   },
   {
@@ -883,6 +999,289 @@ export const insights = [
     }
   },
   {
+    "id": "mobile_pairing_funnel",
+    "name": "Mobile pairing to first message",
+    "query": {
+      "v": "analytics.1",
+      "kind": "funnel",
+      "range": {
+        "preset": "30d"
+      },
+      "order": "ordered",
+      "window": {
+        "value": 14,
+        "unit": "day"
+      },
+      "steps": [
+        {
+          "event": "mobile_pairing_completed"
+        },
+        {
+          "event": "mobile_session_viewed"
+        },
+        {
+          "event": "mobile_ai_message_sent"
+        }
+      ]
+    }
+  },
+  {
+    "id": "mobile_daily_activity",
+    "name": "Daily mobile activity",
+    "query": {
+      "v": "analytics.1",
+      "kind": "trend",
+      "range": {
+        "preset": "30d"
+      },
+      "interval": "day",
+      "series": [
+        {
+          "event": "mobile_app_opened",
+          "measure": "unique_users",
+          "label": "Opened the app"
+        },
+        {
+          "event": "mobile_session_viewed",
+          "measure": "unique_users",
+          "label": "Viewed a session"
+        },
+        {
+          "event": "mobile_ai_message_sent",
+          "measure": "unique_users",
+          "label": "Sent a message"
+        },
+        {
+          "events": [
+            {
+              "event": "mobile_app_opened"
+            },
+            {
+              "event": "mobile_session_viewed"
+            },
+            {
+              "event": "mobile_ai_message_sent"
+            },
+            {
+              "event": "mobile_session_created"
+            },
+            {
+              "event": "mobile_project_selected"
+            }
+          ],
+          "measure": "unique_users",
+          "label": "Any mobile activity"
+        }
+      ]
+    }
+  },
+  {
+    "id": "mobile_active_by_platform",
+    "name": "Active mobile installs by platform",
+    "query": {
+      "v": "analytics.1",
+      "kind": "active_users",
+      "active": {
+        "events": [
+          {
+            "event": "mobile_app_opened"
+          },
+          {
+            "event": "mobile_session_viewed"
+          },
+          {
+            "event": "mobile_ai_message_sent"
+          },
+          {
+            "event": "mobile_session_created"
+          },
+          {
+            "event": "mobile_project_selected"
+          }
+        ]
+      },
+      "windows": [
+        "dau",
+        "wau"
+      ],
+      "filters": {
+        "where": [
+          {
+            "column": "platform_group",
+            "op": "eq",
+            "value": "app"
+          }
+        ]
+      },
+      "breakdown": {
+        "by": "column",
+        "column": "platform"
+      }
+    }
+  },
+  {
+    "id": "mobile_lifecycle",
+    "name": "Mobile installs: new, returning, resurrected, dormant",
+    "query": {
+      "v": "analytics.1",
+      "kind": "lifecycle",
+      "interval": "week",
+      "active": {
+        "events": [
+          {
+            "event": "mobile_app_opened"
+          },
+          {
+            "event": "mobile_session_viewed"
+          },
+          {
+            "event": "mobile_ai_message_sent"
+          },
+          {
+            "event": "mobile_session_created"
+          },
+          {
+            "event": "mobile_project_selected"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "mobile_engagement_funnel",
+    "name": "Mobile app open to message sent",
+    "query": {
+      "v": "analytics.1",
+      "kind": "funnel",
+      "range": {
+        "preset": "30d"
+      },
+      "order": "ordered",
+      "window": {
+        "value": 7,
+        "unit": "day"
+      },
+      "steps": [
+        {
+          "event": "mobile_app_opened"
+        },
+        {
+          "event": "mobile_session_viewed"
+        },
+        {
+          "event": "mobile_ai_message_sent"
+        }
+      ]
+    }
+  },
+  {
+    "id": "mobile_release_adoption",
+    "name": "Mobile release adoption",
+    "query": {
+      "v": "analytics.1",
+      "kind": "release_adoption",
+      "interval": "week",
+      "limit": 6,
+      "filters": {
+        "platforms": [
+          "ios",
+          "android"
+        ],
+        "where": [
+          {
+            "column": "platform_group",
+            "op": "eq",
+            "value": "app"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "mobile_sync_errors",
+    "name": "Mobile sync errors by code",
+    "query": {
+      "v": "analytics.1",
+      "kind": "trend",
+      "range": {
+        "preset": "30d"
+      },
+      "interval": "day",
+      "series": [
+        {
+          "event": "mobile_sync_error",
+          "measure": "count",
+          "label": "Sync errors"
+        }
+      ],
+      "breakdown": {
+        "by": "property",
+        "property": "code"
+      }
+    }
+  },
+  {
+    "id": "mobile_session_load_errors",
+    "name": "Mobile session load errors by type",
+    "query": {
+      "v": "analytics.1",
+      "kind": "trend",
+      "range": {
+        "preset": "30d"
+      },
+      "interval": "day",
+      "series": [
+        {
+          "event": "mobile_session_load_error",
+          "measure": "count",
+          "label": "Session load errors"
+        }
+      ],
+      "breakdown": {
+        "by": "property",
+        "property": "errorType"
+      }
+    }
+  },
+  {
+    "id": "mobile_push_outcomes",
+    "name": "Push to phone requests and delivery",
+    "query": {
+      "v": "analytics.1",
+      "kind": "trend",
+      "range": {
+        "preset": "30d"
+      },
+      "interval": "day",
+      "series": [
+        {
+          "event": "mobile_push_requested",
+          "measure": "count",
+          "label": "Push requests"
+        },
+        {
+          "event": "mobile_push_requested",
+          "measure": "count",
+          "label": "Accepted",
+          "where": [
+            {
+              "property": "accepted",
+              "type": "boolean",
+              "op": "eq",
+              "value": true
+            }
+          ]
+        },
+        {
+          "event": "mobile_push_requested",
+          "measure": "sum",
+          "property": "deliveredCount",
+          "label": "Delivered to devices"
+        }
+      ]
+    }
+  },
+  {
     "id": "extension_weekly_activity",
     "name": "Weekly extension activity",
     "query": {
@@ -951,17 +1350,15 @@ export const dashboards = [
         "x": 0,
         "y": 0,
         "w": 12,
-        "h": 2,
         "title": "Population",
-        "text": "Desktop tiles count distinct installs on official builds (event property is_dev_user=false). The not_internal segment is not applied: its first membership snapshot postdates its Dec 7 publish, so segment-filtered reports returned 0 instead of an unavailable state. UserCurrent desktop data starts Dec 5, 2026. Website and console tiles count consenting browser visitors only, by surface, and are never added to desktop denominators. A download click is intent, not an install: there is no verified link from a website visitor to a desktop install. Console invitation events are sent only after the visitor makes an analytics choice, so invitees who never answer the consent prompt are not counted. Counts under a few hundred are directional."
+        "text": "Desktop tiles count distinct installs. Dev builds (events with is_dev_user=true) are left out by the project's internal filter. UserCurrent desktop data starts Dec 5, 2026; earlier weeks are imported history, which has no normalized platform, so the platform splits start Dec 5. Website and console tiles count consenting browser visitors only, by surface, and are never added to desktop denominators. A download click is intent, not an install: there is no verified link from a website visitor to a desktop install. Console invitation events are sent only after the visitor makes an analytics choice, so invitees who never answer the consent prompt are not counted. Counts under a few hundred are directional."
       },
       {
         "id": "active_users",
         "kind": "insight",
         "x": 0,
-        "y": 2,
+        "y": 1,
         "w": 6,
-        "h": 4,
         "title": "Active desktop installs",
         "insight": "nimbalyst_active_users"
       },
@@ -969,20 +1366,36 @@ export const dashboards = [
         "id": "meaningful_work",
         "kind": "insight",
         "x": 6,
-        "y": 2,
+        "y": 1,
         "w": 6,
-        "h": 4,
         "title": "Installs doing meaningful work",
         "insight": "desktop_meaningful_work",
         "show": "bars"
       },
       {
+        "id": "active_by_platform",
+        "kind": "insight",
+        "x": 0,
+        "y": 2,
+        "w": 6,
+        "title": "Weekly active desktop installs by platform",
+        "insight": "desktop_active_by_platform"
+      },
+      {
+        "id": "lifecycle",
+        "kind": "insight",
+        "x": 6,
+        "y": 2,
+        "w": 6,
+        "title": "New, returning, resurrected and dormant installs",
+        "insight": "desktop_lifecycle"
+      },
+      {
         "id": "feature_reach",
         "kind": "insight",
         "x": 0,
-        "y": 6,
+        "y": 3,
         "w": 12,
-        "h": 4,
         "title": "Weekly feature reach (installs)",
         "insight": "desktop_feature_reach",
         "show": "bars"
@@ -991,19 +1404,26 @@ export const dashboards = [
         "id": "retention",
         "kind": "insight",
         "x": 0,
-        "y": 10,
+        "y": 4,
         "w": 12,
-        "h": 4,
         "title": "New-install cohorts: meaningful work W0-W4",
         "insight": "nimbalyst_weekly_retention"
+      },
+      {
+        "id": "retention_by_platform",
+        "kind": "insight",
+        "x": 0,
+        "y": 5,
+        "w": 12,
+        "title": "New-install cohorts by platform",
+        "insight": "desktop_retention_by_platform"
       },
       {
         "id": "retention_note",
         "kind": "text",
         "x": 0,
-        "y": 14,
+        "y": 6,
         "w": 12,
-        "h": 1,
         "title": "Reading cohorts",
         "text": "W0 is the rest of the install's calendar week (UTC), not seven elapsed days; W1-W4 are the following calendar weeks. The dashboard range must be 90d for older cohorts to show a completed W4. Use per-cohort cells, not the headline average: weeks in progress can show 0 and be averaged in."
       },
@@ -1011,20 +1431,27 @@ export const dashboards = [
         "id": "errors",
         "kind": "insight",
         "x": 0,
-        "y": 15,
+        "y": 7,
         "w": 12,
-        "h": 4,
         "title": "Installs affected by reported failures",
         "insight": "nimbalyst_errors",
         "show": "bars"
       },
       {
+        "id": "release_adoption",
+        "kind": "insight",
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "title": "Desktop release adoption",
+        "insight": "desktop_release_adoption"
+      },
+      {
         "id": "onboarding",
         "kind": "insight",
         "x": 0,
-        "y": 19,
+        "y": 9,
         "w": 12,
-        "h": 4,
         "title": "Onboarding funnel",
         "insight": "nimbalyst_onboarding"
       },
@@ -1032,9 +1459,8 @@ export const dashboards = [
         "id": "marketing_funnel",
         "kind": "insight",
         "x": 0,
-        "y": 23,
+        "y": 10,
         "w": 6,
-        "h": 4,
         "title": "Website landing to download click",
         "insight": "marketing_landing_to_download"
       },
@@ -1042,9 +1468,8 @@ export const dashboards = [
         "id": "console_funnel",
         "kind": "insight",
         "x": 6,
-        "y": 23,
+        "y": 10,
         "w": 6,
-        "h": 4,
         "title": "Console invite landing to first open",
         "insight": "console_invite_to_first_open"
       },
@@ -1052,12 +1477,221 @@ export const dashboards = [
         "id": "console_failures",
         "kind": "insight",
         "x": 0,
-        "y": 27,
+        "y": 11,
         "w": 12,
-        "h": 3,
         "title": "Unrecovered invite landing failures",
         "insight": "console_invite_failures",
         "show": "bars"
+      }
+    ]
+  },
+  {
+    "v": 0,
+    "id": "nimbalyst_mobile",
+    "name": "Nimbalyst Mobile",
+    "description": "The phone app: pairing, daily use, reliability, and push delivery from desktop to phone.",
+    "filters": {
+      "range": {
+        "preset": "30d"
+      }
+    },
+    "tiles": [
+      {
+        "id": "opened",
+        "kind": "trend",
+        "x": 0,
+        "y": 0,
+        "w": 3,
+        "title": "Installs that opened the app",
+        "query": {
+          "v": "analytics.1",
+          "kind": "trend",
+          "interval": "day",
+          "series": [
+            {
+              "event": "mobile_app_opened",
+              "measure": "unique_users"
+            }
+          ]
+        },
+        "show": "number"
+      },
+      {
+        "id": "paired",
+        "kind": "trend",
+        "x": 3,
+        "y": 0,
+        "w": 3,
+        "title": "Pairings completed",
+        "query": {
+          "v": "analytics.1",
+          "kind": "trend",
+          "interval": "day",
+          "series": [
+            {
+              "event": "mobile_pairing_completed",
+              "measure": "unique_users"
+            }
+          ]
+        },
+        "show": "number"
+      },
+      {
+        "id": "senders",
+        "kind": "trend",
+        "x": 6,
+        "y": 0,
+        "w": 3,
+        "title": "Installs that sent a message",
+        "query": {
+          "v": "analytics.1",
+          "kind": "trend",
+          "interval": "day",
+          "series": [
+            {
+              "event": "mobile_ai_message_sent",
+              "measure": "unique_users"
+            }
+          ]
+        },
+        "show": "number"
+      },
+      {
+        "id": "messages",
+        "kind": "trend",
+        "x": 9,
+        "y": 0,
+        "w": 3,
+        "title": "Messages sent from phones",
+        "query": {
+          "v": "analytics.1",
+          "kind": "trend",
+          "interval": "day",
+          "series": [
+            {
+              "event": "mobile_ai_message_sent",
+              "measure": "count"
+            }
+          ]
+        },
+        "show": "number"
+      },
+      {
+        "id": "sec_adoption",
+        "kind": "section",
+        "x": 0,
+        "y": 1,
+        "w": 12,
+        "title": "Getting started"
+      },
+      {
+        "id": "pairing",
+        "kind": "insight",
+        "x": 0,
+        "y": 2,
+        "w": 12,
+        "title": "Pairing to first message",
+        "insight": "mobile_pairing_funnel"
+      },
+      {
+        "id": "sec_use",
+        "kind": "section",
+        "x": 0,
+        "y": 3,
+        "w": 12,
+        "title": "Daily use"
+      },
+      {
+        "id": "daily",
+        "kind": "insight",
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "title": "Daily mobile activity",
+        "insight": "mobile_daily_activity",
+        "show": "line"
+      },
+      {
+        "id": "active_by_platform",
+        "kind": "insight",
+        "x": 0,
+        "y": 5,
+        "w": 6,
+        "title": "Active mobile installs by platform",
+        "insight": "mobile_active_by_platform"
+      },
+      {
+        "id": "lifecycle",
+        "kind": "insight",
+        "x": 6,
+        "y": 5,
+        "w": 6,
+        "title": "New, returning, resurrected and dormant installs",
+        "insight": "mobile_lifecycle"
+      },
+      {
+        "id": "engagement",
+        "kind": "insight",
+        "x": 0,
+        "y": 6,
+        "w": 12,
+        "title": "App open to message sent",
+        "insight": "mobile_engagement_funnel"
+      },
+      {
+        "id": "release_adoption",
+        "kind": "insight",
+        "x": 0,
+        "y": 7,
+        "w": 12,
+        "title": "Mobile release adoption",
+        "insight": "mobile_release_adoption"
+      },
+      {
+        "id": "sec_reliability",
+        "kind": "section",
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "title": "Reliability"
+      },
+      {
+        "id": "sync_errors",
+        "kind": "insight",
+        "x": 0,
+        "y": 9,
+        "w": 12,
+        "title": "Sync errors by code",
+        "insight": "mobile_sync_errors",
+        "show": "bars"
+      },
+      {
+        "id": "load_errors",
+        "kind": "insight",
+        "x": 0,
+        "y": 10,
+        "w": 12,
+        "title": "Session load errors by type",
+        "insight": "mobile_session_load_errors",
+        "show": "bars"
+      },
+      {
+        "id": "sec_push",
+        "kind": "section",
+        "x": 0,
+        "y": 11,
+        "w": 12,
+        "title": "Push to phone"
+      },
+      {
+        "id": "push",
+        "kind": "insight",
+        "x": 0,
+        "y": 12,
+        "w": 12,
+        "title": "Push requests and delivery",
+        "insight": "mobile_push_outcomes",
+        "show": "line"
       }
     ]
   },

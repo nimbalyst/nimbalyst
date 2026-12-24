@@ -20,6 +20,7 @@ import { parseJsonObjectColumn } from '../utils/jsonColumn';
 import type { SessionCreateResult } from '../../shared/ipc/types';
 import { AnalyticsService } from '../services/analytics/AnalyticsService';
 import { trackCreateAiSession } from '../services/analytics/sessionLaunchAnalytics';
+import { FEATURES, FeatureUsageService } from '../services/FeatureUsageService';
 import { SessionCommitService } from '../services/SessionCommitService';
 import { getSessionsForFile } from '../services/fileSessionLookup';
 import { normalizeSessionPhaseMetadataUpdate } from '../services/session/sessionPhaseTransition';
@@ -32,6 +33,7 @@ import { externalIdentityForSession } from '../services/externalSessions/Externa
 import { isLocalWikiItemId } from '../services/localWiki/localWikiItemIds';
 import { createTrailingSingleFlight } from '../utils/asyncCache';
 import { createUncommittedSessionLookup } from './uncommittedSessionLookup';
+import { TrayManager } from '../tray/TrayManager';
 import { forkClaudeProviderSession, forkSessionFromMessage } from '../services/ai/forkFromMessage';
 
 // Several listeners refresh the list on one event; eight identical calls in the
@@ -179,6 +181,11 @@ export async function registerSessionHandlers() {
             // console.log('[SessionHandlers] Creating session with payload:', JSON.stringify(createPayload));
 
             await AISessionsRepository.create(createPayload);
+            // Tips gate on how many sessions the user has started. A workstream
+            // row is a grouping container, not a session the user worked in.
+            if (session.sessionType !== 'workstream') {
+                FeatureUsageService.getInstance().recordUsage(FEATURES.SESSION_CREATED);
+            }
             trackCreateAISession(provider, {
                 worktreeId: createPayload.worktreeId,
                 parentSessionId: (session.parentSessionId as string | null | undefined) ?? null,
@@ -220,6 +227,7 @@ export async function registerSessionHandlers() {
             force: true,
             markAsNamed: true,
         });
+        TrayManager.getInstance().onSessionTitleChanged(sessionId, title);
     });
 
     // Update session model
@@ -606,6 +614,7 @@ export async function registerSessionHandlers() {
             };
 
             await AISessionsRepository.create(createPayload as any);
+            FeatureUsageService.getInstance().recordUsage(FEATURES.SESSION_CREATED);
             // Always `workstream_child`: this handler exists only to parent a
             // session under another one, so the surface is knowable here and
             // does not need to be passed in.
@@ -1109,6 +1118,36 @@ export async function registerSessionHandlers() {
     // ============================================================
     // Canonical transcript queries
     // ============================================================
+
+    // One hold per window/session, even if several panes show it. Reloads
+    // replace the document but reuse its WebContents and these listeners.
+    const transcriptHolds = new WeakMap<Electron.WebContents, Map<string, () => void>>();
+    safeOn('transcript:set-held', ({ sender }, workspacePath: string, sessionId: string, held: boolean) => {
+        if (typeof workspacePath !== 'string' || !workspacePath || typeof sessionId !== 'string' || !sessionId || typeof held !== 'boolean') {
+            throw new Error('transcript:set-held requires workspacePath, sessionId and held');
+        }
+        if (sender.isDestroyed()) return;
+        const existing = transcriptHolds.get(sender);
+        if (!held) {
+            existing?.get(sessionId)?.();
+            existing?.delete(sessionId);
+            return;
+        }
+        const holds = existing ?? new Map<string, () => void>();
+        if (!existing) {
+            transcriptHolds.set(sender, holds);
+            const releaseAll = () => {
+                for (const release of holds.values()) release();
+                holds.clear();
+            };
+            sender.once('destroyed', releaseAll);
+            sender.on('render-process-gone', releaseAll);
+            sender.on('did-navigate', releaseAll);
+        }
+        if (!holds.has(sessionId)) {
+            holds.set(sessionId, TranscriptMigrationRepository.getService().holdSession(sessionId));
+        }
+    });
 
     safeHandle('transcript:list-user-prompts', async (_event, workspacePath: string, limit: number = 2000) => {
         // Phase 3 of canonical-transcript-deprecation: ai_transcript_events is

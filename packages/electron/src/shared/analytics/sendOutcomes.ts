@@ -63,6 +63,9 @@ export const SEND_BLOCKED_REASONS = [
   'mode_switch_failed',
   'slash_command_only',
   'slash_command_clear',
+  // The trust notice held the send for a click and the user dismissed it
+  // instead; the draft stays in the composer.
+  'trust_not_confirmed',
   // Renderer, after main rejected and emitted nothing itself
   'ipc_error',
   // Main process guards

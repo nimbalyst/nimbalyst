@@ -43,7 +43,7 @@ function answerSynchronously(stdout = ''): void {
 it('PM-23: git status runs in process, in the same tick, with its options unchanged', async () => {
   answerSynchronously(' M a.md\n');
   const pending = (new GitStatusService() as unknown as { executeGitStatus(p: string): Promise<string> }).executeGitStatus('/repo');
-  expect(execFile).toHaveBeenCalledWith('git', ['--no-optional-locks', 'status', '--porcelain'],
+  expect(execFile).toHaveBeenCalledWith('git', ['-c', 'core.quotePath=false', '--no-optional-locks', 'status', '--porcelain'],
     { windowsHide: true, encoding: 'utf8', cwd: '/repo', timeout: 5000 }, expect.any(Function));
   await expect(pending).resolves.toBe(' M a.md\n');
 });

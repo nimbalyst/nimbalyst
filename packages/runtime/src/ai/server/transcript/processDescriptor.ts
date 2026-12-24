@@ -9,9 +9,14 @@
 
 import type { TranscriptWriter } from './TranscriptWriter';
 import type { ITranscriptEventStore, TranscriptEvent } from './types';
-import type { CanonicalEventDescriptor } from './parsers/IRawMessageParser';
+import type { CanonicalEventDescriptor, UserMessageDescriptor } from './parsers/IRawMessageParser';
 import type { RawMessage } from './TranscriptTransformer';
 import { reconcileClaudeCommitProposal, reconcileCodexCommitProposal } from './reconcileCodexCommitProposal';
+import { extensionPanelPromptPrefix, extensionWidgetPromptPrefix, getAgentSessionPromptSource, getExtensionPanelPromptSource, getExtensionWidgetPromptSource, getMcpAppPromptSource, mcpAppPromptPrefix } from '../promptAttribution';
+import {
+  CODEX_UNBOUND_EXTENSION_HOST_ALIAS_PREFIX, codexExtensionToolTurnAlias, extensionToolWaitAlias,
+  type ExtensionToolInteraction,
+} from './parsers/extensionToolRows';
 
 const PROMPT_ACTORS = new Set(['human', 'agent', 'system']);
 
@@ -21,18 +26,59 @@ const PROMPT_ACTORS = new Set(['human', 'agent', 'system']);
  * the transcript uses it to tell a human turn from an agent send or the answer
  * auto-resume, which must not close open questions.
  */
-export function stampPromptSource(desc: CanonicalEventDescriptor, msg: Pick<RawMessage, 'metadata'> & { id?: number }): CanonicalEventDescriptor {
-  if (desc.type !== 'user_message') return desc;
+function stampPromptSource(desc: UserMessageDescriptor, msg: RawMessage): void {
   // The input row's id is the fork point when the user forks from this prompt (#2117).
-  if (typeof msg.id === 'number' && msg.id > 0) desc.rawMessageId = msg.id;
-  if (!msg.metadata) return desc;
+  if (msg.id > 0) desc.rawMessageId = msg.id;
+  if (!msg.metadata) return;
+  const app = getMcpAppPromptSource(msg.metadata.promptProvenance);
+  if (app) {
+    desc.promptActor = app.actor;
+    desc.promptOrigin = app.origin;
+    desc.mcpApp = { serverName: app.serverName, toolCallId: app.toolCallId };
+    const prefix = `${mcpAppPromptPrefix(app.serverName)}\n`;
+    if (desc.text.startsWith(prefix)) desc.text = desc.text.slice(prefix.length);
+    return;
+  }
+  const panel = getExtensionPanelPromptSource(msg.metadata.promptProvenance);
+  if (panel) {
+    desc.promptActor = panel.actor;
+    desc.promptOrigin = panel.origin;
+    desc.extensionPanel = { extensionId: panel.extensionId, panelId: panel.panelId };
+    const prefix = `${extensionPanelPromptPrefix(panel.extensionId, panel.panelId)}\n`;
+    if (desc.text.startsWith(prefix)) desc.text = desc.text.slice(prefix.length);
+    return;
+  }
+  const widget = getExtensionWidgetPromptSource(msg.metadata.promptProvenance);
+  if (widget) {
+    desc.promptActor = widget.actor;
+    desc.promptOrigin = widget.origin;
+    desc.extensionWidget = { extensionId: widget.extensionId, toolCallId: widget.toolCallId };
+    const prefix = `${extensionWidgetPromptPrefix(widget.extensionId)}\n`;
+    if (desc.text.startsWith(prefix)) desc.text = desc.text.slice(prefix.length);
+    return;
+  }
   const actor = (msg.metadata.promptProvenance as { actor?: unknown } | undefined)?.actor;
   if (typeof actor === 'string' && PROMPT_ACTORS.has(actor)) {
     desc.promptActor = actor as 'human' | 'agent' | 'system';
   }
+  const agentSession = getAgentSessionPromptSource(msg.metadata.promptProvenance);
+  if (agentSession) desc.agentSession = agentSession;
   const origin = msg.metadata.promptOrigin;
   if (typeof origin === 'string' && origin) desc.promptOrigin = origin;
-  return desc;
+  else if (msg.metadata.deliveredMidTurn === true) desc.promptOrigin = 'steer';
+}
+
+export function stampDescriptorSources(descriptors: CanonicalEventDescriptor[], msg: RawMessage): void {
+  // Count calls independently of text and thinking descriptors, which can
+  // disappear when an older raw row is slimmed.
+  let ordinal = 0;
+  for (const desc of descriptors) {
+    if (desc.type === 'user_message') stampPromptSource(desc, msg);
+    if (msg.id > 0 && (desc.type === 'extension_tool_interaction' ||
+        (desc.type === 'tool_call_started' && desc.toolName.startsWith('mcp__')))) {
+      desc.rawReference = { messageId: msg.id, ordinal: ordinal++ };
+    }
+  }
 }
 
 function isActiveToolCallEvent(event: TranscriptEvent): boolean {
@@ -46,7 +92,7 @@ function isDuplicateToolStart(
   toolName: string,
 ): boolean {
   const existingToolName = (existing.payload as Record<string, unknown>).toolName;
-  return existingToolName === toolName && isActiveToolCallEvent(existing);
+  return existingToolName === toolName && (isActiveToolCallEvent(existing) || !!existing.payload.extensionInteraction);
 }
 
 /**
@@ -64,6 +110,16 @@ function isSyntheticCodexLookupId(id: string): boolean {
   return id.startsWith('nimtc|');
 }
 
+async function recordProviderAliases(store: ITranscriptEventStore, event: TranscriptEvent, aliases?: string[]): Promise<void> {
+  if (!aliases?.length) return;
+  const previous = event.payload.providerToolCallAliases;
+  const existing = Array.isArray(previous) ? previous : [];
+  const retained = existing.filter(alias => typeof alias === 'string' && !alias.startsWith(CODEX_UNBOUND_EXTENSION_HOST_ALIAS_PREFIX));
+  if (retained.length !== existing.length || aliases.some(alias => !retained.includes(alias))) {
+    await store.mergeEventPayload(event.id, { providerToolCallAliases: [...new Set([...retained, ...aliases])] });
+  }
+}
+
 export async function processDescriptor(
   writer: TranscriptWriter,
   store: ITranscriptEventStore,
@@ -73,6 +129,47 @@ export async function processDescriptor(
   subagentEventIds: Map<string, number>,
 ): Promise<TranscriptEvent | null> {
   switch (desc.type) {
+    case 'extension_tool_interaction': {
+      const { row } = desc;
+      const waitAlias = extensionToolWaitAlias(row.waitId);
+      const byWait = await store.findByProviderToolCallId(waitAlias, sessionId);
+      if (row.type === 'extension_tool_response') {
+        const previous = byWait?.payload.extensionInteraction as ExtensionToolInteraction | undefined;
+        if (!byWait || !previous || previous.answer || previous.identity.waitId !== row.waitId ||
+          previous.identity.extensionId !== row.extensionId || previous.identity.toolName !== row.toolName ||
+          previous.identity.callId !== row.callId) return null;
+        const answer = row.status === 'submitted' ? { status: row.status, value: row.value } :
+          { status: row.status, ...(row.reason !== undefined && { reason: row.reason }) };
+        await writer.updateExtensionToolInteraction(byWait, { ...previous, answer });
+        return store.getEventById(byWait.id);
+      }
+      if (byWait) return null;
+      const { version, callId, waitId, extensionId, toolName, codexEditGroupId, codexTurnId } = row;
+      const turnAlias = codexTurnId && codexExtensionToolTurnAlias(callId, codexTurnId);
+      const scoped = (codexEditGroupId ? await store.findByProviderToolCallId(codexEditGroupId, sessionId) : null)
+        ?? (turnAlias ? await store.findByProviderToolCallId(turnAlias, sessionId) : null)
+      const active = !codexEditGroupId && !turnAlias ? await store.findActiveToolCallByRawProviderId(callId, sessionId) : null;
+      // An active native card with another wait belongs to an earlier
+      // generation. A new Codex publication can still enter the binding queue.
+      const existing = scoped ?? (writer.provider === 'openai-codex' && active?.payload.extensionInteraction ? null : active);
+      if (existing && (existing.payload.toolName !== toolName || existing.payload.extensionInteraction)) return null;
+      const extensionInteraction: ExtensionToolInteraction = {
+        identity: { version, callId, waitId, extensionId, toolName,
+          ...(codexTurnId && { codexTurnId }), ...(codexEditGroupId && { codexEditGroupId }) }, presented: row.presented,
+      };
+      if (existing) {
+        await writer.updateExtensionToolInteraction(existing, extensionInteraction);
+        toolEventIds.set(writer.provider === 'openai-codex' ? waitAlias : callId, existing.id);
+        return store.getEventById(existing.id);
+      }
+      const event = await writer.createToolCall(sessionId, {
+        toolName, toolDisplayName: toolName, arguments: row.arguments, providerToolCallId: codexEditGroupId || turnAlias || callId,
+        createdAt: desc.createdAt, extensionInteraction, rawReference: desc.rawReference,
+      });
+      toolEventIds.set(event.providerToolCallId ?? callId, event.id);
+      return event;
+    }
+
     case 'user_message': {
       return writer.appendUserMessage(sessionId, desc.text, {
         mode: desc.mode,
@@ -80,6 +177,10 @@ export async function processDescriptor(
         createdAt: desc.createdAt,
         promptActor: desc.promptActor,
         promptOrigin: desc.promptOrigin,
+        extensionWidget: desc.extensionWidget,
+        extensionPanel: desc.extensionPanel,
+        mcpApp: desc.mcpApp,
+        agentSession: desc.agentSession,
         rawMessageId: desc.rawMessageId,
       });
     }
@@ -87,6 +188,7 @@ export async function processDescriptor(
     case 'assistant_message': {
       return writer.appendAssistantMessage(sessionId, desc.text, {
         mode: desc.mode,
+        subagentId: desc.subagentId,
         createdAt: desc.createdAt,
         thinking: desc.thinking,
         progressUpdate: desc.progressUpdate,
@@ -140,6 +242,7 @@ export async function processDescriptor(
         if (existingId !== undefined) {
           const existing = await store.getEventById(existingId);
           if (existing && (isDuplicateToolStart(existing, desc.toolName) || isSynthetic)) {
+            await recordProviderAliases(store, existing, desc.providerToolCallAliases);
             return null;
           }
         } else {
@@ -148,6 +251,7 @@ export async function processDescriptor(
           // earlier batch.
           const existing = await store.findByProviderToolCallId(desc.providerToolCallId, sessionId);
           if (existing && (isDuplicateToolStart(existing, desc.toolName) || isSynthetic)) {
+            await recordProviderAliases(store, existing, desc.providerToolCallAliases);
             toolEventIds.set(desc.providerToolCallId, existing.id);
             return null;
           }
@@ -161,6 +265,8 @@ export async function processDescriptor(
         mcpServer: desc.mcpServer,
         mcpTool: desc.mcpTool,
         providerToolCallId: desc.providerToolCallId,
+        providerToolCallAliases: desc.providerToolCallAliases,
+        rawReference: desc.rawReference,
         subagentId: desc.subagentId,
         createdAt: desc.createdAt,
       });

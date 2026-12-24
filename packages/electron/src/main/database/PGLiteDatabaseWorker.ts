@@ -1034,7 +1034,7 @@ export class PGLiteDatabaseWorker {
   /**
    * Create a database backup
    */
-  async createBackup(): Promise<{ success: boolean; error?: string }> {
+  async createBackup(): Promise<DatabaseBackupResult> {
     if (!this.backupService) {
       return { success: false, error: 'Backup service not initialized' };
     }
@@ -1104,8 +1104,10 @@ export class PGLiteDatabaseWorker {
 
 export type DatabaseEngine = 'pglite' | 'sqlite';
 
+export type DatabaseBackupResult = { success: boolean; error?: string; backupPath?: string };
+
 export interface AppDatabaseBackupService {
-  createBackup(): Promise<{ success: boolean; error?: string }>;
+  createBackup(): Promise<DatabaseBackupResult>;
   getBackupStatus?(): unknown;
   cleanupOldCorruptedBackups?(): Promise<void>;
 }
@@ -1128,7 +1130,7 @@ export interface AppDatabase {
     historyCount?: number;
   }>;
   setBackupService(backupService: AppDatabaseBackupService): void;
-  createBackup(): Promise<{ success: boolean; error?: string }>;
+  createBackup(): Promise<DatabaseBackupResult>;
   getBackupService(): AppDatabaseBackupService | null;
   showRecoveryDialog?(): Promise<void>;
 }
@@ -1242,7 +1244,7 @@ class ActiveDatabaseFacade implements AppDatabase {
     this.active.setBackupService(backupService);
   }
 
-  createBackup(): Promise<{ success: boolean; error?: string }> {
+  createBackup(): Promise<DatabaseBackupResult> {
     return this.active.createBackup();
   }
 

@@ -29,6 +29,7 @@ import {
   feedbackRequestIndexTargetKey,
 } from '../../store/atoms/feedbackRequests';
 import { selectedWorkstreamAtom } from '../../store/atoms/sessions';
+import { leaveHostSessionViewAtom } from '../../store/atoms/hostSessions';
 import { FloatingPortal, useFloatingMenu } from '../../hooks/useFloatingMenu';
 import { getRelativeTimeString } from '../../utils/dateFormatting';
 import {
@@ -93,6 +94,8 @@ export function useFeedbackBacklinks(
       ? store.get(selectedWorkstreamAtom(workspacePath))
       : null;
     if (!selection?.id) return;
+    // The person asked to see the results: a host session shown in place of the workstream gives way.
+    store.set(leaveHostSessionViewAtom, workspacePath!);
     openFeedbackRequestResults({
       workstreamId: selection.id,
       orgId: entry.orgId,

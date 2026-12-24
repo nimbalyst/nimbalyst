@@ -14,6 +14,7 @@ import { app } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs/promises';
 import { existsSync } from 'fs';
+import { isDeepStrictEqual } from 'node:util';
 import os from 'os';
 import { logger } from '../utils/logger';
 import { findWindowByWorkspace } from '../window/WindowManager';
@@ -23,6 +24,7 @@ import { encodeWorkspaceDir } from './ClaudeCodeSessionScanner';
 import { createGit } from './gitClient';
 import { clearProjectMoving, isProjectMoving, markProjectMoving } from './projectMoveRegistry';
 import { sanitizeGitRepositoryEnv } from './gitRepositoryEnv';
+import { moveProjectOrchestration } from './agentInboundProjects';
 
 // Import store utilities - we'll need to access the underlying stores directly
 import {
@@ -63,7 +65,12 @@ export interface MoveResult {
 
 export type MovePhase = 'backup' | 'moving' | 'moving-worktrees' | 'database' | 'repairing-worktrees';
 
+type DatabaseUndo = { sql: string; params: (string | number)[] };
+
 interface PathPair {
+  folder: string;
+  databaseUndo: DatabaseUndo[];
+  settingsUndo: Array<() => void>;
   oldPath: string;
   newPath: string;
 }
@@ -235,6 +242,9 @@ export class ProjectMigrationService {
 
     // Undo log for the renames; copies are never deleted.
     const renamed: Array<{ from: string; to: string }> = [];
+    const project: PathPair = { oldPath, newPath, folder: oldPath, databaseUndo: [], settingsUndo: [] };
+    const pairs = [project];
+    let backupPath: string | undefined;
 
     try {
       // Step 1: Create database backup
@@ -245,11 +255,13 @@ export class ProjectMigrationService {
         return { success: false, error: `Failed to create backup: ${backupResult.error}` };
       }
 
+      backupPath = backupResult.backupPath;
+
       // Collected before anything moves, while the old paths still resolve.
-      const pairs: PathPair[] = [{ oldPath, newPath }];
       if (moveWorktreesDir) {
         for (const worktreePath of await this.collectWorktreePaths(oldPath, oldWorktreesDir)) {
           pairs.push({
+            folder: oldWorktreesDir, databaseUndo: [], settingsUndo: [],
             oldPath: worktreePath,
             newPath: newWorktreesDir + worktreePath.substring(oldWorktreesDir.length),
           });
@@ -284,14 +296,15 @@ export class ProjectMigrationService {
       onProgress?.('database');
       logger.main.info('[ProjectMigration] Updating database records...');
       for (const pair of pairs) {
-        await this.migrateDatabase(pair.oldPath, pair.newPath);
+        await this.migrateDatabase(pair.oldPath, pair.newPath, pair.databaseUndo);
       }
 
       // Step 5: Migrate workspace settings and recent workspaces
       for (const pair of pairs) {
-        await this.migrateWorkspaceSettings(pair.oldPath, pair.newPath);
+        this.migrateWorkspaceSettings(pair.oldPath, pair.newPath, pair.settingsUndo);
       }
-      this.updateRecentWorkspaces(oldPath, newPath);
+      this.updateRecentWorkspaces(oldPath, newPath, project.settingsUndo);
+      project.settingsUndo.push(moveProjectOrchestration(oldPath, newPath));
 
       // Step 6: Relink git worktrees. The move itself succeeded; a repair
       // failure is reported as a warning so the user can run it by hand.
@@ -301,7 +314,8 @@ export class ProjectMigrationService {
       logger.main.info('[ProjectMigration] Project moved successfully to', newPath);
       return { success: true, newPath, ...(warnings.length > 0 ? { warnings } : {}) };
     } catch (error: any) {
-      logger.main.error('[ProjectMigration] Move failed, rolling back renames:', error);
+      logger.main.error('[ProjectMigration] Move failed, starting rollback', { oldPath, newPath, backupPath, error });
+      const unrestored = new Set<string>();
       // Renames are undone in reverse. A copy is never deleted: a partial
       // copy at the destination is better than losing data.
       for (const { from, to } of renamed.reverse()) {
@@ -313,11 +327,58 @@ export class ProjectMigrationService {
         } catch (rollbackError) {
           logger.main.error('[ProjectMigration] Rollback failed for', to, rollbackError);
         }
+        if (!existsSync(from) || existsSync(to)) unrestored.add(from);
       }
-      return { success: false, error: error.message || 'Move failed' };
+
+      // Copies retain their source. Claude session directories are best effort
+      // and never decide whether the project or its worktrees get records back.
+      const restored = pairs.filter(pair => !unrestored.has(pair.folder) && existsSync(pair.folder));
+      const recordsBack = await this.undoRecordMoves(
+        restored.flatMap(pair => pair.databaseUndo),
+        restored.flatMap(pair => pair.settingsUndo)
+      );
+      let message = error.message || 'Move failed';
+      if (!recordsBack || unrestored.size || restored.length !== pairs.length) {
+        message += ' Rollback was incomplete. Project records may be split between the old and new locations.';
+        if (backupPath) message += ` Database backup: ${backupPath}`;
+      }
+      return { success: false, error: message };
     } finally {
       clearProjectMoving(oldPath);
     }
+  }
+
+  // Continue with the remaining undo steps even if one fails.
+  private async undoRecordMoves(
+    databaseUndo: DatabaseUndo[],
+    settingsUndo: Array<() => void>
+  ): Promise<boolean> {
+    let restored = true;
+    for (const restore of settingsUndo.reverse()) {
+      try {
+        restore();
+      } catch (undoError) {
+        restored = false;
+        logger.main.error('[ProjectMigration] Rollback of settings failed', undoError);
+      }
+    }
+    if (!databaseUndo.length) return restored;
+    databaseUndo.reverse();
+    try {
+      await this.dbWorker.runTransaction(databaseUndo);
+      return restored;
+    } catch (error) {
+      logger.main.warn('[ProjectMigration] Undo transaction failed, retrying individual statements', error);
+    }
+    for (const { sql, params } of databaseUndo) {
+      try {
+        await this.dbWorker.query(sql, params);
+      } catch (undoError) {
+        restored = false;
+        logger.main.error('[ProjectMigration] Rollback of records failed', undoError);
+      }
+    }
+    return restored;
   }
 
   /**
@@ -382,87 +443,62 @@ export class ProjectMigrationService {
   /**
    * Update database records with new workspace path.
    */
-  private async migrateDatabase(oldPath: string, newPath: string): Promise<void> {
-    // Update ai_sessions
-    await this.dbWorker.query(
-      'UPDATE ai_sessions SET workspace_id = $1 WHERE workspace_id = $2',
-      [newPath, oldPath]
-    );
-
-    // Update session_files
-    await this.dbWorker.query(
-      'UPDATE session_files SET workspace_id = $1 WHERE workspace_id = $2',
-      [newPath, oldPath]
-    );
-
-    // Update document_history
-    await this.dbWorker.query(
-      'UPDATE document_history SET workspace_id = $1 WHERE workspace_id = $2',
-      [newPath, oldPath]
-    );
-
-    // Update tracker_items
-    await this.dbWorker.query(
-      'UPDATE tracker_items SET workspace = $1 WHERE workspace = $2',
-      [newPath, oldPath]
-    );
-
-    // Update worktrees: rows owned by the project, and the worktree's own path
-    await this.dbWorker.query(
-      'UPDATE worktrees SET workspace_id = $1 WHERE workspace_id = $2',
-      [newPath, oldPath]
-    );
-    await this.dbWorker.query(
-      'UPDATE worktrees SET path = $1 WHERE path = $2',
-      [newPath, oldPath]
-    );
-
-    // Rewrite absolute file_path prefixes for rows now in the new workspace.
-    // Done in JS rather than SQL string surgery: the prior
-    // `$1 || SUBSTRING(file_path FROM LENGTH($2) + 1)` form is PostgreSQL-only
-    // and the PG->SQLite dialect translator mangles both the `SUBSTRING(... FROM
-    // ...)` syntax and the text `||` (which it rewrites to json_patch). A
-    // SELECT + per-row UPDATE works identically on PGLite and SQLite. (NIM-807)
-    await this.rewriteFilePathPrefix('ai_sessions', oldPath, newPath);
-    await this.rewriteFilePathPrefix('session_files', oldPath, newPath);
-    await this.rewriteFilePathPrefix('document_history', oldPath, newPath);
-  }
-
-  /**
-   * Rewrite absolute `file_path` values in a table so a leading `oldPath`
-   * prefix becomes `newPath`. Assumes `workspace_id` has already been migrated
-   * to `newPath`. Backend-agnostic: no PG-specific SQL.
-   */
-  private async rewriteFilePathPrefix(
-    table: 'ai_sessions' | 'session_files' | 'document_history',
-    oldPath: string,
-    newPath: string
-  ): Promise<void> {
-    const result = await this.dbWorker.query<{ id: string | number; file_path: string | null }>(
-      `SELECT id, file_path FROM ${table} WHERE workspace_id = $1`,
-      [newPath]
-    );
-
-    for (const row of result.rows) {
-      const filePath = row.file_path;
-      if (typeof filePath !== 'string' || !filePath.startsWith(oldPath)) {
-        continue;
-      }
-      const updated = newPath + filePath.substring(oldPath.length);
-      await this.dbWorker.query(
-        `UPDATE ${table} SET file_path = $1 WHERE id = $2`,
-        [updated, row.id]
+  private async migrateDatabase(oldPath: string, newPath: string, undo: DatabaseUndo[] = []): Promise<void> {
+    // RETURNING identifies only the rows this statement moved. The destination
+    // may already have history, even though its folder did not exist.
+    const moves = [
+      ['ai_sessions', 'workspace_id', 'id', true],
+      ['session_files', 'workspace_id', 'id', true],
+      ['document_history', 'workspace_id', 'id', true],
+      ['tracker_items', 'workspace', 'id', false],
+      ['ai_session_wakeups', 'workspace_id', 'id', false],
+      ['tracker_transactions', 'workspace_path', 'client_mutation_id', false],
+      ['worktrees', 'workspace_id', 'id', false],
+      ['worktrees', 'path', 'id', false],
+    ] as const;
+    type MovedRow = { id: string | number; file_path?: string | null };
+    const files = new Map<string, MovedRow[]>();
+    for (const [table, column, key, hasFilePath] of moves) {
+      const { rows } = await this.dbWorker.query<MovedRow>(
+        `UPDATE ${table} SET ${column} = $1 WHERE ${column} = $2 RETURNING ${key} AS id${hasFilePath ? ', file_path' : ''}`,
+        [newPath, oldPath]
       );
+      // Bound the parameter count on both SQLite and PGLite.
+      for (let i = 0; i < rows.length; i += 500) {
+        const ids = rows.slice(i, i + 500).map(row => row.id);
+        const placeholders = ids.map((_, index) => `$${index + 3}`).join(', ');
+        undo.push({
+          sql: `UPDATE ${table} SET ${column} = $1 WHERE ${column} = $2 AND ${key} IN (${placeholders})`,
+          params: [oldPath, newPath, ...ids],
+        });
+      }
+      if (hasFilePath) files.set(table, rows);
+    }
+    const windows = process.platform === 'win32';
+    const base = oldPath.replace(windows ? /[\\/]+$/ : /\/+$/, '');
+    for (const [table, rows] of files) {
+      // Compute paths in JS for both SQL dialects. Save the exact original
+      // only after a successful write, never infer it from a reversed prefix.
+      for (const { id, file_path: original } of rows) {
+        if (!original || !original.startsWith(base)) continue;
+        const suffix = original.slice(base.length);
+        if (suffix && !suffix.startsWith('/') && !(windows && suffix.startsWith('\\'))) continue;
+        const updated = newPath + suffix;
+        const update = `UPDATE ${table} SET file_path = $1 WHERE id = $2 AND workspace_id = $3 AND file_path = $4`;
+        const changed = await this.dbWorker.query(`${update} RETURNING id`, [updated, id, newPath, original]);
+        if (changed.rows.length) undo.push({ sql: update, params: [original, id, newPath, updated] });
+      }
     }
   }
 
   /**
    * Migrate workspace settings from old key to new key.
    */
-  private async migrateWorkspaceSettings(oldPath: string, newPath: string): Promise<void> {
+  private migrateWorkspaceSettings(oldPath: string, newPath: string, undo: Array<() => void>): void {
     // Get the electron-store for workspace settings
     // We need to access it directly since the exported functions don't expose key migration
-    getProviderCredentials().moveWorkspace(oldPath, newPath);
+    const restoreCredentials = getProviderCredentials().moveWorkspace(oldPath, newPath);
+    if (restoreCredentials) undo.push(restoreCredentials);
     const workspaceStore = new PrivateSettingsStore<Record<string, any>>({
       name: 'workspace-settings',
       cwd: app.getPath('userData'),
@@ -472,8 +508,10 @@ export class ProjectMigrationService {
     const newKey = workspaceKey(newPath);
 
     // Get old workspace state
-    const oldState = workspaceStore.get(oldKey);
-    if (oldState) {
+    const original = workspaceStore.get(oldKey);
+    if (original && oldKey !== newKey) {
+      const previousDestination = workspaceStore.get(newKey);
+      const oldState = structuredClone(original);
       // Update the workspacePath field
       oldState.workspacePath = newPath;
 
@@ -519,6 +557,15 @@ export class ProjectMigrationService {
       // Write to new key and delete old key
       workspaceStore.set(newKey, oldState);
       workspaceStore.delete(oldKey);
+      undo.push(() => {
+        if (workspaceStore.has(oldKey) || !isDeepStrictEqual(workspaceStore.get(newKey), oldState)) {
+          throw new Error('Workspace settings changed during rollback');
+        }
+        workspaceStore.set(oldKey, original);
+        if (previousDestination === undefined) workspaceStore.delete(newKey);
+        else workspaceStore.set(newKey, previousDestination);
+        invalidateWorkspaceStoreCache();
+      });
       // This writes the workspace-settings file through its own store instance,
       // so store.ts's read-through cache is now stale for both keys.
       invalidateWorkspaceStoreCache();
@@ -529,7 +576,7 @@ export class ProjectMigrationService {
   /**
    * Update recent workspaces list with new path.
    */
-  private updateRecentWorkspaces(oldPath: string, newPath: string): void {
+  private updateRecentWorkspaces(oldPath: string, newPath: string, undo: Array<() => void>): void {
     const recentWorkspaces = getRecentItems('workspaces');
     const newName = path.basename(newPath);
 
@@ -548,6 +595,9 @@ export class ProjectMigrationService {
 
     // Save back to app store
     appStore.set('recent.workspaces', updated);
+    if (recentWorkspaces.some(item => item.path === oldPath)) {
+      undo.push(() => appStore.set('recent.workspaces', recentWorkspaces));
+    }
     logger.main.info('[ProjectMigration] Updated recent workspaces entry');
   }
 }

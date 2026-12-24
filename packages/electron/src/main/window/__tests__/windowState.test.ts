@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   windowStates,
@@ -14,6 +15,10 @@ import {
   resolveRequestWorkspacePath,
   resolveProjectForFile,
   listScheduledProjectPaths,
+  getProjectWindows,
+  getEmptyWindow,
+  setWindowDocumentEdited,
+  shouldPromptOnClose,
 } from '../windowState';
 import type { BrowserWindow } from 'electron';
 import type { WindowState } from '../../types';
@@ -264,6 +269,45 @@ describe('windowState helpers', () => {
     });
   });
 
+  describe('setWindowDocumentEdited', () => {
+    afterEach(() => {
+      windows.clear();
+    });
+
+    it('records the renderer dirty flag on the window state the close guard reads', () => {
+      const win = { isDestroyed: () => false } as unknown as BrowserWindow;
+      windows.set(7, win);
+      windowStates.set(7, makeState({ workspacePath: '/ws/a' }));
+
+      setWindowDocumentEdited(win, true);
+      expect(windowStates.get(7)?.documentEdited).toBe(true);
+
+      setWindowDocumentEdited(win, false);
+      expect(windowStates.get(7)?.documentEdited).toBe(false);
+    });
+
+    it('ignores a window that has no managed state', () => {
+      const stray = { isDestroyed: () => false } as unknown as BrowserWindow;
+      windowStates.set(7, makeState());
+
+      setWindowDocumentEdited(stray, true);
+      expect(windowStates.get(7)?.documentEdited).toBe(false);
+    });
+  });
+
+  describe('shouldPromptOnClose', () => {
+    it('asks only for a user close of a window with unsaved changes', () => {
+      expect(shouldPromptOnClose({ isQuitting: false, isInstallingUpdate: false, documentEdited: true })).toBe(true);
+      expect(shouldPromptOnClose({ isQuitting: false, isInstallingUpdate: false, documentEdited: false })).toBe(false);
+      expect(shouldPromptOnClose({ isQuitting: false, isInstallingUpdate: false, documentEdited: undefined })).toBe(false);
+    });
+
+    it('never holds back app quit or an update install', () => {
+      expect(shouldPromptOnClose({ isQuitting: true, isInstallingUpdate: false, documentEdited: true })).toBe(false);
+      expect(shouldPromptOnClose({ isQuitting: false, isInstallingUpdate: true, documentEdited: true })).toBe(false);
+    });
+  });
+
   describe('resolveRequestWorkspacePath', () => {
     const railState = () => makeState({
       workspacePath: '/ws/a',
@@ -419,5 +463,33 @@ describe('getInitialRailState', () => {
       restoredRail, workspacePath: '/a', additionalWorkspacePaths: ['/d'], projectRailOrder: ['/d', '/a'], activeWorkspacePath: '/d',
     });
     expect(getInitialRailState(state, '/a')).toEqual({ openProjectPaths: ['/d', '/a'], activeWorkspacePath: '/d' });
+  });
+});
+
+describe('the empty window', () => {
+  beforeEach(() => {
+    windows.clear();
+    windowStates.clear();
+  });
+
+  it('is not a project window, so recovery, the tray and session save skip it', () => {
+    const project = { isDestroyed: () => false } as unknown as BrowserWindow;
+    const startPage = { isDestroyed: () => false } as unknown as BrowserWindow;
+    windows.set(1, project);
+    windowStates.set(1, makeState({ workspacePath: '/a' }));
+    windows.set(2, startPage);
+    windowStates.set(2, makeState({ mode: 'empty' }));
+
+    expect(getProjectWindows()).toEqual([project]);
+    expect(getEmptyWindow()).toBe(startPage);
+  });
+
+  it('is gone once the start page is bound to a project', () => {
+    windows.set(2, { isDestroyed: () => false } as unknown as BrowserWindow);
+    windowStates.set(2, makeState({ mode: 'empty' }));
+    windowStates.get(2)!.mode = 'workspace';
+
+    expect(getEmptyWindow()).toBeNull();
+    expect(getProjectWindows()).toHaveLength(1);
   });
 });

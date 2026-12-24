@@ -66,12 +66,13 @@ describe('resolveProviderWorkflowCatalog', () => {
     expect(claude.skills).toEqual(['review']);
   });
 
-  it('reads the Gemini cache only for a native agy model, with agy\'s descriptions', () => {
+  // Every Gemini session runs on agy, including one saved with a desktop
+  // language-server id, so both read agy's cached catalog.
+  it('reads the Gemini cache for any Gemini model, with agy\'s descriptions', () => {
     const cachedCatalog = vi.fn(() => ({ commands: ['goal'], skills: [], descriptions: { goal: 'Run until done.' } }));
 
     const desktop = resolveProviderWorkflowCatalog('antigravity-gemini-agent', { cachedCatalog, model: 'antigravity-gemini-agent:gemini-3-pro' });
-    expect(desktop.commands).toEqual([]);
-    expect(cachedCatalog).not.toHaveBeenCalled();
+    expect(desktop.commands).toEqual(['goal']);
 
     const native = resolveProviderWorkflowCatalog('antigravity-gemini-agent', { cachedCatalog, model: 'antigravity-gemini-agent:agy/default' });
     expect(native.commands).toEqual(['goal']);

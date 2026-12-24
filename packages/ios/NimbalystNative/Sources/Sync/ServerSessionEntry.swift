@@ -44,6 +44,10 @@ struct ServerSessionEntry: Codable {
     let encryptedClientMetadata: String?
     let clientMetadataIv: String?
     let lastReadAt: Int?
+    /// The desktop lists the session but withholds its transcript. Authoritative
+    /// when present, whether true or false; absent means the legacy blob key
+    /// (older desktops) or the stored value decides. Phones never send it.
+    let transcriptSyncDisabled: Bool?
     // Decode-only presence distinguishes an omitted legacy patch from a canonical
     // desktop null that detaches a row or rejects an optimistic phone move.
     var parentSessionIdPresent = false
@@ -81,6 +85,7 @@ struct ServerSessionEntry: Codable {
         case encryptedClientMetadata
         case clientMetadataIv
         case lastReadAt
+        case transcriptSyncDisabled
     }
 }
 
@@ -118,6 +123,7 @@ extension ServerSessionEntry {
         encryptedClientMetadata = try values.decodeIfPresent(String.self, forKey: .encryptedClientMetadata)
         clientMetadataIv = try values.decodeIfPresent(String.self, forKey: .clientMetadataIv)
         lastReadAt = try values.decodeIfPresent(Int.self, forKey: .lastReadAt)
+        transcriptSyncDisabled = try values.decodeIfPresent(Bool.self, forKey: .transcriptSyncDisabled)
         parentSessionIdPresent = values.contains(.parentSessionId)
         createdBySessionIdPresent = values.contains(.createdBySessionId)
     }
@@ -155,6 +161,7 @@ extension ServerSessionEntry {
         try values.encodeIfPresent(encryptedClientMetadata, forKey: .encryptedClientMetadata)
         try values.encodeIfPresent(clientMetadataIv, forKey: .clientMetadataIv)
         try values.encodeIfPresent(lastReadAt, forKey: .lastReadAt)
+        try values.encodeIfPresent(transcriptSyncDisabled, forKey: .transcriptSyncDisabled)
         if parentSessionIdPresent && parentSessionId == nil { try values.encodeNil(forKey: .parentSessionId) }
         if createdBySessionIdPresent && createdBySessionId == nil { try values.encodeNil(forKey: .createdBySessionId) }
     }

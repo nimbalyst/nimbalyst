@@ -216,9 +216,8 @@ describe('tray window recovery (#1609)', () => {
     dispose = initializeApplicationWindowRecovery({
       isQuitting: () => false,
       getPreferredProjectWindow: () => preferred as never,
-      getWorkspaceManagerWindow: () => null,
-      createWorkspaceManagerWindow: createManager,
-      wasWorkspaceManagerManuallyClosed: () => false,
+      getEmptyWindow: () => null,
+      createEmptyWindow: createManager,
     });
   });
 
@@ -262,7 +261,7 @@ describe('tray window recovery (#1609)', () => {
     expect(older.webContents.send).not.toHaveBeenCalled();
   });
 
-  it.each(['open', 'new-session', 'session'])('opens Project Manager for %s when only auxiliary windows remain', (action) => {
+  it.each(['open', 'new-session', 'session'])('opens the start page for %s when only auxiliary windows remain', (action) => {
     const auxiliary = { isDestroyed: () => false, show: vi.fn(), focus: vi.fn(), webContents: { send: vi.fn() } };
     browserGetAllWindows.mockReturnValue([auxiliary]);
     findWindowByWorkspaceMock.mockReturnValue(null);
@@ -357,6 +356,19 @@ describe('TrayManager unread actions', () => {
 
   afterEach(() => {
     isShowTrayIconMock.mockReturnValue(false);
+  });
+
+  it('prioritizes a pending question over unread activity until it is answered', () => {
+    const tm = TrayManager.getInstance();
+    const internals = tm as unknown as {
+      sessionCache: Map<string, { hasUnread: boolean; hasPendingPrompt: boolean }>;
+      computeIconState(): string;
+    };
+    internals.sessionCache.set('done', { hasUnread: true, hasPendingPrompt: false });
+    internals.sessionCache.set('ask', { hasUnread: false, hasPendingPrompt: true });
+    expect(internals.computeIconState()).toBe('attention');
+    internals.sessionCache.delete('ask');
+    expect(internals.computeIconState()).toBe('unread');
   });
 
   it('adds a Clear All Unread menu item and clears unread sessions through the shared read-state path', async () => {
@@ -617,6 +629,23 @@ describe('cached session flags go stale', () => {
 
     expect(tm.buildPanelFeed().running).toHaveLength(0);
     expect(tm.buildFleetSnapshot(NOW).running).toBe(0);
+  });
+
+  // Titles were only re-read when the menu bar panel opened, so the phone card
+  // kept "New Session" for a session the agent or user had since renamed.
+  it('carries a rename to the phone card, including a finish the cache has evicted', async () => {
+    const tm = TrayManager.getInstance();
+    cacheFinished(tm, 'implementing');
+    stubRow(tm, { is_archived: 0, metadata: JSON.stringify({ phase: 'implementing' }) });
+    await (tm as any).onSessionStateEvent({ type: 'session:started', sessionId: 's1', timestamp: new Date() });
+    await (tm as any).onSessionStateEvent({ type: 'session:completed', sessionId: 's1', timestamp: new Date() });
+    // Read on the Mac: the cache drops it, the card keeps it for its window.
+    (tm as any).sessionCache.delete('s1');
+
+    tm.onSessionTitleChanged('s1', 'Fix login redirect');
+
+    const cardSessions = (tm as any).recentFinishes.withLive((tm as any).sessionCache.values(), NOW);
+    expect(cardSessions.map((s: { title: string }) => s.title)).toEqual(['Fix login redirect']);
   });
 
   it('re-reads archived state, so a session archived mid-run leaves the panel', async () => {

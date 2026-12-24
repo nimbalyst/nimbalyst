@@ -5,6 +5,7 @@
     "encryptedClientMetadata": "c3ludGhldGljLWVuY3J5cHRlZENsaWVudE1ldGFkYXRh",
     "clientMetadataIv": "1VG4UK4ftf2lCni7",
     "isExecuting": true,
-    "lastReadAt": 1789232407000
+    "lastReadAt": 1789232407000,
+    "transcriptSyncDisabled": true
   }
 }

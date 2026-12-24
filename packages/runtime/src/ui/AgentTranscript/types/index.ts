@@ -35,7 +35,9 @@ export interface PromptMarker {
    * response to a question tool (AskUserQuestion, PromptForUserInput).
    * Absent means `prompt`.
    */
-  kind?: 'prompt' | 'agentPrompt' | 'answer';
+  kind?: 'prompt' | 'agentPrompt' | 'widgetPrompt' | 'answer';
+  /** Who sent it, for a prompt that is not the user's own. */
+  senderLabel?: string;
   /** 1-based count among the user's own prompts; only set for `prompt`. */
   promptNumber?: number;
   /** For `prompt`/`agentPrompt` the message text; for `answer` the question. */

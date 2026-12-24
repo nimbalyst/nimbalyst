@@ -13,6 +13,7 @@
  */
 
 import React, { useState, useCallback, useEffect, useRef } from 'react';
+import { focusPermissionDeny } from './focusPermissionDeny';
 import { useAtom } from 'jotai';
 import type {
   PermissionRequestContent,
@@ -43,7 +44,8 @@ const injectInteractivePromptStyles = () => {
       }
     }
     .interactive-prompt--pending {
-      animation: interactive-prompt-pulse 2s ease-in-out infinite;
+      /* Stepped to ~10 fps: a smooth loop presents a frame every vsync (#2191). */
+      animation: interactive-prompt-pulse 2s steps(10) infinite;
     }
     .interactive-prompt__option--selected {
       background: rgba(59, 130, 246, 0.1);
@@ -176,7 +178,7 @@ const PermissionRequestWidget: React.FC<PermissionRequestWidgetProps> = ({
       <div className="interactive-prompt__actions flex flex-wrap gap-2 mb-2">
         <button
           className="interactive-prompt__button interactive-prompt__button--deny px-3 py-1.5 text-xs font-medium rounded-md border border-[var(--nim-border)] cursor-pointer transition-all bg-[var(--nim-bg-tertiary)] text-[var(--nim-text-muted)] hover:bg-[var(--nim-error)] hover:text-white hover:border-[var(--nim-error)] disabled:opacity-50 disabled:cursor-not-allowed"
-          autoFocus={content.defaultToNo === true}
+          ref={content.defaultToNo === true ? button => focusPermissionDeny(button, content.requestId) : undefined}
           onClick={() => onSubmit('deny', 'once')}
           disabled={isSubmitting}
         >

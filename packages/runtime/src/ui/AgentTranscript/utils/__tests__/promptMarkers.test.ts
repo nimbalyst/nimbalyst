@@ -28,7 +28,10 @@ describe('buildPromptMarkers', () => {
       }, JSON.stringify({ answers: { 'Which layout?': 'Grid' } })),
       msg({ type: 'assistant_message', text: 'Going with grid' }),
       msg({ type: 'user_message', text: '[Resuming after answering a question] go', promptActor: 'human' }),
-      msg({ type: 'user_message', text: 'Child finished', promptActor: 'agent' }),
+      msg({ type: 'user_message', text: 'Child finished', promptActor: 'agent',
+        agentSession: { sessionId: 'child-1', title: 'Fix the menu' } }),
+      msg({ type: 'user_message', text: 'Selected blue', promptActor: 'extension',
+        extensionWidget: { extensionId: 'com.test.colors', toolCallId: 'call-1' } }),
       msg({ type: 'user_message', text: 'system nudge', promptActor: 'system' }),
       questionCall('mcp__nimbalyst__PromptForUserInput', 'q2', {
         fields: [{ type: 'confirm', id: 'ship', label: 'Ship it?' }],
@@ -46,9 +49,12 @@ describe('buildPromptMarkers', () => {
       ['prompt', 1, 'Fix the menu', undefined, 0],
       ['answer', undefined, 'Which layout?', 'Grid', 2],
       ['agentPrompt', undefined, 'Child finished', undefined, 4],
-      ['answer', undefined, 'Ship it?', 'Yes', 6],
-      ['prompt', 2, 'Thanks', undefined, 9],
+      ['widgetPrompt', undefined, 'Selected blue', undefined, 5],
+      ['answer', undefined, 'Ship it?', 'Yes', 7],
+      ['prompt', 2, 'Thanks', undefined, 10],
     ]);
+    expect(markers.find(marker => marker.kind === 'widgetPrompt')?.senderLabel).toBe('From com.test.colors widget');
+    expect(markers.find(marker => marker.kind === 'agentPrompt')?.senderLabel).toBe('From Fix the menu');
     expect(new Set(markers.map(m => m.id)).size).toBe(markers.length);
   });
 

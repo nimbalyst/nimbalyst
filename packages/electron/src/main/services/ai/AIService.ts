@@ -1,4 +1,5 @@
 import { reservePromptAnswer } from './PromptAnswerReservation';
+import { authorizedPendingProjectPrompts } from '../projectAsk/projectPromptPermission';
 import { sessionInbox } from './sessionInboxService';
 import { resolveProviderApiKey } from './resolveProviderApiKey';
 import { SAVED_CREDENTIAL, withoutProviderConfigCredentials } from '../../../shared/providerCredentials';
@@ -26,6 +27,7 @@ import {
 import { CLAUDE_CODE_SAFE_FALLBACK_MODEL } from '@nimbalyst/runtime/ai/modelConstants';
 import { GeminiCodingAgentProvider } from '@nimbalyst/runtime/ai/server/providers/GeminiCodingAgentProvider';
 import { reconcileClaudeCodeModels } from './claudeCodeModelReconcile';
+import { onClaudeAgentModelCatalogChanged, refreshClaudeAgentModelCatalog } from './claudeAgentModelCatalogLoader';
 import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStateManager';
 import { parseContextUsageMessage } from '@nimbalyst/runtime/ai/server/utils/contextUsage';
 import { resolveSessionEffortLevel, resolveThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
@@ -47,7 +49,8 @@ import { flushNextClaudeCliQueuedPromptForSession } from './claudeCliQueueFlushS
 import { logger } from '../../utils/logger';
 import { getSettingsService } from '../SettingsService';
 import { subscribeProviderSettingsInvalidation } from './providerSettingsCacheInvalidation';
-import { findWindowByWorkspace, createWindow, isAppQuitting } from '../../window/WindowManager';
+import { findWindowByWorkspace, isAppQuitting } from '../../window/WindowManager';
+import { openProjectWindow } from '../../window/EmptyWindow';
 import {AnalyticsService} from "../analytics/AnalyticsService.ts";
 import {
   getAIProviderOverrides,
@@ -91,7 +94,7 @@ import {
   type DriveReason,
 } from './QueueDriveService';
 import { createWorkspaceWindowResolver } from './resolveWorkspaceWindow';
-import { runQueueDriveAttempt } from './queueDriveAttempt';
+import { isProjectAskPrompt, runQueueDriveAttempt } from './queueDriveAttempt';
 import { wakeParentAfterChildSettle } from './wakeParentAfterChildSettle';
 import { clearStuckRunningState } from './clearStuckRunningState';
 import { publishQueuedPromptsToSync } from './queuedPromptSyncPublisher';
@@ -138,8 +141,7 @@ const CROSS_SESSION_WORKFLOW_CATALOGS: Partial<
     skills: [],
   }),
   // agy's catalog includes the workspace's own skills, so it is cached and
-  // read per workspace. Only consulted for `agy/*` models (see
-  // resolveProviderWorkflowCatalog), never for the language-server models.
+  // read per workspace.
   'antigravity-gemini-agent': (workspacePath) => {
     const details = GeminiCodingAgentProvider.getCachedSlashCommandDetails(workspacePath);
     return {
@@ -389,7 +391,7 @@ export class AIService {
     findWindow: (workspacePath) => findWindowByWorkspace(workspacePath),
     isDestroyed: (window) => window.isDestroyed(),
     workspaceExists: (workspacePath) => fs.existsSync(workspacePath),
-    createWindow: (workspacePath) => createWindow(false, true, workspacePath),
+    createWindow: (workspacePath) => openProjectWindow(workspacePath).window,
     waitForLoad: (window) =>
       new Promise<void>((resolve) => {
         window.webContents.once('did-finish-load', () => resolve());
@@ -507,10 +509,12 @@ export class AIService {
     sessionId,
     workspacePath,
     reason,
+    projectAsk,
   }: {
     sessionId: string;
     workspacePath: string;
     reason: DriveReason;
+    projectAsk?: boolean;
   }): Promise<DriveOutcome> {
     const signal = reason === 'held-report' ? this.getQueueDrive().reportSignal(sessionId) : undefined;
     const { getQueuedPromptsStore } = await import('../RepositoryManager');
@@ -523,7 +527,7 @@ export class AIService {
 
     return runQueueDriveAttempt<Electron.BrowserWindow>(
       {
-        listPendingIds: async (id) => (await queueStore.listPending(id)).map((row) => row.id),
+        listPendingIds: async (id) => (await authorizedPendingProjectPrompts(id, queueStore)).map((row) => row.id),
         isChainActive: (id) => this.sessionsProcessingQueue.has(id),
         isSessionBusy: (id) => {
           const liveState = getSessionStateManager().getSessionState(id);
@@ -534,6 +538,7 @@ export class AIService {
           getSessionStateManager().getSessionState(id)?.status === 'waiting_for_input'
           || hasLiveInteractivePrompt(id),
         isCommitProposalInFlight,
+        hasPendingProjectAsk: async (id) => (await queueStore.listPending(id)).some(isProjectAskPrompt),
         resolveWindow: (path, allowAutoOpen) =>
           this.queueWindowResolver.resolve(path, { allowAutoOpen }),
         failAllPending: async (id, errorMessage) => {
@@ -545,7 +550,7 @@ export class AIService {
           this.tryDispatchNextQueuedPrompt(id, path, window, `queue-drive:${driveReason}`, signal),
         logWarn: (message) => logger.main.warn(message),
       },
-      { sessionId, workspacePath, reason },
+      { sessionId, workspacePath, reason, projectAsk },
     );
   }
 
@@ -961,7 +966,7 @@ export class AIService {
   /**
    * Check if a provider is enabled for a workspace, considering project-level overrides.
    */
-  private isProviderEnabledForWorkspace(provider: string, workspacePath?: string): boolean {
+  public isProviderEnabledForWorkspace(provider: string, workspacePath?: string): boolean {
     // A deprecated provider cannot be turned on, globally or per project.
     if (isDeprecatedProvider(provider)) return false;
     const providerSettings = this.getSettingsStore().get('providerSettings', {}) as any;
@@ -1077,6 +1082,7 @@ export class AIService {
             childSessionId: sessionId,
             source,
             settledChildErrored,
+            automaticChildReporting: () => getSettingsService().get('ai.childReportingMode') === 'automatic',
             getSession: (id) => AISessionsRepository.get(id),
             getSessionStatus: (id) => getSessionStateManager().getSessionState(id)?.status,
             requestQueueDrive: (id, path) => this.requestQueueDrive(id, path, 'meta-agent'),
@@ -1428,6 +1434,18 @@ export class AIService {
     registerModelHandlers(ctx);
     registerProjectSettingsHandlers(ctx);
     registerExtensionChatHandlers(ctx);
+
+    // The Claude Agent model list comes from the SDK. When it changes, enable
+    // the models it added (same rule as a newly shipped variant) and tell open
+    // model menus and the paired mobile apps to re-read.
+    onClaudeAgentModelCatalogChanged(() => {
+      this.reconcileClaudeCodeModelList();
+      this.cachedNormalizedProviderSettings = null;
+      ModelRegistry.notifyCatalogChanged('claude-code');
+      ModelRegistry.notifyCatalogChanged('claude-code-cli');
+      scheduleMobileSettingsSync();
+    });
+    void refreshClaudeAgentModelCatalog();
   }
 
   private createToolHandler(webContents: Electron.WebContents, documentContext?: DocumentContext, sessionId?: string, workspaceId?: string): ToolHandler {

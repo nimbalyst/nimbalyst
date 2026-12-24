@@ -1,5 +1,7 @@
 import type { PermissionDecision } from '../providers/ProviderPermissionMixin';
 
+export const MCP_APP_CONTROL_PERMISSION_PREFIX = 'app-control-';
+
 export interface PermissionPromptHints {
   /** Start on decline rather than a one-keystroke approval. */
   defaultToNo?: boolean;

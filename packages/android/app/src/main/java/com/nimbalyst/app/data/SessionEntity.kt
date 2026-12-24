@@ -4,7 +4,7 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
-import com.google.gson.JsonParser
+import androidx.room.ColumnInfo
 
 @Entity(
     tableName = "sessions",
@@ -67,21 +67,13 @@ data class SessionEntity(
      * would drop fields this build does not model. Null until one is known.
      */
     val clientMetadataJson: String? = null,
+    /**
+     * The desktop lists this session but withholds its transcript because its
+     * project is not enabled for sync. Stored apart from [clientMetadataJson]:
+     * that blob is replaced whole and resent on draft pushes, while the mark
+     * arrives as a top-level wire field that must survive entries which carry
+     * neither it nor a blob. Written only by the decoder's three-way rule.
+     */
+    @ColumnInfo(defaultValue = "0")
+    val transcriptSyncDisabled: Boolean = false,
 )
-
-
-/**
- * The desktop lists this session but withholds its transcript because its
- * project is not enabled for sync. Read from [SessionEntity.clientMetadataJson]
- * rather than a column: that blob is replaced whole on every update, so a blob
- * without the flag reads false, and a republished blob carries it unchanged.
- */
-val SessionEntity.transcriptSyncDisabled: Boolean
-    get() {
-        val json = clientMetadataJson ?: return false
-        // Most blobs never carry the key; skip the parse for them.
-        if (!json.contains("transcriptSyncDisabled")) return false
-        return runCatching {
-            JsonParser.parseString(json).asJsonObject.get("transcriptSyncDisabled")?.takeIf { it.isJsonPrimitive }?.asBoolean
-        }.getOrNull() ?: false
-    }

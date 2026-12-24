@@ -1,3 +1,4 @@
+import { agentReadinessByIdAtom, chooseFirstSessionAgent } from './agentReadiness';
 import { track } from '../../analytics/track';
 import { changeProviderCredential } from '../providerCredentials';
 import { SAVED_CREDENTIAL } from '../../../shared/providerCredentials';
@@ -24,6 +25,7 @@ import { store } from '@nimbalyst/runtime/store';
 import { type EffortDefaults, type EffortLevel, type ThinkingMode, DEFAULT_EFFORT_LEVEL, DEFAULT_THINKING_MODE, collectModelEffortDefaults, parseEffortLevel, parseThinkingMode } from '@nimbalyst/runtime/ai/server/effortLevels';
 import { AlphaFeatureTag, getDefaultAlphaFeatures } from '../../../shared/alphaFeatures';
 import { BetaFeatureTag } from '../../../shared/betaFeatures';
+import type { ProjectSyncMode } from '../../../shared/sync/projectSyncMode';
 import { DeveloperFeatureTag, DEVELOPER_FEATURES, getDefaultDeveloperFeatures, enableAllDeveloperFeatures, disableAllDeveloperFeatures, areAllDeveloperFeaturesEnabled } from '../../../shared/developerFeatures';
 import { normalizeCodexProviderConfig, stripTransientProviderFields } from '@nimbalyst/runtime/ai/server/utils/modelConfigUtils';
 import { onSettingChanged } from './settingAtomFamily';
@@ -815,7 +817,9 @@ export async function initAdvancedSettings(): Promise<AdvancedSettings> {
 export interface SyncConfig {
   enabled: boolean;
   serverUrl: string;
-  enabledProjects?: string[]; // workspace paths that are enabled for session sync
+  enabledProjects?: string[]; // workspace paths that are enabled for session sync (in 'selected' mode)
+  projectMode?: ProjectSyncMode; // 'all' = every project except excludedProjects; missing = 'selected'. Owned by main: change via sync:set-project-mode
+  excludedProjects?: string[]; // workspace paths left off the phone in 'all' mode
   docSyncEnabledProjects?: string[]; // workspace paths that are enabled for document sync (alpha only)
   environment?: 'development' | 'production'; // dev only: override environment
   idleTimeoutMinutes?: number; // minutes before user is considered idle (default: 5)
@@ -824,12 +828,41 @@ export interface SyncConfig {
   personalSyncProfiles?: Record<string, {
     enabledProjects: string[];
     docSyncEnabledProjects: string[];
+    projectMode?: ProjectSyncMode;
+    excludedProjects?: string[];
     preventSleepMode?: 'off' | 'always' | 'pluggedIn';
   }>;
   preventSleepWhenSyncing?: boolean; // DEPRECATED: migrated to preventSleepMode
   preventSleepMode?: 'off' | 'always' | 'pluggedIn'; // prevent system sleep while sync is active
   mobileProjectPreselectDone?: boolean; // install-wide: Mobile App setup already made its one-time project pre-select (owned by main)
 }
+
+/**
+ * The sync config fields that are preferences. `sync:set-config` carries only
+ * these; main stores nothing else from it. Project scope, on/off, mode,
+ * exclusions and account identity belong to main and change only through
+ * `sync:set-project-selection`, `sync:set-project-mode` or
+ * `sync:toggle-project`. `enabled` in the atom is whatever main last
+ * reported; the renderer does not derive it.
+ */
+export const SYNC_PREFERENCE_KEYS = [
+  'serverUrl',
+  'environment',
+  'idleTimeoutMinutes',
+  'preventSleepMode',
+  'preventSleepWhenSyncing',
+] as const;
+export type SyncPreferenceKey = typeof SYNC_PREFERENCE_KEYS[number];
+export type SyncPreferences = Pick<SyncConfig, SyncPreferenceKey>;
+
+export function syncPreferencesOf(config: Partial<SyncConfig>): SyncPreferences {
+  const preferences = {} as Record<SyncPreferenceKey, unknown>;
+  for (const key of SYNC_PREFERENCE_KEYS) preferences[key] = config[key];
+  return preferences as SyncPreferences;
+}
+
+/** What the last `sync:set-config` sent (or what main reported at startup). */
+let lastPersistedSyncPreferences: string | null = null;
 
 /**
  * Default sync settings.
@@ -871,9 +904,13 @@ function scheduleSyncPersist(): void {
     // was scheduled. Other write paths (the mobile project multi-select) update
     // syncConfigAtom directly inside the debounce window; persisting a stale
     // snapshot would erase their changes on main while the UI still shows them.
-    const latest = store.get(syncConfigAtom);
-    // Save null if disabled to clear the config
-    await window.electronAPI.invoke('sync:set-config', latest.enabled ? latest : null);
+    // Preferences only, and only when they changed. Never null: turning sync
+    // off is a project-scope action in main, not a whole-config clear.
+    const preferences = syncPreferencesOf(store.get(syncConfigAtom));
+    const serialized = JSON.stringify(preferences);
+    if (serialized === lastPersistedSyncPreferences) return;
+    lastPersistedSyncPreferences = serialized;
+    await window.electronAPI.invoke('sync:set-config', preferences);
   }, SYNC_PERSIST_DEBOUNCE_MS);
 }
 
@@ -909,7 +946,13 @@ export const setSyncConfigAtom = atom(
   null,
   (get, set, updates: Partial<SyncConfig>) => {
     const current = get(syncConfigAtom);
-    const newConfig = { ...current, ...updates };
+    // Preferences only: project scope, on/off, mode and identity change
+    // through main's scope IPCs, so a partial update cannot rewrite them.
+    const preferences: Partial<SyncConfig> = {};
+    for (const key of SYNC_PREFERENCE_KEYS) {
+      if (key in updates) (preferences as Record<string, unknown>)[key] = updates[key];
+    }
+    const newConfig = { ...current, ...preferences };
     set(syncConfigAtom, newConfig);
     scheduleSyncPersist();
   }
@@ -928,7 +971,9 @@ export async function initSyncConfig(): Promise<SyncConfig> {
     const config = await window.electronAPI.invoke('sync:get-config');
     if (config) {
       // Spread persisted config over defaults so new fields are never silently dropped
-      return { ...defaultSyncConfig, ...config };
+      const loaded: SyncConfig = { ...defaultSyncConfig, ...config };
+      lastPersistedSyncPreferences = JSON.stringify(syncPreferencesOf(loaded));
+      return loaded;
     }
   } catch (error) {
     console.error('[appSettings] Failed to load sync config:', error);
@@ -1091,13 +1136,24 @@ export interface AgentModeSettings {
   lastEffortByModel: Record<string, EffortLevel>;
   /** The last extended-thinking mode the user picked, used as default for new sessions */
   defaultThinkingMode: ThinkingMode;
+  /**
+   * Whether `defaultModel` came from storage (or the user picked one since).
+   * A brand-new user has none, which is the only case the first-session
+   * agent switch applies to; a stored default is never overridden.
+   */
+  defaultModelStored?: boolean;
 }
 
 /**
  * Default agent mode settings.
+ *
+ * A brand-new user's default is plain `claude-code:opus`, not `opus-1m`: an
+ * explicit 1M selection spends usage credits on a Pro plan, while Max, Team
+ * and Enterprise get 1M on the plain alias anyway (see
+ * CLAUDE_CODE_SAFE_FALLBACK_MODEL). Stored defaults are not rewritten.
  */
 const defaultAgentModeSettings: AgentModeSettings = {
-  defaultModel: 'claude-code:opus-1m',
+  defaultModel: 'claude-code:opus',
   defaultEffortLevel: DEFAULT_EFFORT_LEVEL,
   lastEffortByModel: {},
   defaultThinkingMode: DEFAULT_THINKING_MODE,
@@ -1125,7 +1181,12 @@ function scheduleAgentModePersist(settings: AgentModeSettings): void {
   agentModePersistTimer = setTimeout(async () => {
     agentModePersistTimer = null;
     if (typeof window !== 'undefined' && window.electronAPI) {
-      await window.electronAPI.invoke('settings:set-default-ai-model', settings.defaultModel);
+      // Only a model the user chose (or one already stored) is written, so an
+      // effort or thinking change does not silently store the built-in default
+      // and end the first-session agent choice.
+      if (settings.defaultModelStored !== false) {
+        await window.electronAPI.invoke('settings:set-default-ai-model', settings.defaultModel);
+      }
       await window.electronAPI.invoke('settings:set-default-effort-level', settings.defaultEffortLevel);
       await window.electronAPI.invoke('settings:set-default-thinking-mode', settings.defaultThinkingMode);
     }
@@ -1137,7 +1198,23 @@ function scheduleAgentModePersist(settings: AgentModeSettings): void {
 /**
  * Default model for new agent sessions.
  */
-export const defaultAgentModelAtom = atom((get) => get(agentModeSettingsAtom).defaultModel);
+export const defaultAgentModelAtom = atom((get) => get(firstSessionAgentSwitchAtom)?.model ?? get(agentModeSettingsAtom).defaultModel);
+
+/**
+ * The first-session agent switch: with no stored default model, Claude known
+ * signed out, and another enabled agent known Ready, new sessions start on
+ * the ready agent. 'unknown' never qualifies, and a stored default is never
+ * overridden (see chooseFirstSessionAgent). Null when no switch applies.
+ */
+export const firstSessionAgentSwitchAtom = atom((get) => {
+  const settings = get(agentModeSettingsAtom);
+  return chooseFirstSessionAgent({
+    // An init path that predates the flag reads as stored: never switch on doubt.
+    hasStoredDefaultModel: settings.defaultModelStored !== false,
+    defaultModel: settings.defaultModel,
+    readiness: get(agentReadinessByIdAtom),
+  });
+});
 
 /**
  * Default effort level for Opus 4.6 adaptive reasoning.
@@ -1173,7 +1250,11 @@ export const setAgentModeSettingsAtom = atom(
   null,
   (get, set, updates: Partial<AgentModeSettings>) => {
     const current = get(agentModeSettingsAtom);
-    const newSettings = { ...current, ...updates };
+    const newSettings = {
+      ...current,
+      ...updates,
+      ...(updates.defaultModel !== undefined ? { defaultModelStored: true } : {}),
+    };
     set(agentModeSettingsAtom, newSettings);
     scheduleAgentModePersist(newSettings);
   }
@@ -1217,6 +1298,7 @@ export async function initAgentModeSettings(): Promise<AgentModeSettings> {
     const lastEffortByModel = await window.electronAPI.invoke('settings:get-last-effort-by-model');
     const result = {
       defaultModel: defaultModel ?? defaultAgentModeSettings.defaultModel,
+      defaultModelStored: typeof defaultModel === 'string' && defaultModel.length > 0,
       defaultEffortLevel: parseEffortLevel(defaultEffortLevel),
       lastEffortByModel: (lastEffortByModel && typeof lastEffortByModel === 'object' ? lastEffortByModel : {}) as Record<string, EffortLevel>,
       defaultThinkingMode: parseThinkingMode(defaultThinkingMode),
@@ -1589,6 +1671,7 @@ export const setAIProviderSettingsAtom = atom(
 export const setProviderConfigAtom = atom(
   null,
   (get, set, { providerId, config }: { providerId: string; config: Partial<ProviderConfig> }) => {
+    if (config.enabled !== undefined) detectedDefaultTouched.add(providerId);
     const current = get(aiProviderSettingsAtom);
     const newSettings = {
       ...current,
@@ -1679,20 +1762,12 @@ export async function initAIProviderSettings(): Promise<AIProviderSettings> {
   // off" from "never touched" -- so seed the untouched ones from main. Without
   // this the settings toggle renders OFF while the model picker shows the
   // provider ON.
-  try {
-    const availability = await window.electronAPI.aiGetHeadlessAgentAvailability?.();
-    if (availability) {
-      for (const [id, state] of Object.entries(availability)) {
-        const persisted = settings?.providerSettings?.[id] as { enabled?: boolean } | undefined;
-        if (providers[id] && persisted?.enabled === undefined) {
-          providers[id] = { ...providers[id], enabled: state.defaultEnabled };
-        }
-      }
-    }
-  } catch {
-    // Detection unavailable -- fall back to the off default rather than
-    // blocking settings hydration on a subprocess probe.
-  }
+  //
+  // Not awaited: the answer needs subprocess probes that wait for the first
+  // window to show and can take seconds (`grok models`, `cursor-agent
+  // status`). Hydration must not wait on them. The untouched providers start
+  // off and are seeded when the answer arrives.
+  void seedDetectedProviderDefaults(settings?.providerSettings as Record<string, { enabled?: boolean }> | undefined);
 
   const sanitizedProviders = sanitizeProvidersForPersistence(providers);
 
@@ -1718,6 +1793,39 @@ export async function initAIProviderSettings(): Promise<AIProviderSettings> {
   };
 }
 
+/**
+ * Apply main's detected defaults to providers the user never configured, once
+ * the probe answers. A provider whose `enabled` has been set since hydration
+ * (by the user or a broadcast) is left alone.
+ */
+async function seedDetectedProviderDefaults(
+  persistedProviderSettings: Record<string, { enabled?: boolean }> | undefined,
+): Promise<void> {
+  let availability: Record<string, { defaultEnabled: boolean }> | undefined;
+  try {
+    availability = await window.electronAPI.aiGetHeadlessAgentAvailability?.();
+  } catch {
+    // Detection unavailable: untouched providers stay off.
+    return;
+  }
+  if (!availability) return;
+  const current = store.get(aiProviderSettingsAtom);
+  let changed = false;
+  const providers = { ...current.providers };
+  for (const [id, state] of Object.entries(availability)) {
+    if (persistedProviderSettings?.[id]?.enabled !== undefined) continue;
+    const existing = providers[id];
+    if (!existing || existing.enabled === state.defaultEnabled) continue;
+    if (detectedDefaultTouched.has(id)) continue;
+    providers[id] = { ...existing, enabled: state.defaultEnabled };
+    changed = true;
+  }
+  if (changed) store.set(aiProviderSettingsAtom, { ...current, providers });
+}
+
+/** Providers whose enabled flag changed after hydration; detection must not overwrite them. */
+const detectedDefaultTouched = new Set<string>();
+
 let providerBroadcastBridgeReady = false;
 
 function ensureProviderBroadcastBridge(): void {
@@ -1733,6 +1841,7 @@ function ensureProviderBroadcastBridge(): void {
       // Defensive: only act when value is an object; anything else is a
       // bad broadcast we want to ignore rather than crash on.
       if (value && typeof value === 'object') {
+        if ((value as { enabled?: unknown }).enabled !== undefined) detectedDefaultTouched.add(providerId);
         // The broadcast value IS the persisted truth -- replace, don't merge.
         // SettingsService strips transient (testStatus/testMessage) and
         // dynamic-model (`models` for openai-codex/copilot-cli) fields before
@@ -1946,6 +2055,9 @@ export interface WorkspacePermissionsState {
   allowedUrlPatterns: AllowedUrlPattern[];
   /** Issue #628: opt-in automatic reviewer for "Allow All" workspaces. */
   allowAllUsesClassifier: boolean;
+  /** Projects whose agents may ask this one. */
+  inboundProjects: string[];
+  orchestration: { project: string | null; targets: string[] };
   loading: boolean;
   error: string | null;
 }
@@ -1959,6 +2071,8 @@ const defaultWorkspacePermissionsState: WorkspacePermissionsState = {
   additionalDirectories: [],
   allowedUrlPatterns: [],
   allowAllUsesClassifier: false,
+  inboundProjects: [],
+  orchestration: { project: null, targets: [] },
   loading: true,
   error: null,
 };
@@ -2004,6 +2118,8 @@ export async function loadWorkspacePermissions(workspacePath: string): Promise<W
         additionalDirectories: result.additionalDirectories || [],
         allowedUrlPatterns: result.allowedUrlPatterns || [],
         allowAllUsesClassifier: result.allowAllUsesClassifier === true,
+        inboundProjects: result.inboundProjects || [],
+        orchestration: result.orchestration || { project: null, targets: [] },
         loading: false,
         error: null,
       };

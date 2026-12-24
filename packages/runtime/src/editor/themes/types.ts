@@ -35,6 +35,14 @@ export type ThemeId = BuiltInThemeId | (string & {});
  * - etc.
  */
 export interface ThemeColors {
+  // Optional terminal typography in theme manifests
+  'terminal-font-family'?: string;
+  'terminal-font-size'?: string;
+  'terminal-font-weight'?: string;
+  'terminal-font-weight-bold'?: string;
+  'terminal-line-height'?: string;
+  'terminal-letter-spacing'?: string;
+
   // Backgrounds
   'bg': string;
   'bg-secondary': string;

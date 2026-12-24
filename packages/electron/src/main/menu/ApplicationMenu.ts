@@ -32,7 +32,8 @@ import { resolveActiveWorkspacePath } from '../window/windowState';
 import { installShellCommandInteractive, uninstallShellCommandInteractive } from '../shellCommand/shellCommandActions';
 import { createAboutWindow } from '../window/AboutWindow';
 import { installWindowListMenuRefresh } from './windowListMenuRefresh';
-import { createWorkspaceManagerWindow } from '../window/WorkspaceManagerWindow.ts';
+import { createEmptyWindow, openProjectWindow, showFirstRunStartPagePreview } from '../window/EmptyWindow';
+import { onWorkspaceBoundToWindow } from '../window/windowState';
 import { launchTutorialFromMenu } from './helpMenuActions';
 import {
     createTeamManagementWindow,
@@ -50,7 +51,7 @@ import { createDatabaseBrowserWindow } from '../window/DatabaseBrowserWindow';
 import { createDeveloperDashboardWindow } from '../window/DeveloperDashboardWindow';
 import { runDiffErgonomicsHarness } from '../file/DiffErgonomicsFixture';
 import { loadFileIntoWindow } from '../file/FileOperations';
-import { getRecentItems, clearRecentItems, addToRecentItems, getTheme, setTheme, store, getWorkspaceState, getWorkspaceWindowState, isExtensionDevToolsEnabled, setWorktreeOnboardingShown } from '../utils/store';
+import { getRecentItems, clearRecentItems, addToRecentItems, getTheme, setTheme, store, getWorkspaceState, isExtensionDevToolsEnabled, setWorktreeOnboardingShown } from '../utils/store';
 import { updateWindowTitleBars, updateNativeTheme } from '../theme/ThemeManager';
 import { refreshWorkspaceFileTree } from '../file/FileWatcherDebug';
 import { getFolderContents } from '../utils/FileTree';
@@ -109,9 +110,10 @@ function createWindowListMenu(): any[] {
         let title = 'Untitled';
         let category: 'workspace' | 'document' | 'other' = 'document';
 
-        // Check for special windows first
-        if (isWorkspaceManagerWindow(window)) {
-            title = 'Project Manager';
+        // Check for special windows first. The start page window is not a
+        // document: listing it under Open Documents would read as a file.
+        if (state?.mode === 'empty') {
+            title = 'Projects';
             category = 'other';
         } else if (isAboutWindow(window)) {
             title = 'About';
@@ -212,18 +214,9 @@ async function createRecentSubmenu(): Promise<any[]> {
                 click: async () => {
                     // Check if workspace exists
                     if (existsSync(workspace.path)) {
-                        // Check for saved workspace window state
-                        const savedState = getWorkspaceWindowState(workspace.path);
-
-                        // Create window with saved bounds if available
-                        const window = createWindow(false, true, workspace.path, savedState?.bounds);
-
-                        // Restore dev tools if they were open
-                        if (savedState?.devToolsOpen) {
-                            window.webContents.once('did-finish-load', () => {
-                                window.webContents.openDevTools();
-                            });
-                        }
+                        // Focus the window that has it, else bind the start
+                        // page window, else create one with its saved bounds.
+                        openProjectWindow(workspace.path, { analytics: { source: 'menu_recent' } });
                     } else {
                         // Remove from recent if doesn't exist
                         const items = getRecentItems('workspaces').filter(item => item.path !== workspace.path);
@@ -526,10 +519,21 @@ export async function createApplicationMenu() {
                         AnalyticsService.getInstance().sendEvent('menu_action_used', {
                             menu: 'file',
                             action: 'open_project',
-                            hasKeyboardEquivalent: true,
+                            hasKeyboardEquivalent: false,
                         });
 
-                        createWorkspaceManagerWindow();
+                        // A folder picker, the same as the start page's Open a folder.
+                        const parent = BrowserWindow.getFocusedWindow();
+                        const dialogOptions: Electron.OpenDialogOptions = {
+                            properties: ['openDirectory', 'createDirectory'],
+                            defaultPath: getDialogDefaultPath({ window: parent }),
+                        };
+                        const result = parent
+                            ? await dialog.showOpenDialog(parent, dialogOptions)
+                            : await dialog.showOpenDialog(dialogOptions);
+                        if (result.canceled || result.filePaths.length === 0) return;
+                        rememberDialogSelection(result.filePaths[0], 'directory');
+                        openProjectWindow(result.filePaths[0], { analytics: { source: 'menu_open_project' } });
                     }
                 },
                 {
@@ -1132,7 +1136,8 @@ export async function createApplicationMenu() {
             label: 'Window',
             submenu: [
                 {
-                    label: 'Project Manager',
+                    // Opens the start page, or brings it forward if it is open.
+                    label: 'Projects',
                     shortcut: 'window.workspaceManager',
                     click: async () => {
                         // Track menu action
@@ -1141,7 +1146,7 @@ export async function createApplicationMenu() {
                             action: 'project_manager',
                             hasKeyboardEquivalent: true,
                         });
-                        createWorkspaceManagerWindow();
+                        createEmptyWindow();
                     }
                 },
                 {
@@ -1506,21 +1511,11 @@ export async function createApplicationMenu() {
                     label: 'Show Dialogs',
                     submenu: [
                         {
-                            label: 'Show Onboarding (New User)',
-                            click: async () => {
-                                const focused = getFocusedWindow();
-                                if (focused) {
-                                    focused.webContents.send('show-unified-onboarding', { forceNewUser: true });
-                                }
-                            }
-                        },
-                        {
-                            label: 'Show Onboarding (Existing User)',
-                            click: async () => {
-                                const focused = getFocusedWindow();
-                                if (focused) {
-                                    focused.webContents.send('show-unified-onboarding', { forceExistingUser: true });
-                                }
+                            // The start page as a new install sees it. The
+                            // normal one is Window > Projects.
+                            label: 'Show Start Page (First Run)',
+                            click: () => {
+                                showFirstRunStartPagePreview();
                             }
                         },
                         {
@@ -1547,15 +1542,6 @@ export async function createApplicationMenu() {
                                 const focused = getFocusedWindow();
                                 if (focused) {
                                     focused.webContents.send('show-worktree-onboarding');
-                                }
-                            }
-                        },
-                        {
-                            label: 'Show Windows Warning',
-                            click: async () => {
-                                const focused = getFocusedWindow();
-                                if (focused) {
-                                    focused.webContents.send('show-windows-claude-code-warning');
                                 }
                             }
                         },
@@ -1811,7 +1797,7 @@ export async function createApplicationMenu() {
                             // app, so trust them rather than prompting.
                             ensureExtensionSDKDocsTrusted(sdkDocsPath);
                             addToRecentItems('workspaces', sdkDocsPath, 'Extension SDK Docs');
-                            createWindow(false, true, sdkDocsPath);
+                            openProjectWindow(sdkDocsPath, { addToRecent: false });
                         } else {
                             dialog.showErrorBox(
                                 'SDK Documentation Not Found',
@@ -1980,7 +1966,7 @@ export async function createApplicationMenu() {
                             // app, so trust them rather than prompting.
                             ensureExtensionSDKDocsTrusted(sdkDocsPath);
                             addToRecentItems('workspaces', sdkDocsPath, 'Extension SDK Docs');
-                            createWindow(false, true, sdkDocsPath);
+                            openProjectWindow(sdkDocsPath, { addToRecent: false });
                         } else {
                             dialog.showErrorBox(
                                 'SDK Documentation Not Found',
@@ -2128,6 +2114,9 @@ installShortcutSettingMenuRefresh((fn) => getSettingsService().subscribe(fn), ()
 // Rebuild when windows open, close, or take focus, so the Window menu's
 // project list and checkmark match the real windows.
 installWindowListMenuRefresh(app, () => { void updateApplicationMenu(); });
+// A project bound to the start page window changes the window list and the
+// focused window's mode without a create, close or focus event.
+onWorkspaceBoundToWindow(() => { void updateApplicationMenu(); });
 
 // Update application menu
 export async function updateApplicationMenu() {
@@ -2148,12 +2137,3 @@ function isAboutWindow(window: BrowserWindow): boolean {
     return window.getTitle() === 'About Nimbalyst';
 }
 
-// Helper to check if window is workspace manager window
-function isWorkspaceManagerWindow(window: BrowserWindow): boolean {
-    // Check if window is destroyed first
-    if (!window || window.isDestroyed()) {
-        return false;
-    }
-    // Check if this is the workspace manager window by checking the title
-    return window.getTitle() === 'Project Manager - Nimbalyst';
-}

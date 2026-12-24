@@ -15,6 +15,7 @@ import { registerNodeHostEnvironment } from './host/nodeHost.js';
 
 import { SessionManager } from '@nimbalyst/runtime/ai/server/SessionManager';
 import { ClaudeCodeProvider } from '@nimbalyst/runtime/ai/server/providers/ClaudeCodeProvider';
+import type { OpenAICodexProvider } from '@nimbalyst/runtime/ai/server/providers/OpenAICodexProvider';
 import {
   AgentMessagesRepository,
   type AgentMessagesStore,
@@ -47,7 +48,35 @@ export interface RunTurnOptions {
    * which is created per turn and is otherwise entirely internal.
    */
   onTurnStarted?: (control: { cancel: () => Promise<void> }) => void;
+  /**
+   * The host's sink for decisions that wait for a person (AskUserQuestion,
+   * ExitPlanMode) for this turn. Without one the provider keeps its own
+   * waiters, exactly as on the desktop.
+   */
+  decisionSink?: import("@nimbalyst/runtime/ai/server/decisionSink").DecisionSink;
+  /**
+   * The host's latched stop for this turn. Once aborted the turn does not
+   * start its stream: it is checked after loading the session, after the
+   * provider initializes and again before `sendMessage`. The provider reads
+   * the same signal at its last step before creating a query (and before
+   * pushing a follow-up into an adopted one) and starts nothing once it is
+   * set. An abort after the query exists interrupts the provider.
+   */
+  signal?: AbortSignal;
+  /**
+   * The provider to run, chosen by the route from the session it hosts. Only
+   * the local host passes it. Without it every row runs on Claude, whatever
+   * its stored provider, exactly as before host providers existed: the
+   * sandbox `serve` route and the one-turn CLI pass nothing.
+   */
+  provider?: string;
 }
+
+/** The providers `runTurn` can run when a route names one. */
+export const NODE_TURN_PROVIDERS = ['claude-code', 'openai-codex'] as const;
+
+/** What a turn stopped before its stream started reports. Matches the serve runtime's row text. */
+export const TURN_STOPPED_BEFORE_START = 'Stopped by the user';
 
 /**
  * Wrappers applied to the stores before anything can use them.
@@ -85,10 +114,26 @@ export class NimbalystNode {
   static async open(
     config: LoadedConfig,
     decorators: NodeStoreDecorators = {},
+    /** `exclusiveDatabase`: the local host owns the database file; a second opener is refused. */
+    options: { exclusiveDatabase?: boolean } = {},
   ): Promise<NimbalystNode> {
     const trust = requireExecutionPolicy(config);
-    const { db } = openDatabase(config.resolvedDatabasePath, config.schemaDir);
+    const { db } = openDatabase(config.resolvedDatabasePath, config.schemaDir, { exclusive: options.exclusiveDatabase === true });
+    try {
+      return await NimbalystNode.assemble(db, config, trust, decorators);
+    } catch (error) {
+      // A failed open must not keep the database, least of all an exclusive one.
+      db.close();
+      throw error;
+    }
+  }
 
+  private static async assemble(
+    db: SqliteDatabase,
+    config: LoadedConfig,
+    trust: ReturnType<typeof requireExecutionPolicy>,
+    decorators: NodeStoreDecorators,
+  ): Promise<NimbalystNode> {
     // Both repository facades are module-level singletons in the runtime. They
     // must be registered before anything touches session execution: the
     // provider's message writes go through `AgentMessagesRepository` with no
@@ -168,8 +213,66 @@ export class NimbalystNode {
     if (!session) {
       throw new Error(`[nimbalyst-node] session ${resolvedSessionId} not found`);
     }
+    const stoppedBeforeStart = (): RunTurnResult | null => (options.signal?.aborted
+      ? { sessionId: resolvedSessionId, text: '', toolCalls: [], error: TURN_STOPPED_BEFORE_START, persistedMessageCount: this.countMessages(resolvedSessionId) }
+      : null);
+    const stoppedEarly = stoppedBeforeStart();
+    if (stoppedEarly) return stoppedEarly;
 
-    const provider = new ClaudeCodeProvider();
+    // The route decides the provider. A route that names none runs Claude
+    // for every row, as before; the stored provider never picks it.
+    const requested = options.provider ?? 'claude-code';
+    if (!(NODE_TURN_PROVIDERS as readonly string[]).includes(requested)) {
+      return { sessionId: resolvedSessionId, text: '', toolCalls: [], error: `This node cannot run ${requested} sessions.`, persistedMessageCount: this.countMessages(resolvedSessionId) };
+    }
+    const isCodex = requested === 'openai-codex';
+    const provider: ClaudeCodeProvider | OpenAICodexProvider = isCodex
+      ? await this.createCodexProvider()
+      : new ClaudeCodeProvider();
+    try {
+      return await this.runProviderTurn(provider, isCodex, session, resolvedSessionId, options, stoppedBeforeStart);
+    } finally {
+      // A Codex provider keeps its app-server child alive between turns of
+      // one instance. This instance is one turn long, so release it now; the
+      // next turn resumes the thread from the stored providerSessionId.
+      if (isCodex) provider.destroy();
+    }
+  }
+
+  /**
+   * The Codex provider for one host turn: the host's environment and
+   * allow-everything policy. Loaded on first use, so a process that only
+   * runs Claude (the sandbox route) never loads the Codex modules.
+   */
+  private async createCodexProvider(): Promise<OpenAICodexProvider> {
+    const [{ OpenAICodexProvider }, { codexChildEnvironment, createCodexHostPermissionService }] = await Promise.all([
+      import('@nimbalyst/runtime/ai/server/providers/OpenAICodexProvider'),
+      import('./host/codexDeps.js'),
+    ]);
+    const trust = requireExecutionPolicy(this.config);
+    const provider = new OpenAICodexProvider(
+      // Only ever an explicitly provisioned key from the config file. Without
+      // one Codex uses the sign-in already on the machine.
+      { apiKey: this.config.providerApiKeys?.['openai-codex'] },
+      { transport: 'app-server', permissionService: createCodexHostPermissionService({ trustMode: trust.mode }) },
+    );
+    // OS and runtime locations only; nothing else of this process's environment.
+    provider.setHostChildEnvironment(codexChildEnvironment(process.env));
+    return provider;
+  }
+
+  private async runProviderTurn(
+    provider: ClaudeCodeProvider | OpenAICodexProvider,
+    isCodex: boolean,
+    session: NonNullable<Awaited<ReturnType<SessionStore['get']>>>,
+    resolvedSessionId: string,
+    options: RunTurnOptions,
+    stoppedBeforeStart: () => RunTurnResult | null,
+  ): Promise<RunTurnResult> {
+    // Installed before anything can ask, and only when the host has a broker.
+    if (options.decisionSink) provider.setDecisionSink(options.decisionSink);
+    // Read by the provider at the last step before it creates the query.
+    if (options.signal) provider.setHostTurnSignal(options.signal);
 
     // Persisting `providerSessionId` is the HOST's job, not the provider's: the
     // provider only emits it. Without this listener the column stays NULL, and
@@ -218,10 +321,12 @@ export class NimbalystNode {
       // Only ever an explicitly-provisioned key from the config file. Claude
       // Code does not need one -- it authenticates through the CLI's own login
       // -- and nothing here reads `process.env`.
-      apiKey: this.config.providerApiKeys?.['claude-code'],
-      model: (options.options?.model ?? session.model)?.replace(/^claude-code:/, ""),
+      apiKey: this.config.providerApiKeys?.[isCodex ? 'openai-codex' : 'claude-code'],
+      model: (options.options?.model ?? session.model)?.replace(isCodex ? /^openai-codex:/ : /^claude-code:/, ""),
       effortLevel: options.options?.effortLevel,
     });
+    const stoppedDuringInit = stoppedBeforeStart();
+    if (stoppedDuringInit) return stoppedDuringInit;
 
     const documentContext: DocumentContext = {
       mode: options.options?.mode ?? session.mode ?? 'agent',
@@ -247,12 +352,24 @@ export class NimbalystNode {
       },
     });
 
+    // A stop that lands once the provider has created its query interrupts it.
+    // One that lands earlier finds nothing to interrupt; the provider reads the
+    // same signal at the last step before it creates the query and starts none.
+    let sawChunk = false;
+    const onAbort = () => {
+      void provider.interruptCurrentTurn().catch(() => {});
+    };
+    const stoppedBeforeStream = stoppedBeforeStart();
+    if (stoppedBeforeStream) return stoppedBeforeStream;
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+
     // Streaming chunks are written through a shared coalescing queue with up to
     // 200ms of latency, so a turn can finish with its transcript still in
     // memory. The provider's own turn epilogue drains that queue -- but only on
     // the paths that reach it, which means the generator must be drained to
     // completion. Do not `break` out of this loop; `flushPendingWrites()` is
     // `protected`, so a consumer has no way to drain it from outside.
+    try {
     for await (const chunk of provider.sendMessage(
       options.prompt,
       documentContext,
@@ -261,17 +378,22 @@ export class NimbalystNode {
       options.workspacePath,
       options.attachments ?? [],
     )) {
+      sawChunk = true;
       options.onChunk?.(chunk);
       if (chunk.type === 'text' && chunk.content) text.push(chunk.content);
       if (chunk.type === 'tool_call' && chunk.toolCall) toolCalls.push(chunk.toolCall.name);
       if (chunk.type === 'error') error = chunk.error ?? 'unknown provider error';
     }
+    } finally {
+      options.signal?.removeEventListener('abort', onAbort);
+    }
+    // The provider declined to start a query for a stopped turn.
+    if (!sawChunk) {
+      const stoppedInProvider = stoppedBeforeStart();
+      if (stoppedInProvider) return stoppedInProvider;
+    }
 
-    const persistedMessageCount = Number(
-      (this.db
-        .prepare('SELECT COUNT(*) AS count FROM ai_agent_messages WHERE session_id = ?')
-        .get(resolvedSessionId) as { count: number }).count,
-    );
+    const persistedMessageCount = this.countMessages(resolvedSessionId);
 
     return {
       sessionId: resolvedSessionId,
@@ -280,6 +402,14 @@ export class NimbalystNode {
       error,
       persistedMessageCount,
     };
+  }
+
+  private countMessages(sessionId: string): number {
+    return Number(
+      (this.db
+        .prepare('SELECT COUNT(*) AS count FROM ai_agent_messages WHERE session_id = ?')
+        .get(sessionId) as { count: number }).count,
+    );
   }
 
   close(): void {

@@ -100,6 +100,18 @@ interface DocumentsDao {
     @Query("SELECT $SUMMARY_COLUMNS FROM synced_documents WHERE projectId = :projectId ORDER BY relativePath")
     fun summaries(projectId: String): List<DocumentSummary>
 
+    /**
+     * Summaries whose path starts with [prefix]: a range on the
+     * (projectId, relativePath) index, `[prefix, end)`, where [end] is [prefix]
+     * with its last character incremented. Not LIKE, whose `_` and `%` would
+     * need escaping and which cannot use the index under NOCASE rules.
+     */
+    @Query(
+        "SELECT $SUMMARY_COLUMNS FROM synced_documents WHERE projectId = :projectId " +
+            "AND relativePath >= :prefix AND relativePath < :end ORDER BY relativePath"
+    )
+    fun observeSummariesInRange(projectId: String, prefix: String, end: String): Flow<List<DocumentSummary>>
+
     @Query("SELECT * FROM synced_documents WHERE projectId = :projectId AND syncId = :syncId")
     fun document(projectId: String, syncId: String): SyncedDocument?
 

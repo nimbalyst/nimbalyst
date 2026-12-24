@@ -1,0 +1,22 @@
+{
+  "type": "reply",
+  "reqId": "r30",
+  "ok": true,
+  "result": {
+    "providers": [
+      {
+        "provider": "claude-code",
+        "installed": true,
+        "signIn": "unknown",
+        "checkedAt": 1797800000200
+      },
+      {
+        "provider": "openai-codex",
+        "installed": true,
+        "signIn": "notSignedIn",
+        "detail": "Run `codex login` on devbox.",
+        "checkedAt": 1797800000200
+      }
+    ]
+  }
+}

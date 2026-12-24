@@ -340,10 +340,14 @@ export function useEditorLifecycle<T = string>(
   // ---- External file changes ----
 
   useEffect(() => {
-    return host.onFileChanged((newRawContent: string) => {
+    // Returns whether the editor now reflects `newRawContent` (true for our
+    // own echo). The declared callback type is `void`, so hosts that ignore
+    // this are unaffected; embedded hosts use it to advance their disk
+    // conflict baseline only for content the editor actually took (#2131).
+    return host.onFileChanged((newRawContent: string): boolean => {
       // Echo detection: ignore if this is our own save echoing back
       if (newRawContent === lastSavedContentRef.current) {
-        return;
+        return true;
       }
 
       const opts = optionsRef.current;
@@ -354,8 +358,10 @@ export function useEditorLifecycle<T = string>(
         setError(null);
         clearDirty();
         opts.onExternalChange?.(parsed);
+        return true;
       } catch (err) {
         // Failed to parse external change
+        return false;
       }
     });
   }, [host, parseContent, clearDirty]);

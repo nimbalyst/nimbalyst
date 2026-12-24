@@ -14,6 +14,7 @@
 
 import type {
   ITranscriptEventStore,
+  ToolCallRawReference,
   TranscriptEvent,
   TranscriptEventType,
 } from './types';
@@ -42,6 +43,14 @@ export class InMemoryTranscriptEventStore implements ITranscriptEventStore {
 
   constructor(idAllocator?: () => number) {
     this.idAllocator = idAllocator ?? null;
+  }
+
+  findToolCallByRawReference(sessionId: string, reference: ToolCallRawReference): TranscriptEvent | null {
+    return this.events.find(event => {
+      if (event.sessionId !== sessionId || event.eventType !== 'tool_call') return false;
+      const source = event.payload.rawReference as ToolCallRawReference | undefined;
+      return source?.messageId === reference.messageId && source.ordinal === reference.ordinal;
+    }) ?? null;
   }
 
   async insertEvent(event: Omit<TranscriptEvent, 'id'>): Promise<TranscriptEvent> {
@@ -74,12 +83,17 @@ export class InMemoryTranscriptEventStore implements ITranscriptEventStore {
   async mergeEventPayload(id: number, partialPayload: Record<string, unknown>): Promise<void> {
     const idx = this.indexById.get(id) ?? -1;
     if (idx >= 0) {
-      this.events[idx] = {
-        ...this.events[idx],
-        payload: { ...this.events[idx].payload, ...partialPayload },
-      };
-      for (const alias of this.toolCallAliases(this.events[idx])) {
-        if (!this.toolCallPositions(alias).includes(idx)) this.addToolCallPosition(alias, idx);
+      const previous = this.events[idx];
+      const updated = { ...previous, payload: { ...previous.payload, ...partialPayload } };
+      this.events[idx] = updated;
+      if (Object.hasOwn(partialPayload, 'providerToolCallAliases')) {
+        const aliases = this.toolCallAliases(updated);
+        for (const alias of this.toolCallAliases(previous)) {
+          if (!aliases.includes(alias) && alias !== previous.providerToolCallId) this.removeToolCallPosition(alias, idx);
+        }
+        for (const alias of aliases) {
+          if (!this.toolCallPositions(alias).includes(idx)) this.addToolCallPosition(alias, idx);
+        }
       }
     }
   }
@@ -113,10 +127,12 @@ export class InMemoryTranscriptEventStore implements ITranscriptEventStore {
   async findByProviderToolCallId(
     providerToolCallId: string,
     sessionId: string,
+    order: 'oldest' | 'latest' = 'latest',
   ): Promise<TranscriptEvent | null> {
     const positions = this.toolCallPositions(providerToolCallId);
-    for (let i = positions.length - 1; i >= 0; i--) {
-      const event = this.events[positions[i]];
+    for (let i = 0; i < positions.length; i++) {
+      const position = positions[order === 'oldest' ? i : positions.length - 1 - i];
+      const event = this.events[position];
       if ((event.providerToolCallId === providerToolCallId || this.toolCallAliases(event).includes(providerToolCallId))
         && event.sessionId === sessionId) {
         return event;
@@ -219,8 +235,19 @@ export class InMemoryTranscriptEventStore implements ITranscriptEventStore {
   private addToolCallPosition(key: string, position: number): void {
     const existing = this.positionsByToolCallId.get(key);
     if (existing === undefined) this.positionsByToolCallId.set(key, position);
-    else if (typeof existing === 'number') this.positionsByToolCallId.set(key, [existing, position]);
-    else existing.push(position);
+    else if (typeof existing === 'number') this.positionsByToolCallId.set(key, [Math.min(existing, position), Math.max(existing, position)]);
+    else if (position >= existing[existing.length - 1]) existing.push(position);
+    else existing.splice(existing.findIndex(index => index > position), 0, position);
+  }
+
+  private removeToolCallPosition(key: string, position: number): void {
+    const existing = this.positionsByToolCallId.get(key);
+    if (existing === position) this.positionsByToolCallId.delete(key);
+    else if (Array.isArray(existing)) {
+      const index = existing.indexOf(position);
+      if (index >= 0) existing.splice(index, 1);
+      if (existing.length === 1) this.positionsByToolCallId.set(key, existing[0]);
+    }
   }
 
   private toolCallPositions(providerToolCallId: string): readonly number[] {

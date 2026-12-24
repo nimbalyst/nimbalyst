@@ -219,7 +219,7 @@ const PersonalExtensionEditor: React.FC<PersonalExtensionPageBodyProps & { body:
   const registration = useMemo(
     () => findPageEditorRegistration(
       collabEditorLookupName({ fileName: page.title, fileExtension, title: page.title, documentType: page.documentType }),
-      { documentType: page.documentType },
+      { documentType: page.documentType, fileExtension },
     ),
     [page.title, page.documentType, fileExtension],
   );

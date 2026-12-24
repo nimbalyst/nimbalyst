@@ -40,6 +40,7 @@ import { IMAGE_TRANSFORMER } from '../plugins/ImagesPlugin/ImageTransformer';
 import { MERMAID_TRANSFORMER } from '../plugins/MermaidPlugin/MermaidTransformer';
 import { QUADRANT_TRANSFORMER } from '../plugins/QuadrantPlugin/QuadrantTransformer';
 import { CHART_TRANSFORMER } from '../plugins/ChartPlugin/ChartTransformer';
+import { RUN_SHEET_TRANSFORMERS } from '../plugins/RunSheetPlugin/RunSheetTransformers';
 import { CODE_EXCERPT_TRANSFORMER } from '../plugins/CodeExcerptPlugin/CodeExcerptTransformer';
 import { createCalloutTransformer } from '../plugins/CalloutPlugin/CalloutTransformer';
 import { createLayoutTransformer } from '../plugins/LayoutPlugin/LayoutTransformer';
@@ -73,6 +74,7 @@ const HEADLESS_BODY_TRANSFORMERS: Transformer[] = [
   LegacyDocumentReferenceTransformer,
   HEADLESS_CALLOUT_TRANSFORMER,
   CHART_TRANSFORMER,
+  ...RUN_SHEET_TRANSFORMERS,
   CODE_EXCERPT_TRANSFORMER,
   ...ACTION_BUTTON_TRANSFORMERS,
   DECISION_TRANSFORMER,

@@ -10,6 +10,9 @@ import { resolveRequestWorkspacePath, windowStates } from '../../../window/windo
 import { extensionPromptRequiresConfiguredApiKey, extractModelForProvider, safeSend } from '.././aiServiceUtils';
 import { getLocalHostDeviceId, stampSessionHost } from '.././sessionHostAttribution';
 import { type AIServiceContext } from './AIServiceContext';
+import { resolveModelForRun } from '../resolveModelForRun';
+import { withModelFamilies } from '@nimbalyst/runtime/ai/modelFamilies';
+import { isModelEnabled } from '../modelEnablementFilter';
 import { AIProvider, ModelRegistry, ProviderFactory } from '@nimbalyst/runtime/ai/server';
 import { type AIProviderType, type Message, ModelIdentifier, type ProviderConfig } from '@nimbalyst/runtime/ai/server/types';
 import { BrowserWindow } from 'electron';
@@ -36,7 +39,10 @@ export function registerExtensionChatHandlers(ctx: AIServiceContext): void {
   ) => {
     const { prompt, sessionName } = options;
     // An automation saved with a deprecated provider runs on its replacement.
-    const requested = replaceDeprecatedSelection(options.provider || 'claude-code', options.model);
+    const requested = replaceDeprecatedSelection(
+      options.provider || ModelIdentifier.tryParse(options.model ?? '')?.provider || 'claude-code',
+      options.model,
+    );
     const provider = requested.provider as AIProviderType;
     if (!prompt) {
       throw new Error('prompt is required');
@@ -73,7 +79,8 @@ export function registerExtensionChatHandlers(ctx: AIServiceContext): void {
     }
 
     // Use explicitly requested model, or fall back to provider default
-    const model = requested.model || await ModelRegistry.getDefaultModel(provider);
+    const model = await resolveModelForRun(ctx, provider,
+      requested.model || await ModelRegistry.getDefaultModel(provider), workspacePath);
     const providerConfig: any = {
       maxTokens: ctx.getProviderSetting(provider, 'maxTokens'),
       temperature: ctx.getProviderSetting(provider, 'temperature'),
@@ -212,13 +219,9 @@ export function registerExtensionChatHandlers(ctx: AIServiceContext): void {
       try {
         // CHAT_PROVIDERS above is claude/openai/lmstudio -- none project-scoped.
         const models = await ModelRegistry.getModelsForProvider(provider, undefined, apiKey, baseUrl);
-        const enabledModelIds = settings?.models as string[] | undefined;
-
-        for (const model of models) {
-          // If provider has specific model selections, filter to those
-          if (enabledModelIds && enabledModelIds.length > 0 && !enabledModelIds.includes(model.id)) {
-            continue;
-          }
+        for (const model of withModelFamilies(models, m => isModelEnabled(m, {
+          enabled: true, models: settings?.models, hiddenModels: settings?.hiddenModels,
+        }))) {
           allModels.push({
             id: model.id,
             name: model.name,
@@ -392,8 +395,9 @@ async function resolveExtensionChatProvider(
     throw new Error(`API key not configured for provider ${providerType}. Configure it in Settings > AI.`);
   }
 
-  // Resolve model
-  if (!modelId) {
+  if (modelId) {
+    modelId = await resolveModelForRun(ctx, providerType, modelId);
+  } else {
     const defaultModel = await ModelRegistry.getDefaultModel(providerType);
     const extracted = extractModelForProvider(defaultModel, providerType);
     modelId = extracted || defaultModel;

@@ -42,6 +42,7 @@
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -141,6 +142,40 @@ const CanvasFileCard: React.FC<CanvasCardRenderProps> = ({
   const dirtyRef = useRef(false);
   const saveListeners = useRef(new Set<() => void | Promise<void>>());
   const lastSavedRef = useRef<string | null>(null);
+  // The disk bytes the editor's content descends from: the last load, the last
+  // reload from the watcher, or our own last successful write. Sent as
+  // `lastKnownContent` so the main process refuses a write over a newer
+  // external version instead of overwriting it and setting the newer one
+  // aside as a `.nimbalyst-discarded-*` copy (#2131). Null until a load lands.
+  const diskBaselineRef = useRef<string | null>(null);
+  // `useEditorLifecycle` swallows save errors, so the listener promise resolves
+  // even when the write was refused. The failure is parked here and rethrown
+  // to the autosave controller so its retry and blocked strip still work.
+  const saveErrorRef = useRef<unknown>(null);
+  // Set by the layout-phase unmount flush. The passive cleanups that run after
+  // it would otherwise flush again against an editor that has already torn
+  // its content down.
+  const unmountedRef = useRef(false);
+  // The editor's `onFileChanged` callbacks, so a refused save can hand it the
+  // disk version that won without waiting for the watcher.
+  const fileChangeListeners = useRef(new Set<(content: string) => void>());
+
+  /**
+   * Hand disk content to the editor and advance the conflict baseline only if
+   * it took it. A listener returning `false` (the lifecycle hook, on malformed
+   * JSON) kept its old content, so the old baseline still describes it; moving
+   * the baseline anyway let the next save overwrite the bytes it refused with
+   * no recovery copy (#2131).
+   */
+  const applyDiskContent = useCallback((content: string): boolean => {
+    let applied = true;
+    for (const listener of fileChangeListeners.current) {
+      const result: unknown = listener(content);
+      if (result === false) applied = false;
+    }
+    if (applied) diskBaselineRef.current = content;
+    return applied;
+  }, []);
   const [saveBlockedErrorType, setSaveBlockedErrorType] = useState<
     string | null
   >(null);
@@ -155,8 +190,14 @@ const CanvasFileCard: React.FC<CanvasCardRenderProps> = ({
         isDirty: () => dirtyRef.current,
         onBlockedChange: setSaveBlockedErrorType,
         save: async () => {
+          saveErrorRef.current = null;
           for (const listener of saveListeners.current) {
             await listener();
+          }
+          if (saveErrorRef.current !== null) {
+            const error = saveErrorRef.current;
+            saveErrorRef.current = null;
+            throw error;
           }
         },
       }),
@@ -175,6 +216,9 @@ const CanvasFileCard: React.FC<CanvasCardRenderProps> = ({
     }, CANVAS_CARD_AUTOSAVE_MS);
     return () => {
       clearInterval(interval);
+      // On unmount the layout cleanup below has already flushed, and the
+      // editor's content is gone by now.
+      if (unmountedRef.current) return;
       void autosave.flush("cooled");
     };
   }, [readOnly, autosave]);
@@ -184,12 +228,20 @@ const CanvasFileCard: React.FC<CanvasCardRenderProps> = ({
   // unmount, and none of them run the effect above when the card was already
   // warm -- a hot-to-warm flush that failed its one attempt would otherwise
   // never get a second.
-  useEffect(
-    () => () => {
+  //
+  // This must be a layout cleanup. Passive (`useEffect`) cleanups run after
+  // the whole subtree's class `componentWillUnmount`s, and Excalidraw's empties
+  // its scene there while its imperative API stays reachable -- a passive
+  // flush serialized `elements: []` over the drawing (#2131). Layout cleanups
+  // run parent-first during the same deletion pass, before any child tears
+  // down, and the flush pulls the content synchronously before its first await.
+  useLayoutEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
       void autosave.flush("unmounted");
-    },
-    [autosave]
-  );
+    };
+  }, [autosave]);
 
   // Stable per path, so warming/heating never rebuilds it -- the extension keeps
   // its scroll, selection, and view state across the transition.
@@ -207,13 +259,28 @@ const CanvasFileCard: React.FC<CanvasCardRenderProps> = ({
         };
       },
       subscribeToFileChanges(watched, callback) {
-        return store.sub(fileChangedOnDiskAtomFamily(watched), () => {
+        fileChangeListeners.current.add(callback);
+        const unsubscribe = store.sub(fileChangedOnDiskAtomFamily(watched), () => {
           readFileFromDisk(watched)
-            .then((content) => {
+            .then(async (content) => {
               // Save-echo dedup: the watcher fires on our own write, and
               // bouncing those bytes back through the extension resets its view.
               if (content === lastSavedRef.current) return;
-              callback(content);
+              if (content === diskBaselineRef.current) return;
+              if (dirtyRef.current) {
+                // Unsaved edits. Applying this would replace them and clear
+                // dirty, so save first: the write is checked against the old
+                // baseline, main refuses it and keeps the edits beside the
+                // file, and the conflict branch in `saveFile` shows the disk
+                // version. Disk wins, edits kept (#2131).
+                await autosave.flush("external-change");
+                // Still dirty: the save failed for another reason, or one was
+                // already in flight and will land in the conflict branch. The
+                // edits stay; do not drop them here.
+                if (dirtyRef.current) return;
+                if (content === diskBaselineRef.current) return;
+              }
+              applyDiskContent(content);
             })
             .catch((error: unknown) => {
               console.error(
@@ -223,8 +290,16 @@ const CanvasFileCard: React.FC<CanvasCardRenderProps> = ({
               );
             });
         });
+        return () => {
+          fileChangeListeners.current.delete(callback);
+          unsubscribe();
+        };
       },
-      readFile: readFileFromDisk,
+      async readFile(target) {
+        const content = await readFileFromDisk(target);
+        diskBaselineRef.current = content;
+        return content;
+      },
       async saveFile(target, content) {
         const text =
           typeof content === "string"
@@ -235,7 +310,43 @@ const CanvasFileCard: React.FC<CanvasCardRenderProps> = ({
         // latch key off. A card that quietly stops saving reads exactly like
         // one that is saving fine, so the blocked state gets a visible strip
         // rather than a log line nobody is looking at.
-        await writeFileToDisk(target, text);
+        let outcome;
+        try {
+          outcome = await writeFileToDisk(
+            target,
+            text,
+            diskBaselineRef.current ?? undefined
+          );
+        } catch (error) {
+          saveErrorRef.current = error;
+          throw error;
+        }
+        if (outcome.kind === "conflict-preserved") {
+          // Disk changed under the card (an agent or script rewrote it). Disk
+          // wins; the edits are in the recovery copy. Show the disk version
+          // now rather than retrying into the same conflict. A card that is
+          // unmounting has already unsubscribed, so this reaches nobody.
+          console.warn(
+            "[CanvasCard] file changed on disk; card edits saved to",
+            outcome.preservedContentPath
+          );
+          if (!applyDiskContent(outcome.diskContent)) {
+            // The disk version would not load (malformed), so the editor still
+            // holds the edits. Stay dirty and let the controller retry and
+            // then block with the conflict strip.
+            // Parked for the controller: useEditorLifecycle swallows this
+            // throw, and without the backoff every tick would save again and
+            // main would write another recovery copy.
+            const conflict = Object.assign(new Error("File changed on disk"), {
+              errorType: "conflict",
+            });
+            saveErrorRef.current = conflict;
+            throw conflict;
+          }
+          dirtyRef.current = false;
+          return;
+        }
+        diskBaselineRef.current = text;
         dirtyRef.current = false;
       },
       getReadOnly: () => readOnlyRef.current,
@@ -250,6 +361,9 @@ const CanvasFileCard: React.FC<CanvasCardRenderProps> = ({
       },
       onDirtyChange(next) {
         dirtyRef.current = next;
+        // A reload from disk clears dirty; a conflict latch from the edits it
+        // replaced no longer describes anything.
+        if (!next) autosave.reset();
       },
       subscribeToSaveRequests(callback) {
         saveListeners.current.add(callback);
@@ -258,7 +372,7 @@ const CanvasFileCard: React.FC<CanvasCardRenderProps> = ({
         };
       },
     });
-  }, [absolutePath, autosave]);
+  }, [absolutePath, autosave, applyDiskContent]);
 
   if (!absolutePath) {
     return (

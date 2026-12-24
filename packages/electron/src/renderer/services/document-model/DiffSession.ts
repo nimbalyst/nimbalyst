@@ -314,12 +314,16 @@ export class DiffSession {
     return this;
   }
 
-  completePartialResolve(input: { newBaseline: string; newTagId: string }): DiffSession {
+  completePartialResolve(input: { newBaseline: string; newTagId: string; approvedContent: string }): DiffSession {
     if (this._phase !== 'resolving-partial') {
       throw new Error(`DiffSession.completePartialResolve: invalid phase ${this._phase}`);
     }
     this._tagId = input.newTagId;
     this._baselineContent = input.newBaseline;
+    this._appliedContent = input.approvedContent;
+    this._appliedContentHash = hashContent(input.approvedContent);
+    // Invalidate exports and decisions captured before this group settled.
+    this._generation = ++nextDiffGeneration;
     this._phase = 'applied';
     return this;
   }

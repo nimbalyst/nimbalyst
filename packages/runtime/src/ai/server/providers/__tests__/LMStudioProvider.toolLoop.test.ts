@@ -127,6 +127,67 @@ describe('LMStudioProvider tool loop (#1951)', () => {
     expect(requestBody(fetchMock, 1).messages.at(-1)).toEqual(expect.objectContaining({ role: 'tool', tool_call_id: 'call_s' }));
   });
 
+  it('streams escaped backslashes, quotes and \\u escapes exactly, even when a fragment splits one', async () => {
+    const frag = (extra: Record<string, unknown>) => ({ choices: [{ delta: { tool_calls: [{ index: 0, ...extra }] } }] });
+    // The JSON a model sends: a real backslash before `n`, a \u escape, a quote.
+    const json = String.raw`{"position":"end","content":"Path C:\\new and \\nabla, dash \u2014, quote \" end"}`;
+    // Split inside the `\\` pair and inside the `\u2014` escape.
+    const cutA = json.indexOf(String.raw`C:\\`) + 3;
+    const cutB = json.indexOf(String.raw`\u20`) + 4;
+    fetchMock
+      .mockResolvedValueOnce(sseResponse([
+        frag({ id: 'call_s', type: 'function', function: { name: 'streamContent', arguments: json.slice(0, cutA) } }),
+        frag({ function: { arguments: json.slice(cutA, cutB) } }),
+        frag({ function: { arguments: json.slice(cutB) } }),
+        { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+      ]))
+      .mockResolvedValueOnce(textRound('written'));
+
+    const chunks = await collect(provider.sendMessage('write', undefined, 'session-1'));
+
+    const streamed = chunks.filter((c) => c.type === 'stream_edit_content').map((c) => c.content).join('');
+    expect(streamed).toBe(JSON.parse(json).content);
+  });
+
+  it('never streams half of an escaped emoji on its own', async () => {
+    const frag = (extra: Record<string, unknown>) => ({ choices: [{ delta: { tool_calls: [{ index: 0, ...extra }] } }] });
+    const json = String.raw`{"position":"end","content":"smile \ud83d\ude00 done"}`;
+    const cut = json.indexOf(String.raw`\ude00`);
+    fetchMock
+      .mockResolvedValueOnce(sseResponse([
+        frag({ id: 'call_s', type: 'function', function: { name: 'streamContent', arguments: json.slice(0, cut) } }),
+        frag({ function: { arguments: json.slice(cut) } }),
+        { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+      ]))
+      .mockResolvedValueOnce(textRound('written'));
+
+    const chunks = await collect(provider.sendMessage('write', undefined, 'session-1'));
+
+    const streamed = chunks.filter((c) => c.type === 'stream_edit_content').map((c) => c.content as string);
+    expect(streamed.join('')).toBe(JSON.parse(json).content);
+    // Every chunk is valid text on its own: no lone surrogate half.
+    for (const piece of streamed) expect(piece.isWellFormed()).toBe(true);
+  });
+
+  it('keeps text after an escaped high surrogate that has no low half', async () => {
+    const frag = (extra: Record<string, unknown>) => ({ choices: [{ delta: { tool_calls: [{ index: 0, ...extra }] } }] });
+    // A lone \ud83d followed by plain text: nothing completes it, so nothing may wait for it.
+    const json = String.raw`{"position":"end","content":"odd \ud83d tail"}`;
+    const cut = json.indexOf(' tail');
+    fetchMock
+      .mockResolvedValueOnce(sseResponse([
+        frag({ id: 'call_s', type: 'function', function: { name: 'streamContent', arguments: json.slice(0, cut + 2) } }),
+        frag({ function: { arguments: json.slice(cut + 2) } }),
+        { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+      ]))
+      .mockResolvedValueOnce(textRound('written'));
+
+    const chunks = await collect(provider.sendMessage('write', undefined, 'session-1'));
+
+    const streamed = chunks.filter((c) => c.type === 'stream_edit_content').map((c) => c.content as string);
+    expect(streamed.join('')).toBe(JSON.parse(json).content);
+  });
+
   it('has no round cap: keeps going until the model answers without tool calls', async () => {
     const rounds = 205;
     for (let i = 0; i < rounds; i++) {

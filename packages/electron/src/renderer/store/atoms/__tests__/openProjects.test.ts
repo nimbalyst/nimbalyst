@@ -266,6 +266,15 @@ describe('openProjects atoms', () => {
       unsub();
     });
 
+    // The active session atom is derived (it reads null while a remote host
+    // session is shown); its writer keeps the primitive's write type, so a
+    // functional update typechecks and applies.
+    it('activeSessionIdAtom takes a functional update, as the primitive it replaced did', () => {
+      jotaiStore.set(activeSessionIdAtom, 'session-a');
+      jotaiStore.set(activeSessionIdAtom, (previous) => `${previous}-next`);
+      expect(jotaiStore.get(activeSessionIdAtom)).toBe('session-a-next');
+    });
+
     it('also clears when activeWorkspacePathAtom flips back to null', () => {
       const unsub = attachWorkspaceSwitchCleanup(jotaiStore);
 

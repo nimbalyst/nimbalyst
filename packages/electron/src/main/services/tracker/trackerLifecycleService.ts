@@ -192,6 +192,9 @@ export async function defineNewTrackerType(
   const answer = await outcome.wait(options.outcomeTimeoutMs ?? TEAM_TYPE_OUTCOME_TIMEOUT_MS);
   if (!answer) return { type, scope, status: 'syncing' };
   if (answer.kind === 'settled' && answer.accepted) return { type, scope, status: 'created' };
+  // A dropped connection is not a refusal: the row stays queued and is sent
+  // again on reconnect, the same as a room that has not answered yet.
+  if (answer.kind === 'settled' && answer.code === 'closed') return { type, scope, status: 'syncing' };
   if (answer.kind === 'roomDefined' || answer.code === 'schemaExists') {
     await retireLostTrackerTypeCreation(workspacePath, type);
     throw new Error(`Someone else just created a type named "${type}". Pick another name.`);

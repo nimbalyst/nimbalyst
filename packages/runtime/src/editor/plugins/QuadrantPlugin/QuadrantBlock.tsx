@@ -6,7 +6,7 @@
  * double-clicking the grip clears both.
  */
 
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState, type JSX } from 'react';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { useLexicalEditable } from '@lexical/react/useLexicalEditable';
 import { $getNodeByKey, type NodeKey } from 'lexical';
@@ -21,6 +21,7 @@ import {
   setQuadrantFenceSize,
 } from './quadrantFence';
 import { $isQuadrantNode } from './QuadrantNodeCore';
+import { useFenceSourceDraft } from '../RunSheetPlugin/fenceSourceDraft';
 
 const clampHeight = (height: number) => Math.min(MAX_QUADRANT_HEIGHT, Math.max(MIN_QUADRANT_HEIGHT, Math.round(height)));
 
@@ -28,8 +29,6 @@ export function QuadrantBlock({ source, nodeKey }: { source: string; nodeKey: No
   const [editor] = useLexicalComposerContext();
   const editable = useLexicalEditable();
   const [isResizing, setIsResizing] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(source);
   // The chart's height while a drag is in flight; null otherwise.
   const [liveHeight, setLiveHeight] = useState<number | null>(null);
   const blockRef = useRef<HTMLDivElement | null>(null);
@@ -37,9 +36,25 @@ export function QuadrantBlock({ source, nodeKey }: { source: string; nodeKey: No
   // Block height minus chart height (padding, footer, open text), so a drag
   // of the block's edge maps to the chart's height.
   const chromeRef = useRef(0);
-  useEffect(() => {
-    if (!editing) setDraft(source);
-  }, [source, editing]);
+  // Every write derives from the node's body as it is in this editor update,
+  // never from the last rendered prop; `next` returns null to write nothing.
+  const updateNode = (next: (current: string) => string | null): boolean => {
+    let written = false;
+    editor.update(() => {
+      const node = $getNodeByKey(nodeKey);
+      if (!$isQuadrantNode(node)) return;
+      const value = next(node.getSource());
+      if (value === null) return;
+      written = true;
+      if (value !== node.getSource()) node.setSource(value);
+    });
+    return written;
+  };
+  // A body that changed under the open text is never overwritten on close:
+  // the draft is kept and the person picks which one stays.
+  const { editing, draft, setDraft, conflict, start, save, replace, discard } = useFenceSourceDraft(source, (next, expected) =>
+    updateNode((current) => (expected === null || current === expected ? next : null)),
+  );
   const parsed = useMemo(() => parseQuadrantFence(editing ? draft : source), [draft, editing, source]);
   const chartHeight = liveHeight ?? parsed.height ?? DEFAULT_QUADRANT_HEIGHT;
 
@@ -48,18 +63,6 @@ export function QuadrantBlock({ source, nodeKey }: { source: string; nodeKey: No
     const frame = frameRef.current;
     if (block && frame && !isResizing) chromeRef.current = block.offsetHeight - frame.offsetHeight;
   });
-
-  const writeSource = (next: string) => {
-    editor.update(() => {
-      const node = $getNodeByKey(nodeKey);
-      if ($isQuadrantNode(node)) node.setSource(next);
-    });
-  };
-
-  const save = () => {
-    setEditing(false);
-    if (draft !== source) writeSource(draft);
-  };
 
   const onResizeEnd = (width: number, height: number) => {
     setIsResizing(false);
@@ -76,7 +79,7 @@ export function QuadrantBlock({ source, nodeKey }: { source: string; nodeKey: No
     const size = { width: fill ? null : width, height: clampHeight(height - chromeRef.current) };
     // While the text is open the draft is what gets saved, so the size goes there.
     if (editing) setDraft(setQuadrantFenceSize(draft, size));
-    else writeSource(setQuadrantFenceSize(source, size));
+    else updateNode((current) => setQuadrantFenceSize(current, size));
   };
 
   const resetSize = () => {
@@ -86,7 +89,7 @@ export function QuadrantBlock({ source, nodeKey }: { source: string; nodeKey: No
       block.style.height = '';
     }
     if (editing) setDraft(setQuadrantFenceSize(draft, { width: null, height: null }));
-    else writeSource(setQuadrantFenceSize(source, { width: null, height: null }));
+    else updateNode((current) => setQuadrantFenceSize(current, { width: null, height: null }));
   };
 
   return (
@@ -105,12 +108,37 @@ export function QuadrantBlock({ source, nodeKey }: { source: string; nodeKey: No
             type="button"
             className="ml-auto cursor-pointer border-none bg-transparent p-0 text-[11px] text-nim-link hover:underline"
             data-testid="quadrant-block-edit"
-            onClick={() => (editing ? save() : setEditing(true))}
+            onClick={() => (editing ? save() : start())}
           >
             {editing ? 'Done' : 'Edit'}
           </button>
         ) : null}
       </div>
+      {conflict ? (
+        <div
+          className="quadrant-block-edit-conflict mt-1 flex flex-wrap items-center gap-3 rounded border border-nim bg-nim-tertiary px-2 py-1 text-[11px] text-nim-warning"
+          role="alert"
+          data-testid="quadrant-block-edit-conflict"
+        >
+          <span>This block changed while you were editing it. Your draft is kept.</span>
+          <button
+            type="button"
+            className="cursor-pointer border-none bg-transparent p-0 text-[11px] text-nim-link hover:underline"
+            onClick={replace}
+            data-testid="quadrant-block-edit-replace"
+          >
+            Replace with my edit
+          </button>
+          <button
+            type="button"
+            className="cursor-pointer border-none bg-transparent p-0 text-[11px] text-nim-link hover:underline"
+            onClick={discard}
+            data-testid="quadrant-block-edit-discard"
+          >
+            Discard my edit
+          </button>
+        </div>
+      ) : null}
       {editing ? (
         <textarea
           className="quadrant-block-source mt-1 min-h-[120px] w-full resize-y rounded border border-nim bg-nim-tertiary p-2 font-mono text-xs text-nim focus:border-[var(--nim-border-focus)] focus:outline-none"

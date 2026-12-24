@@ -8,7 +8,6 @@
   "styles": "dist/index.css",
   "apiVersion": "1.0.0",
   "defaultEnabled": true,
-  "requiresDeveloperMode": true,
   "permissions": {
     "filesystem": true
   },

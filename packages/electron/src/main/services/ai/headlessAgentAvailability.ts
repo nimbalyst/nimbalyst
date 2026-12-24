@@ -18,24 +18,18 @@
  * signed out, and enabling on mere presence puts an agent in the model picker
  * that fails on the user's first turn.
  *
- * Gemini is the exception, and deliberately so. Antigravity is a vendor app at
- * a fixed path rather than a CLI on PATH, and its sign-in state is not on disk:
- * the credential is in the macOS keychain (service `gemini`, account
- * `antigravity`). Reading it would raise a keychain prompt, and the only other
- * way to ask is to spawn the ~120MB language server — too heavy for an
- * enablement gate that runs on every model-list read. So Gemini is detected on
- * presence, and a signed-out user gets one clear error on their first turn
- * instead (`GeminiAntigravityProvider.NOT_SIGNED_IN_MESSAGE`). Note this is
- * only marginally weaker than the CLI probes, which also match sign-out
- * negatively and answer "yes" to anything they do not recognize.
+ * Gemini is detected on presence of the Antigravity CLI (`agy`) alone: a
+ * signed-out user gets one sign-in action
+ * on their first turn instead, and the settings panel shows the sign-in state
+ * from `agy login --status`. Presence-only keeps Gemini on by default for
+ * everyone who has agy installed.
  */
 
 import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { resolveAgyBinaryPath } from '@nimbalyst/runtime/ai/server/providers/geminiAntigravity/agyModels';
-import { AntigravityServerManager } from '@nimbalyst/runtime/ai/server/providers/geminiAntigravity/AntigravityServerManager';
+import { GeminiCodingAgentProvider } from '@nimbalyst/runtime/ai/server/providers/GeminiCodingAgentProvider';
 import { scrubProviderApiKeys } from '@nimbalyst/runtime/ai/server/providerApiKeyScrub';
 
 export type HeadlessAgentId = 'grok-build' | 'cursor-agent' | 'antigravity-gemini-agent';
@@ -63,8 +57,8 @@ interface CliProbeSpec {
 }
 
 /**
- * A vendor application at a fixed absolute path, with no probeable sign-in.
- * Presence of the binary is the whole signal. See the module header.
+ * An agent whose presence is the whole signal (Gemini's agy). See the module
+ * header.
  */
 interface VendorAppProbeSpec {
   kind: 'vendor-app';
@@ -91,16 +85,25 @@ const PROBE_SPECS: Readonly<Record<HeadlessAgentId, AgentProbeSpec>> = Object.fr
   },
   'antigravity-gemini-agent': {
     kind: 'vendor-app' as const,
-    resolvePath: enhancedPath => {
-      const desktop = AntigravityServerManager.binaryPath();
-      return fs.existsSync(desktop) ? desktop : resolveAgyBinaryPath({ enhancedPath }) ?? desktop;
-    },
+    resolvePath: () => GeminiCodingAgentProvider.cliPath() ?? '',
   },
 });
 
 export interface HeadlessAgentAvailability {
   installed: boolean;
+  /**
+   * Sign-in as the enablement gate reads it: only a positive answer enables
+   * the provider by default. A probe that failed or timed out reads false
+   * here, as it always has, so the default-on rule is unchanged.
+   */
   signedIn: boolean;
+  /**
+   * Sign-in as readiness surfaces read it. A probe that timed out or failed
+   * (offline, broken CLI) is 'unknown', never false: a wrong "signed out"
+   * steers people away from an agent that may work. Gemini is presence-only,
+   * so it is 'unknown' too.
+   */
+  signInState: true | false | 'unknown';
   /** Resolved executable, when found. */
   executablePath?: string;
 }
@@ -114,52 +117,83 @@ export interface HeadlessAgentAvailability {
  */
 export function decideAvailability(
   agent: HeadlessAgentId,
-  facts: { executablePath?: string; authOutput?: string; authFailed?: boolean },
+  facts: { executablePath?: string; authOutput?: string; authFailed?: boolean; exitCode?: number },
 ): HeadlessAgentAvailability {
   if (!facts.executablePath) {
-    return { installed: false, signedIn: false };
+    return { installed: false, signedIn: false, signInState: 'unknown' };
   }
   const spec = PROBE_SPECS[agent];
   if (spec.kind === 'vendor-app') {
-    // Presence is the only signal available without a keychain prompt or a
-    // server spawn. Reporting `signedIn: true` here is a statement about what
-    // can be known, not a claim to have checked.
-    return { installed: true, signedIn: true, executablePath: facts.executablePath };
+    // Presence is the whole signal (see the module header). Reporting
+    // `signedIn: true` here keeps the default-on rule, not a claim to have
+    // checked; readiness says 'unknown'.
+    return { installed: true, signedIn: true, signInState: 'unknown', executablePath: facts.executablePath };
   }
   if (facts.authFailed) {
-    // The CLI is there but would not run. Treat as unusable rather than
-    // guessing; a provider that errors on first use is worse than one absent.
-    return { installed: true, signedIn: false, executablePath: facts.executablePath };
+    // The CLI is there but would not run, or did not answer in time. The
+    // enablement gate treats that as unusable, as before; readiness says
+    // 'unknown' because a timeout or an offline machine proves nothing
+    // about sign-in.
+    return { installed: true, signedIn: false, signInState: 'unknown', executablePath: facts.executablePath };
   }
   const signedOut = spec.looksSignedOut.test(facts.authOutput ?? '');
+  if (signedOut) {
+    return { installed: true, signedIn: false, signInState: false, executablePath: facts.executablePath };
+  }
+  // A process that completed with a non-zero exit and no sign-out message
+  // proves nothing about sign-in, so readiness says 'unknown' (review V1-6).
+  // Enablement keeps its old reading: the CLI ran and did not say signed out.
+  const exitedCleanly = facts.exitCode === undefined || facts.exitCode === 0;
   return {
     installed: true,
-    signedIn: !signedOut,
+    signedIn: true,
+    signInState: exitedCleanly ? true : 'unknown',
     executablePath: facts.executablePath,
   };
 }
 
-function findExecutable(spec: AgentProbeSpec, pathValue: string | undefined): string | undefined {
-  if (spec.kind === 'vendor-app') {
-    try {
-      const resolved = spec.resolvePath(pathValue);
-      return fs.existsSync(resolved) ? resolved : undefined;
-    } catch {
-      return undefined;
+/**
+ * Executable file names to look for. On Windows a CLI is installed as a
+ * `.exe` (native installers) or a `.cmd` shim (npm), never as a bare name.
+ */
+export function executableCandidateNames(name: string, platform: NodeJS.Platform = process.platform): string[] {
+  return platform === 'win32' ? [`${name}.exe`, `${name}.cmd`] : [name];
+}
+
+/**
+ * File-only lookup of a CLI: home-relative install paths first, then PATH.
+ * No process is started, so this is safe at startup.
+ */
+export function findCliExecutable(
+  executableName: string,
+  homeRelativeInstallPaths: readonly string[],
+  pathValue: string | undefined,
+  options: { platform?: NodeJS.Platform; home?: string; exists?: (candidate: string) => boolean } = {},
+): string | undefined {
+  const platform = options.platform ?? process.platform;
+  const pathModule = platform === 'win32' ? path.win32 : path.posix;
+  const delimiter = platform === 'win32' ? ';' : ':';
+  const home = options.home ?? os.homedir();
+  const exists = options.exists ?? ((candidate: string) => fs.existsSync(candidate));
+  const candidates: string[] = [];
+  for (const relative of homeRelativeInstallPaths) {
+    const base = pathModule.join(home, ...relative.split('/'));
+    if (platform === 'win32') {
+      for (const name of executableCandidateNames(base, platform)) candidates.push(name);
+    } else {
+      candidates.push(base);
     }
   }
-  const home = os.homedir();
-  const candidates: string[] = [];
-  for (const relative of spec.homeRelativeInstallPaths) {
-    candidates.push(path.join(home, ...relative.split('/')));
-  }
-  for (const entry of (pathValue ?? '').split(path.delimiter)) {
+  for (const entry of (pathValue ?? '').split(delimiter)) {
     const trimmed = entry.trim().replace(/^"(.*)"$/, '$1');
-    if (trimmed) candidates.push(path.join(trimmed, spec.executableName));
+    if (!trimmed) continue;
+    for (const name of executableCandidateNames(executableName, platform)) {
+      candidates.push(pathModule.join(trimmed, name));
+    }
   }
   for (const candidate of candidates) {
     try {
-      if (fs.existsSync(candidate)) return candidate;
+      if (exists(candidate)) return candidate;
     } catch {
       // Unreadable path: keep looking.
     }
@@ -167,37 +201,91 @@ function findExecutable(spec: AgentProbeSpec, pathValue: string | undefined): st
   return undefined;
 }
 
+function findExecutable(spec: AgentProbeSpec, pathValue: string | undefined): string | undefined {
+  if (spec.kind === 'vendor-app') {
+    try {
+      const resolved = spec.resolvePath(pathValue);
+      return resolved && fs.existsSync(resolved) ? resolved : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return findCliExecutable(spec.executableName, spec.homeRelativeInstallPaths, pathValue);
+}
+
+/**
+ * Presence only, from the file system. Used at startup, before any process
+ * probe is allowed to run.
+ */
+export function detectHeadlessAgentInstalled(agent: HeadlessAgentId, enhancedPath?: string): string | undefined {
+  return findExecutable(PROBE_SPECS[agent], enhancedPath || process.env.PATH);
+}
+
 function runAuthProbe(
   executablePath: string,
   spec: CliProbeSpec,
   env: NodeJS.ProcessEnv,
-): Promise<{ authOutput?: string; authFailed?: boolean }> {
+): Promise<{ authOutput?: string; authFailed?: boolean; exitCode?: number }> {
   return new Promise((resolve) => {
     // An explicit callback rather than promisify: a `promisify.custom` on a
     // mocked child_process would bypass the spy at the test boundary.
     execFile(
       executablePath,
       [...spec.authArgs],
-      { timeout: 10_000, env, encoding: 'utf8' },
+      {
+        timeout: 10_000,
+        env,
+        encoding: 'utf8',
+        windowsHide: true,
+        // Node refuses to execFile a `.cmd` shim without a shell on Windows.
+        shell: process.platform === 'win32' && /\.cmd$/i.test(executablePath),
+      },
       (error, stdout, stderr) => {
         const combined = `${stdout ?? ''}\n${stderr ?? ''}`;
-        // A non-zero exit that still printed a recognizable sign-out message is
-        // a sign-out, not a broken CLI.
-        if (error && !combined.trim()) {
+        if (!error) {
+          resolve({ authOutput: combined, exitCode: 0 });
+          return;
+        }
+        // Only a process that ran to completion gives an authoritative answer.
+        // Killed (timeout), signalled, or never started (a string error code
+        // such as ENOENT) is a failed probe whatever it printed (review V1-6).
+        const exitCode = (error as { code?: unknown }).code;
+        const completed = typeof exitCode === 'number'
+          && !(error as { killed?: boolean }).killed
+          && !(error as { signal?: unknown }).signal;
+        if (!completed) {
           resolve({ authFailed: true });
           return;
         }
-        resolve({ authOutput: combined });
+        // A non-zero exit that printed a recognizable sign-out message is a
+        // sign-out, not a broken CLI.
+        resolve({ authOutput: combined, exitCode });
       },
     );
   });
 }
 
-const UNAVAILABLE: HeadlessAgentAvailability = Object.freeze({ installed: false, signedIn: false });
+const UNAVAILABLE: HeadlessAgentAvailability = Object.freeze({ installed: false, signedIn: false, signInState: 'unknown' as const });
 
 let cache: Partial<Record<HeadlessAgentId, HeadlessAgentAvailability>> = {};
 let inFlight: Promise<void> | null = null;
 let enhancedPathLoader: (() => string) | null = null;
+let processProbeGate: (() => Promise<void>) | null = null;
+let hasProbed = false;
+
+/**
+ * Hold process probes until the gate resolves. Agent readiness sets this to
+ * "the first window has been shown", so `grok models` and `cursor-agent
+ * status` never run on the startup path no matter who asks first.
+ */
+export function setHeadlessAgentProcessProbeGate(gate: (() => Promise<void>) | null): void {
+  processProbeGate = gate;
+}
+
+/** True once a probe run has completed, so readers can tell "not yet" from "no". */
+export function hasHeadlessAgentAvailabilityProbed(): boolean {
+  return hasProbed;
+}
 
 /**
  * Injected from main-process startup rather than imported.
@@ -242,6 +330,7 @@ export function refreshHeadlessAgentAvailability(
   const enhancedPath = enhancedPathOverride ?? safeLoadEnhancedPath();
 
   inFlight = (async () => {
+    if (processProbeGate) await processProbeGate();
     const env = scrubProviderApiKeys({ ...process.env, ...(enhancedPath ? { PATH: enhancedPath } : {}) });
     const next: Partial<Record<HeadlessAgentId, HeadlessAgentAvailability>> = {};
 
@@ -265,6 +354,7 @@ export function refreshHeadlessAgentAvailability(
     }));
 
     cache = next;
+    hasProbed = true;
   })().finally(() => {
     inFlight = null;
   });
@@ -281,9 +371,14 @@ function safeLoadEnhancedPath(): string | undefined {
 }
 
 export function __resetHeadlessAgentAvailabilityForTests(
-  seed?: Partial<Record<HeadlessAgentId, HeadlessAgentAvailability>>,
+  seed?: Partial<Record<HeadlessAgentId, Omit<HeadlessAgentAvailability, 'signInState'> & { signInState?: HeadlessAgentAvailability['signInState'] }>>,
 ): void {
-  cache = seed ?? {};
+  cache = {};
+  for (const [agent, value] of Object.entries(seed ?? {}) as Array<[HeadlessAgentId, NonNullable<typeof seed>[HeadlessAgentId]]>) {
+    if (value) cache[agent] = { ...value, signInState: value.signInState ?? value.signedIn };
+  }
   inFlight = null;
   enhancedPathLoader = null;
+  processProbeGate = null;
+  hasProbed = false;
 }

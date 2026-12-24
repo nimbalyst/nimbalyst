@@ -13,10 +13,14 @@ import {
   refreshSessionListAtom,
   sessionListWorkspaceAtom,
   sessionRegistryAtom,
+  sessionStoreAtom,
+  updateSessionStoreAtom,
   sessionChildrenAtom,
   sessionParentIdAtom,
 } from '../atoms/sessions';
-import { workstreamStateAtom } from '../atoms/workstreamState';
+import { dropWorkstreamResources, workstreamStateAtom } from '../atoms/workstreamState';
+import { MCP_APP_SESSIONS_ENDED, MCP_APP_TABS_CLOSE, parseMcpAppTabId } from '../../../shared/mcpAppDisplay';
+import { closeMcpAppTabsForSessions } from '../../services/mcpAppDisplays';
 import { sessionRefMapAtom, type SessionRefMeta } from '@nimbalyst/runtime/ui/AgentTranscript/session/sessionRefAtoms';
 
 // Track pending refresh to debounce rapid-fire events
@@ -29,6 +33,16 @@ const DEBOUNCE_MS = 150; // Debounce rapid refreshes within 150ms
  */
 export function initSessionListListeners(): () => void {
   const cleanups: Array<() => void> = [];
+
+  cleanups.push(window.electronAPI.on(MCP_APP_SESSIONS_ENDED, (ids: string[]) => {
+    const sessionIds = new Set(ids);
+    window.dispatchEvent(new CustomEvent(MCP_APP_TABS_CLOSE, { detail: sessionIds }));
+    dropWorkstreamResources(id => {
+      const call = parseMcpAppTabId(id);
+      return !!call && sessionIds.has(call.sessionId);
+    });
+    closeMcpAppTabsForSessions(sessionIds);
+  }));
 
   // Handle session list refresh requests (e.g., from mobile sync, session creation)
   const handleRefreshRequest = (data: { workspacePath: string; sessionId?: string }) => {
@@ -61,6 +75,17 @@ export function initSessionListListeners(): () => void {
   // Handle targeted session metadata updates (e.g., phase/tags from MCP tools)
   // Updates the registry entry directly without a full refresh
   const handleSessionUpdated = (sessionId: string, updates: Record<string, unknown>) => {
+    // Speed belongs to the open composer, not the session list.
+    const tier = updates.codexServiceTier;
+    if (tier === 'priority' || tier === 'default' || tier === null) {
+      const session = store.get(sessionStoreAtom(sessionId));
+      if (session) {
+        store.set(updateSessionStoreAtom, {
+          sessionId, updates: { metadata: { ...session.metadata, codexServiceTier: tier } },
+        });
+      }
+      if (Object.keys(updates).length === 1) return;
+    }
     // console.log('[sessionListListeners] session-updated received:', sessionId, updates);
     // Live-only drain state; it is not a registry field, so a list refresh cannot drop it.
     if (Array.isArray(updates.backgroundTasks)) {

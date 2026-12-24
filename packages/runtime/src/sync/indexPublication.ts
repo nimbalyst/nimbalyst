@@ -33,6 +33,8 @@ export interface IndexPatchWireProjection {
   lastReadAt?: number;
   /** Plaintext client metadata, captured before encryption. */
   clientMetadata?: Record<string, unknown>;
+  /** Top-level host-owned mark. Callers pass absent and false as the same value. */
+  transcriptSyncDisabled?: boolean;
 }
 
 /**
@@ -64,6 +66,7 @@ export function indexPatchSignature(projection: IndexPatchWireProjection): strin
     isExecuting: projection.isExecuting,
     lastReadAt: projection.lastReadAt,
     clientMetadata: projection.clientMetadata,
+    transcriptSyncDisabled: projection.transcriptSyncDisabled,
   });
 }
 

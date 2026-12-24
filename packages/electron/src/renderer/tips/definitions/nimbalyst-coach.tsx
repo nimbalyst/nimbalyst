@@ -17,6 +17,7 @@ import React from 'react';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { FEATURE_USAGE_KEYS } from '../../../shared/featureUsage';
 import type { TipDefinition } from '../types';
+import { TIP_BAND } from './bands';
 
 const CoachIcon = <MaterialSymbol icon="insights" size={16} />;
 
@@ -32,7 +33,7 @@ export const nimbalystCoachTip: TipDefinition = {
       (!context.hasBeenUsed(FEATURE_USAGE_KEYS.TRACKER_USED) ||
         !context.hasBeenUsed(FEATURE_USAGE_KEYS.WORKTREE_CREATED)),
     delay: 2500,
-    priority: 5,
+    priority: TIP_BAND.rotation,
   },
   content: {
     icon: CoachIcon,

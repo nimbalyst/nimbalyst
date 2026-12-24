@@ -39,7 +39,7 @@ export async function prepareHiddenCollabEditor(
       fileExtension,
       title: document.title,
       editorId: document.editorId ?? undefined,
-      findRegistration: (name) => findPageEditorRegistration(name, { documentType, editorId: document.editorId }),
+      findRegistration: (name) => findPageEditorRegistration(name, { documentType, editorId: document.editorId, fileExtension }),
     });
     if (availability.kind !== 'ready') {
       throw new Error(availability.kind === 'extension-missing'

@@ -17,7 +17,10 @@ class FakeSocket {
   close() { this.readyState = 3; }
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 const connectProvider = async () => {
   vi.stubGlobal('WebSocket', FakeSocket);
@@ -205,4 +208,101 @@ it('asks the manifest builder for a full rehash only on an explicit resync', asy
   await provider.resync('proj', { fullRehash: true });
   expect(builder.mock.calls.map(([opts]) => opts.fullRehash)).toEqual([false, false, true]);
   provider.disconnectAll();
+});
+
+it('ignores a retry token that arrives after the project disconnected and reconnected', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal('WebSocket', FakeSocket);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    let finish!: (jwt: PersonalJwt) => void;
+    const getJwt = vi.fn<() => Promise<PersonalJwt>>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue('new' as PersonalJwt);
+    const provider = new ProjectSyncProvider({
+      serverUrl: 'https://sync.test', orgId: 'org', personalMemberId: 'member' as PersonalMemberId,
+      encryptionKey: await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']),
+      getJwt,
+    });
+    const builder = async () => [];
+    await provider.connect('proj', builder);
+    await vi.advanceTimersByTimeAsync(2_000);
+    provider.disconnectAll();
+    await provider.connect('proj', builder);
+    const current = FakeSocket.last;
+    finish('stale' as PersonalJwt);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(FakeSocket.last).toBe(current);
+    expect(getJwt).toHaveBeenCalledTimes(3);
+    provider.disconnectAll();
+    expect(current.readyState).toBe(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('retries the connection on its own after one failed sign-in token fetch', async () => {
+  // No socket exists when the token fetch fails, so no close event can start
+  // the next attempt. Without its own retry the project stops syncing until
+  // the app restarts.
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal('WebSocket', FakeSocket);
+    const encryptionKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    const getJwt = vi.fn<() => Promise<PersonalJwt>>()
+      .mockRejectedValueOnce(new Error('token service unavailable'))
+      .mockResolvedValue('jwt' as PersonalJwt);
+    const provider = new ProjectSyncProvider({
+      serverUrl: 'https://sync.test',
+      orgId: 'org',
+      personalMemberId: 'member' as PersonalMemberId,
+      encryptionKey,
+      getJwt,
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const before = FakeSocket.last;
+
+    await provider.connect('proj', async () => []);
+    expect(getJwt).toHaveBeenCalledTimes(1);
+    expect(FakeSocket.last).toBe(before);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(getJwt).toHaveBeenCalledTimes(2);
+    expect(FakeSocket.last).not.toBe(before);
+    provider.disconnectAll();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('does not retry a failed token fetch for a project that was disconnected meanwhile', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal('WebSocket', FakeSocket);
+    const encryptionKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    let fail!: (err: Error) => void;
+    const getJwt = vi.fn<() => Promise<PersonalJwt>>()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
+      .mockResolvedValue('jwt' as PersonalJwt);
+    const provider = new ProjectSyncProvider({
+      serverUrl: 'https://sync.test',
+      orgId: 'org',
+      personalMemberId: 'member' as PersonalMemberId,
+      encryptionKey,
+      getJwt,
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const pending = provider.connect('proj', async () => []);
+    provider.disconnect('proj');
+    fail(new Error('token service unavailable'));
+    await pending;
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(getJwt).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });

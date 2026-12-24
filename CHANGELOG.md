@@ -10,6 +10,226 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- After 200 AI prompts, the tips in a new session can include a request to star Nimbalyst on GitHub, with a "No thanks" option that retires it.
+- Delegate tasks from one chosen orchestration project to selected target projects, follow up with the sessions it creates, and receive their final reports. Configure this in Settings > Project Permissions > Project Orchestration. Not available for OpenCode sessions.
+
+### Changed
+<!-- Changes to existing functionality go here -->
+- Remote hosts (alpha): a host's session list keeps its rows, status badges and titles current by itself while its group is shown. A new session the host has not made yet is listed in its group, with Send again once connected.
+- Remote hosts (alpha): a prompt to a host session now runs with the host's default effort and model unless you choose one in the composer. It previously sent effort "high" every time. The composer shows "Default" and the planning tag for Claude Code sessions.
+- Remote hosts (alpha): an older Nimbalyst no longer opens or rewrites a host's saved state written by a newer version. That host shows as unavailable there and can be removed.
+- Remote hosts (alpha): a host can have several folders. Add or remove a folder on the host's card in Settings > Remote hosts; each folder has its own group in the session list.
+
+### Fixed
+<!-- Bug fixes go here -->
+- Remote hosts (alpha): an answered question or plan card on a host session could show "Closed" for a moment before its result. It now goes from "Answer sent" to the result, except for an answer given from another device against a host installed before this change.
+- `/restart` resumes the session that requested it even if you switch sessions or leave Nimbalyst before it quits.
+- A link to a local video file, alone on its line, now plays inline in markdown documents instead of showing "This video cannot be played here".
+- YouTube embeds in packaged desktop builds now send the Referer the player requires, which addresses "Error 153".
+- Remote hosts (alpha): a Codex session just created on a remote host showed your prompt but not the agent's reply. The reply now appears.
+- An open markdown document keeps your edits when an extension loads or is turned on or off. Previously the editor could go back to the text from when the document was opened, and the next autosave wrote that over the file.
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.87.2] - 2026-12-22
+
+
+### Added
+<!-- New features go here -->
+- Remote hosts (alpha): Settings > Remote hosts shows Claude Code and Codex sessions from a machine you add over SSH, in the normal session view.
+- Agent host (alpha): `nimbalyst-node host` is built from a checkout (no installer yet) and has not been tested over SSH to a separate machine.
+
+### Changed
+<!-- Changes to existing functionality go here -->
+- Claude Opus 5.6 and Sonnet 5.6 are available in Claude Agent, Claude Code CLI, and Claude API sessions; Opus 5.6 is the Claude API default.
+- Sessions and defaults set to Opus or Sonnet run 5.6 from their next turn. Opus 5.5 and Sonnet 5.5 remain selectable.
+- Claude Agent and Claude Code CLI model lists now come from the Claude SDK bundled with Nimbalyst.
+
+### Fixed
+<!-- Bug fixes go here -->
+- Remote sandbox (alpha): Stop sent before a turn has started now keeps that turn from running.
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.87.1] - 2026-12-20
+
+
+### Added
+<!-- New features go here -->
+- Dashboards (alpha): on desktop, you can open `*.dashboard.html` files in an isolated preview. **Connect dashboard** lets you review prepared sources together and choose which fields to share once or on a schedule. **Refresh all** rereads all scheduled reports immediately. A source can name a Run Manager target that Refresh runs in the background before rereading its report. Editing a dashboard keeps its approved access, and the toolbar says it changed since approval
+- Extensions can show their own widget for their tool calls in the agent transcript, an extension tool can wait for you to answer in that widget, and a widget can send a message to its session
+- Extensions can add their own mode to the Agent mode right panel. It works with the session beside it and can send that session messages labelled as from the extension
+- Claude Code sessions show an MCP tool's app inside its tool card, with the tool's text result collapsed beneath it and the network sources it may reach listed in the card header. The app can call its own server's tools and send messages to the session, also after the agent has replied, can open in its own tab, can open http and https links in your browser, and follows the light or dark theme
+- Choose Fast or Standard for each Codex session on supported models, or leave it on Config to follow your Codex settings
+- Send into the running turn now works for text-only messages in Codex app-server sessions, with a warning and a copy of your text if delivery is uncertain
+- The Gemini usage popover shows weekly usage history for each quota group's weekly limit, recorded while Nimbalyst is running, as the Claude and Codex popovers do
+
+### Changed
+<!-- Changes to existing functionality go here -->
+- New Agent sessions start with the right pane open or closed as you last chose
+- Run Manager no longer requires developer mode
+- The Claude, Codex and Gemini usage popovers share one layout. Gemini's gutter ring and popover now show the time-elapsed pace marker and limit ratio, and each gutter tooltip lists every limit with its reset time
+
+### Fixed
+<!-- Bug fixes go here -->
+- An Agent card you collapse while its session is running stays collapsed as new messages arrive
+- Tool cards stay expanded when an earlier tool call is added to the same transcript group or Agent card
+- A transcript you have open keeps its rows in place when activity in other sessions fills the transcript cache
+- Claude Code replies from background and foreground subagents stay in their own transcript cards instead of interrupting the lead reply
+- Moving or renaming a project keeps its scheduled session wakeups and its queued tracker changes
+- If a move or rename fails, Nimbalyst restores records for each project or worktree folder that returns to its original location and warns you if recovery is incomplete
+- Installing a Claude Code plugin no longer erases the other installed plugins when their list file cannot be read
+- Dictating into the chat input no longer replaces words you typed earlier when you type in front of the dictated text
+- On Windows, turning an MCP server off for Claude Code takes effect in the Claude Code CLI and no longer hides the project's other servers
+- Voice mode no longer stays on, blocking dictation, when the connection drops after you switch to another session during a call
+- Links from a page to a teammate's tracker item stay in that item's Links and backlinks instead of disappearing
+- On iOS and Android, an OpenCode tool with a large output still shows its tool card, with the output shortened
+- A session's Files Edited list no longer goes empty when loading its file links fails
+- Files with accented or non-Latin names show their git status in the file tree
+- On the SQLite database, the AI edit diff compares against the real starting version of a file instead of a guessed one
+- After the GitHub Copilot CLI restarts between turns, Nimbalyst repeats its startup handshake with the new process
+- File pickers (@-mentions, Quick Open, the canvas card picker) show the results for the query you typed last, even when an earlier search answers later
+- Text an LM Studio or Claude (API key) agent writes into a document keeps its backslashes and special characters, instead of gaining stray line breaks or raw escape codes
+- Project file sync no longer deletes synced docs when the workspace folder or a linked folder is replaced at its path, when a file is evicted to an iCloud placeholder, or when a newer version from another device could not be written here
+- An agent's file search returns an empty result when nothing matches, instead of reporting an error
+- Committing a large selection of files on Windows no longer fails when the list of paths exceeds the command-line limit
+- The transcript no longer jumps back to a pending permission request when you scroll it back into view
+- File links in a meta-agent session's transcript open the file instead of doing nothing
+- Relative file links in a transcript, such as `docs/plan.md`, open the file
+- Answering a tool permission no longer brings back the session's waiting-for-input badge, and with two permissions open the badge stays on until both are answered
+- Looping status indicators animate in steps at about 10 frames per second and pause when the window is unfocused or minimized
+- Installing or removing a theme keeps the built-in themes available
+- Double-clicking a local image in the editor opens it in its default app
+- Project file sync retries when it temporarily can't get a sign-in token
+- Tracker type changes pending when the connection drops are sent again on reconnect
+- Stop cancels the active request in Claude chats using an API key
+- Tracker field edits, kanban card moves and archive actions that fail to save show an error with the reason, instead of appearing to do nothing
+- Changing model visibility or default effort in Settings skips a redundant model list refresh
+- Improved contrast for run sheet step and finding labels, progress markers, and decision text and controls, including the disabled Answer button.
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.87.0] - 2026-12-17
+
+
+### Added
+<!-- New features go here -->
+- Agent Mode now shows Changes, Review and Chat directly in the right pane, plus Files when tabs are on the right. With Planning enabled, Progress opens a shared checklist where you can see estimates for active steps, answer questions, correct a requirement or change priorities. The first sheet opens once in a visible pane still on the default Changes view. Agent edits to run sheets appear without approval in Progress and Files. Use the progress strip to jump to a step or open question. The orchestration skill respects projects that track tasks exclusively in Beads or another system.
+- In the iOS and Android apps, a session that belongs to an orchestrated effort with a synced run sheet has an Overview entry in its menu. It opens the run sheet with its steps, findings, ship state and questions; a question can be answered there, which syncs back like any other edit to the file, and nothing else in the sheet can be changed from the phone
+- Settings > Gemini and Gemini chats offer to install the Antigravity CLI, opening a terminal with Google's install command ready to run, and to sign in with `agy login`
+- Themes can set the desktop terminal’s font family, size, normal and bold weights, line height and letter spacing. Open terminals update when you switch themes.
+
+### Changed
+<!-- Changes to existing functionality go here -->
+- Electron updated from 45.4.1 to 45.7.0 for Chromium security fixes
+- Gemini runs only on the Antigravity CLI, including coordinator sessions and read- or write-scoped child sessions; the Gemini usage meter shows the CLI's weekly and 5-hour quota per model group
+
+### Fixed
+<!-- Bug fixes go here -->
+- During bursts of session activity, the desktop keeps its scheduled send time for iPhone Live Activity updates about sessions waiting on you
+- Keep All preserves your edits to Markdown, including new sections and changes to green text, even after you revert an earlier change
+- Sessions waiting on you show in orange in the macOS menu bar strip and the iPhone Live Activity
+- Codex sessions no longer show the same question twice in a row
+- A decision block written without an `id` shows the same id each time the document opens, and that id is the one saved when the block is answered; a numeric `id` is kept instead of being replaced
+- A 2x2 block left open in Edit no longer writes its older text over a change made to the block in the meantime; it keeps the draft and says the block changed
+- When an agent edits a Local wiki page that has unsaved typing, the page keeps the typing, saves a copy of it to document history and shows the file-changed notice, instead of replacing the typing with the agent's version
+- A Gemini session saved or spawned with an Antigravity desktop model id runs on the Antigravity CLI, instead of on the desktop server, which dropped every earlier turn from the conversation
+- A session chip copied from a transcript pastes as a session mention instead of its title and phase
+- Installed builds no longer open the Chrome DevTools debugging port, unless `NIMBALYST_CDP_PORT` is set.
+- Resetting or replacing a tracker type in a second project window asks for confirmation again, instead of deleting it unasked
+- A team tracker item that failed to save during sync is fetched again on the next connect, instead of staying missing on that device
+- A deleted team tracker item no longer comes back when an edit and the delete arrive close together
+- A team tracker edit the server refuses after an app restart is replaced with the team's version, instead of staying on that device
+- Shared documents show as synced again after the app reconnects on wake, and an edit waiting for the server is sent again
+- Closing a window with unsaved changes asks to save them again, and the macOS close button keeps its unsaved-changes dot
+
+### Removed
+<!-- Removed features go here -->
+- Gemini sessions on the Antigravity desktop language server, and the Google sign-in and account switcher in Settings > Gemini that served them
+
+## [0.86.4] - 2026-12-14
+
+
+### Added
+<!-- New features go here -->
+- In December and January, an empty session can show a tip that opens Year in Review, for people with at least 20 sessions who have not opened the report yet.
+
+### Changed
+<!-- Changes to existing functionality go here -->
+
+### Fixed
+<!-- Bug fixes go here -->
+- An agent passing an object under `customFields` to the tracker create or update tool now sets those fields one at a time; on update this no longer replaces the item's stored comments and other custom fields, and on both a status inside that object goes through the same checks as one passed directly
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.86.3] - 2026-12-13
+
+
+### Added
+<!-- New features go here -->
+- Start page for a window with no project: Open folder, New project, recent projects, detected agents and a tutorial link (Cmd+P).
+- Sign in to Claude from the start page, the composer and a transcript's sign-in prompt, without a terminal.
+- The composer and model picker say when the selected agent is not signed in; a new install with Claude signed out and Codex ready starts on Codex.
+- Actions menu offers "Review with <agent>" for each other installed agent, starting a background review session.
+- Mobile sync can cover All projects, including ones opened later; a new setup starts on All projects.
+- Agents can list the enabled AI models and spawn a session by model name.
+
+### Changed
+<!-- Changes to existing functionality go here -->
+- First run no longer asks for role or email; the start page preselects Developer mode and has an optional "How did you hear about Nimbalyst?".
+- Opening a folder for the first time shows a top-right trust notice instead of a blocking prompt.
+- A project with no saved layout opens in Agent mode, and an empty project opens a new session instead of a New Session button.
+- New installs default to Claude Opus instead of the explicit 1M-context Opus; an existing default is kept.
+- Tips revised: new installs get a tip in the first session, each empty session shows a different one, and the Teams tips are removed.
+- Project Settings opens on Appearance, and "Add this project to an organization" shows only to people already in an organization.
+- Mobile App settings moved to Settings > Application with a two-step setup (sign in, connect your phone).
+- Mobile sync uploads nothing until a phone or another signed-in computer has been seen on the account, then catches up.
+
+### Fixed
+<!-- Bug fixes go here -->
+- iPhone Live Activity lock screen card no longer cuts off its header; it shows two sessions and counts the rest in the footer.
+- iPhone Live Activity keeps a session that finished in the last 10 minutes on the card even if a window had focus.
+- iPhone Live Activity and the menu bar status strip show a renamed session's new name.
+- "Transcript not synced" marks reach the phone when projects are added to or removed from mobile sync (needs the updated sync server and phone apps).
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.86.2] - 2026-12-12
+
+
+### Added
+<!-- New features go here -->
+- In Agent Features settings, choose Manual child session reporting to receive only deliberate messages from child sessions. Automatic reporting stays on by default.
+
+### Changed
+<!-- Changes to existing functionality go here -->
+- Claude and Codex usage rings show how much of the current window has elapsed when reset timing is available.
+- Right-click a session in a workstream tab or the sidebar and choose **Remove from workstream** to move it to the project root (#1049).
+
+### Fixed
+<!-- Bug fixes go here -->
+- The New Worktree dialog no longer spends over a minute refreshing remote branches when the remote can't be reached; the fetch now gives up after 15 seconds and the dialog shows the local branches
+- Archiving a worktree shows a "Checking for unsaved work" notice when that check takes more than a second, instead of nothing happening on screen
+- Clicking an `@path` file mention in an agent reply now opens that file, instead of a path with the `@` that does not exist (#354).
+- Fix the Windows window and taskbar icon by loading the packaged ICO first and falling back to PNG assets.
+- Session search finds hyphenated names and keeps quoted phrases together when punctuation follows the closing quote (#2138).
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.86.1] - 2026-12-12
+
+
+### Added
+<!-- New features go here -->
+- Choose a model family in the picker or omit the version in an action or automation to follow the newest enabled version from that provider.
+- Agents can change phase, tags, archive and pin state for up to 500 sessions in one board-update call.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
@@ -19,6 +239,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Zooming a Project Canvas out no longer saves an empty drawing over a `.excalidraw` card's file. When a card or inline embed has unsaved edits and its file was changed by another program, the file on disk is kept and the edits are saved beside it as a `.nimbalyst-discarded-*` copy (#2131).
 
 ### Removed
 <!-- Removed features go here -->

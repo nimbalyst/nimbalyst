@@ -42,6 +42,10 @@ export interface SaveAttemptDeps {
   ): Promise<SaveAttemptResult | null>;
   /** Returns true to overwrite external changes, false to reload from disk. */
   confirmOverwrite(): Promise<boolean>;
+  /** For a shared document, preserve both versions before resolving a manual conflict. */
+  preserveConflict?(draft: string, disk: string): Promise<void>;
+  /** Recheck the captured editor and any new review after the confirmation dialog. */
+  canOverwrite?(): Promise<boolean>;
 }
 
 export interface SaveAttemptParams {
@@ -76,6 +80,25 @@ export async function resolveSaveAttempt(
 
     if (snapshotType === 'auto') {
       return { kind: 'autosave-conflict', diskContent, baseline: expectedDiskContent };
+    }
+
+    if (deps.preserveConflict) {
+      if (typeof result.diskContent !== 'string') {
+        return { kind: 'failed', errorType: 'unknown', baseline: expectedDiskContent };
+      }
+      await deps.preserveConflict(contentToSave, diskContent);
+      // Cancel must leave the attachment and its edits intact. Recheck against
+      // the version the person saw, in case another write arrived meanwhile.
+      if (!(await deps.confirmOverwrite()) || (deps.canOverwrite && !await deps.canOverwrite())) {
+        return { kind: 'autosave-conflict', diskContent, baseline: expectedDiskContent };
+      }
+      const retry = await deps.saveFile(contentToSave, filePath, diskContent, 'manual');
+      if (retry?.conflict) {
+        return { kind: 'autosave-conflict', diskContent: retry.diskContent ?? diskContent, baseline: expectedDiskContent };
+      }
+      return retry?.success
+        ? { kind: 'saved', result: retry, forced: true, baseline: contentToSave }
+        : { kind: 'failed', errorType: 'unknown', baseline: expectedDiskContent };
     }
 
     if (!(await deps.confirmOverwrite())) {

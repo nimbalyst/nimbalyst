@@ -4,7 +4,11 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { createPGLiteQueuedPromptsStore } from '../PGLiteQueuedPromptsStore';
+import { createPGLiteAgentMessagesStore } from '../PGLiteAgentMessagesStore';
 import { SQLiteDatabase } from '../../database/sqlite/SQLiteDatabase';
+import { attributeExtensionWidgetPrompt } from '@nimbalyst/runtime/ai/server/promptAttribution';
+import { projectRawMessagesToViewMessages } from '@nimbalyst/runtime/ai/server/transcript/projectRawMessages';
+import { beginSessionStop, sessionStopGeneration, stoppedSince } from '../ai/sessionStopGeneration';
 
 type DbStub = { query: <T = any>(sql: string, params?: any[]) => Promise<{ rows: T[] }> };
 
@@ -397,6 +401,95 @@ describe('PGLiteQueuedPromptsStore.cleanup', () => {
 });
 
 describe('PGLiteQueuedPromptsStore.create', () => {
+  it.each(['before insert', 'during insert', 'during promotion'] as const)('keeps app work out of the queue when revoked %s', async phase => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nim-app-admission-'));
+    const sqlite = new SQLiteDatabase({ dbDir: dir, schemaDir: path.resolve(__dirname, '..', '..', 'database', 'sqlite', 'schemas') });
+    const paused = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    const sessionId = `app-stop-${phase}`;
+    let current = true;
+    try {
+      await sqlite.initialize();
+      sqlite.getRawHandle()!.prepare('INSERT INTO ai_sessions(id, provider, title) VALUES (?, ?, ?)').run(sessionId, 'claude-code', 'App');
+      const store = createPGLiteQueuedPromptsStore({ query: async (sql, params) => {
+        const result = await sqlite.query(sql, params);
+        const barrier = phase === 'before insert' ? 'SELECT session_type' : phase === 'during insert'
+          ? 'INSERT INTO queued_prompts' : "UPDATE queued_prompts SET status = 'pending', error_message = NULL";
+        if (sql.startsWith(barrier)) {
+          reached.resolve();
+          await paused.promise;
+        }
+        return result as never;
+      } });
+      const generation = sessionStopGeneration(sessionId);
+      const queued = store.create({ id: 'app', sessionId, prompt: 'From app' }, () => {
+        if (!current || stoppedSince(sessionId, generation)) throw new Error('revoked app grant');
+      });
+      void queued.catch(() => {});
+      await reached.promise;
+      expect(await store.listPending(sessionId)).toEqual([]);
+      expect(await store.claim('app')).toBeNull();
+      if (phase === 'before insert') {
+        const endStop = beginSessionStop(sessionId);
+        await store.stopAllPendingForSession(sessionId);
+        endStop();
+      } else current = false;
+      paused.resolve();
+      await expect(queued).rejects.toThrow('revoked app grant');
+      expect(await store.listPending(sessionId)).toEqual([]);
+      expect(await store.claim('app')).toBeNull();
+      if (phase === 'before insert') expect(await store.get('app')).toBeNull();
+      else expect(await store.get('app')).toMatchObject({ status: 'stopped' });
+    } finally {
+      paused.resolve();
+      await sqlite.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('recovers widget authorship from the queued and delivered rows after reopening SQLite', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nim-queued-widget-'));
+    const options = { dbDir: tmp, schemaDir: path.resolve(__dirname, '..', '..', 'database', 'sqlite', 'schemas') };
+    const sqlite = new SQLiteDatabase(options);
+    const reopened = new SQLiteDatabase(options);
+    try {
+      await sqlite.initialize();
+      sqlite.getRawHandle()!.prepare(
+        "INSERT INTO ai_sessions(id, provider, title) VALUES ('target', 'claude-code', 'Target'), ('other', 'claude-code', 'Other')",
+      ).run();
+      const documentContext = { promptProvenance: {
+        actor: 'extension', origin: 'extension-widget', extensionId: 'com.test.colors', toolCallId: 'call-1', queuedPromptId: 'local-widget',
+      } } as const;
+      await createPGLiteQueuedPromptsStore(sqlite).create({
+        id: 'local-widget', sessionId: 'target', prompt: 'Selected blue', documentContext,
+      });
+      const delivered = { ...documentContext.promptProvenance, queuedPromptId: 'local-previous', toolCallId: 'call-0' };
+      await createPGLiteAgentMessagesStore(sqlite).create({
+        sessionId: 'target', source: 'claude-code', direction: 'input', createdAt: new Date(),
+        content: JSON.stringify({ prompt: attributeExtensionWidgetPrompt('Selected red', delivered) }),
+        metadata: { promptProvenance: delivered },
+      });
+      await sqlite.close();
+
+      await reopened.initialize();
+      const queue = createPGLiteQueuedPromptsStore(reopened);
+      expect(await queue.listPending('target')).toEqual([expect.objectContaining({ prompt: 'Selected blue', documentContext })]);
+      expect(await queue.listPending('other')).toEqual([]);
+      const raw = await createPGLiteAgentMessagesStore(reopened).list('target');
+      expect(raw[0]?.metadata?.promptProvenance).toEqual(delivered);
+      const history = await projectRawMessagesToViewMessages(
+        raw.map(row => ({ ...row, id: row.id!, createdAt: row.createdAt! })), 'claude-code',
+      );
+      expect(history).toEqual([expect.objectContaining({
+        text: 'Selected red', promptActor: 'extension', promptOrigin: 'extension-widget',
+        extensionWidget: { extensionId: 'com.test.colors', toolCallId: 'call-0' },
+      })]);
+    } finally {
+      await reopened.close();
+      await sqlite.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('refuses to queue a prompt for a workstream container, which has no agent to run it', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nim-queued-container-'));
     const sqlite = new SQLiteDatabase({ dbDir: tmp, schemaDir: path.resolve(__dirname, '..', '..', 'database', 'sqlite', 'schemas') });

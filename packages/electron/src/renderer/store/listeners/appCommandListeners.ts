@@ -38,8 +38,6 @@ import {
   showTrustToastRequestAtom,
   toggleAIChatPanelRequestAtom,
   toggleExpandedTabRequestAtom,
-  unifiedOnboardingRequestAtom,
-  windowsClaudeCodeWarningRequestAtom,
   type InstallProgressStage,
 } from '../atoms/appCommands';
 import { openSettingsCommandAtom } from '../atoms/settingsNavigation';
@@ -49,7 +47,6 @@ import type {
   SettingsScope,
 } from '../../components/Settings/settingsRoutes';
 
-let onboardingCounter = 0;
 let openNavigationDialogCounter = 0;
 let extensionMarketplaceCounter = 0;
 let setContentModeCounter = 0;
@@ -102,20 +99,6 @@ export function initAppCommandListeners(): () => void {
     store.set(fileSaveRequestAtom, (v) => v + 1);
   });
   if (typeof u3 === 'function') cleanups.push(u3);
-
-  const u4 = window.electronAPI?.on?.(
-    'show-unified-onboarding',
-    (options?: { forceNewUser?: boolean; forceExistingUser?: boolean }) => {
-      onboardingCounter += 1;
-      store.set(unifiedOnboardingRequestAtom, { version: onboardingCounter, options });
-    },
-  );
-  if (typeof u4 === 'function') cleanups.push(u4);
-
-  const u5 = window.electronAPI?.on?.('show-windows-claude-code-warning', () => {
-    store.set(windowsClaudeCodeWarningRequestAtom, (v) => v + 1);
-  });
-  if (typeof u5 === 'function') cleanups.push(u5);
 
   const u6 = window.electronAPI?.on?.('open-navigation-dialog', (dialogId: string) => {
     openNavigationDialogCounter += 1;

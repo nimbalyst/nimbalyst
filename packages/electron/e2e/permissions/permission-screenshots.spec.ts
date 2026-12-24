@@ -58,8 +58,8 @@ test.beforeEach(async () => {
   await page.waitForLoadState('domcontentloaded');
   await dismissAPIKeyDialog(page);
 
-  // Trust with smart permissions so we get permission dialogs
-  await trustWorkspaceSmartPermissions(page);
+  // "Ask every time" so tool calls raise permission dialogs
+  await trustWorkspaceSmartPermissions(page, workspaceDir);
 
   // Switch to agent mode
   await switchToAgentMode(page);

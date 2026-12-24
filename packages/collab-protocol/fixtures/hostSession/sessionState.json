@@ -1,0 +1,72 @@
+{
+  "type": "sessionState",
+  "state": {
+    "sessionId": "session-1",
+    "epoch": "m:2026-12-20 21:00:00",
+    "bootId": "boot_1",
+    "rev": 3,
+    "status": "waiting",
+    "turn": {
+      "promptId": "p-2",
+      "startedAt": 1797800000000
+    },
+    "queue": [
+      {
+        "promptId": "p-3",
+        "queuedAt": 1797800000050
+      }
+    ],
+    "queueTotal": 1,
+    "decisions": [
+      {
+        "decisionId": "toolu_1",
+        "kind": "askUserQuestion",
+        "title": "DB",
+        "promptId": "p-2",
+        "state": "open",
+        "openedAt": 1797800000060,
+        "bodyBytes": 98,
+        "renderable": true,
+        "declineAvailable": true,
+        "request": {
+          "questions": [
+            {
+              "question": "Which database?",
+              "header": "DB",
+              "options": [
+                {
+                  "label": "SQLite"
+                },
+                {
+                  "label": "Postgres"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "decisionId": "toolu_2",
+        "kind": "exitPlanMode",
+        "title": "Approve the plan",
+        "promptId": "p-2",
+        "state": "delivering",
+        "openedAt": 1797800000070,
+        "bodyBytes": 4096,
+        "renderable": false,
+        "needs": [
+          "decisionKind:exitPlanMode"
+        ],
+        "declineAvailable": true
+      }
+    ],
+    "lastTurn": {
+      "promptId": "request:create-1",
+      "outcome": "failed",
+      "endedAt": 1797799999000,
+      "errorCode": "providerError",
+      "error": "The provider exited."
+    },
+    "headSeq": 42
+  }
+}

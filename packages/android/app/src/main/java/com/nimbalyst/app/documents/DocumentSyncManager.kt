@@ -160,6 +160,13 @@ class DocumentSyncManager internal constructor(
     fun observeDocuments(projectId: String): Flow<List<DocumentSummary>> =
         _database.flatMapLatest { it?.documentsDao()?.observeSummaries(projectId) ?: flowOf(emptyList()) }
 
+    /** Summaries of the files under [directory] (a project-relative folder, no trailing slash), queried by path range. */
+    fun observeDocumentsUnder(projectId: String, directory: String): Flow<List<DocumentSummary>> {
+        val prefix = "$directory/"
+        val end = prefix.dropLast(1) + (prefix.last() + 1)
+        return _database.flatMapLatest { it?.documentsDao()?.observeSummariesInRange(projectId, prefix, end) ?: flowOf(emptyList()) }
+    }
+
     fun observeDocument(projectId: String, relativePath: String): Flow<SyncedDocument?> =
         _database.flatMapLatest { it?.documentsDao()?.observeDocumentByPath(projectId, relativePath) ?: flowOf(null) }
 

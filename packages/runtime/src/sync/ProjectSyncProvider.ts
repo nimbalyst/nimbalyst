@@ -208,7 +208,7 @@ export class ProjectSyncProvider {
   // Per-project manifest builder. Called on every (re)connect so the server
   // always diffs against *current* disk state, never a stale startup snapshot
   // (NIM-853, Layer 1).
-  private manifestProviders = new Map<string, ProjectSyncManifestBuilder>();
+  private manifestProviders = new Map<string, { getManifest: ProjectSyncManifestBuilder }>();
   private pendingPushes = new Map<string, PendingPush>(); // requestId -> pending ack
   // Whether the server behind a socket acks pushes, learned from its first
   // projectSyncResponse. Absent until then.
@@ -238,11 +238,18 @@ export class ProjectSyncProvider {
   async connect(projectId: string, getManifest: ProjectSyncManifestBuilder): Promise<void> {
     if (this.connections.has(projectId)) return;
 
-    // Remember the builder so reconnects re-announce fresh disk state.
-    this.manifestProviders.set(projectId, getManifest);
+    // A fresh identity also distinguishes reconnects that reuse the same builder.
+    const attempt = { getManifest };
+    this.manifestProviders.set(projectId, attempt);
+    const timer = this.reconnectTimers.get(projectId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.reconnectTimers.delete(projectId);
+    }
 
     try {
       const jwt = await this.config.getJwt();
+      if (this.manifestProviders.get(projectId) !== attempt) return;
       const roomId = `org:${this.config.orgId}:user:${this.config.personalMemberId}:project:${projectId}`;
       const wsBase = this.config.serverUrl
         .replace('https://', 'wss://')
@@ -263,7 +270,7 @@ export class ProjectSyncProvider {
         // Ordering preserved: sync request before replayed pushes.
         void (async () => {
           await this.sendFreshSyncRequest(projectId);
-          this.replayOfflineQueue(projectId);
+          if (this.connections.get(projectId) === ws) this.replayOfflineQueue(projectId);
         })();
       };
 
@@ -275,7 +282,7 @@ export class ProjectSyncProvider {
         this.connections.delete(projectId);
         this.settlePendingPushes(projectId);
         this.notifyStatus(projectId, false);
-        this.scheduleReconnect(projectId);
+        if (this.manifestProviders.get(projectId) === attempt) this.scheduleReconnect(projectId);
       };
 
       ws.onerror = () => {
@@ -283,6 +290,12 @@ export class ProjectSyncProvider {
       };
     } catch (err) {
       console.error(`[ProjectSync] Failed to connect project ${projectId}:`, err);
+      // No socket was created, so no close event will start the next attempt.
+      // Schedule it here, as DocumentSync does, unless the project was
+      // disconnected while the token fetch was in flight.
+      if (this.manifestProviders.get(projectId) === attempt && !this.reconnectTimers.has(projectId)) {
+        this.scheduleReconnect(projectId);
+      }
     }
   }
 
@@ -314,6 +327,7 @@ export class ProjectSyncProvider {
       clearTimeout(timer);
     }
     this.reconnectTimers.clear();
+    this.reconnectAttempts.clear();
     this.manifestProviders.clear();
     this.offlineQueues.clear();
   }
@@ -337,17 +351,17 @@ export class ProjectSyncProvider {
 
   /** Rebuild the manifest from current disk state and send the sync request. */
   private async sendFreshSyncRequest(projectId: string, fullRehash = false): Promise<void> {
-    const getManifest = this.manifestProviders.get(projectId);
-    if (!getManifest) return;
+    const attempt = this.manifestProviders.get(projectId);
+    if (!attempt) return;
     let manifest: ProjectSyncManifestFile[];
     try {
-      manifest = await getManifest({ fullRehash });
+      manifest = await attempt.getManifest({ fullRehash });
     } catch (err) {
       console.error(`[ProjectSync] Failed to build manifest for ${projectId}:`, err);
       return;
     }
     // The connection may have dropped while building the manifest.
-    if (this.connections.get(projectId)?.readyState !== WebSocket.OPEN) return;
+    if (this.manifestProviders.get(projectId) !== attempt || this.connections.get(projectId)?.readyState !== WebSocket.OPEN) return;
     this.sendSyncRequest(projectId, manifest);
   }
 
@@ -860,7 +874,7 @@ export class ProjectSyncProvider {
 
     const timer = setTimeout(() => {
       this.reconnectTimers.delete(projectId);
-      const getManifest = this.manifestProviders.get(projectId);
+      const getManifest = this.manifestProviders.get(projectId)?.getManifest;
       if (getManifest) {
         this.connect(projectId, getManifest);
       }

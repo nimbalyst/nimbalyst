@@ -30,6 +30,8 @@ data class IndexPageResponse(
     /** This mode has nothing more to send on this cursor. Not a statement about coverage. */
     val complete: Boolean,
     val resetRequired: Boolean? = null,
+    /** Desktop-to-server capability the phone never uses; declared so the wire shape stays pinned. */
+    val supportsTranscriptSyncBatch: Boolean? = null,
 )
 
 data class IndexChange(

@@ -75,6 +75,15 @@ export interface AgentCapabilities {
    * turn first (#1978). Absent means false: the composer queues instead.
    */
   midTurnInput?: boolean;
+
+  /**
+   * A steer is an RPC that can be accepted and then lose its reply. The host
+   * binds each one to the running host turn (`hostTurnId`), treats a failed
+   * or missing reply as uncertain delivery (the draft is kept and never
+   * retried), and sends no second steer while one is in flight. Absent means
+   * a failed steer sent nothing. Only meaningful with `midTurnInput`.
+   */
+  midTurnInputTurnBound?: boolean;
 }
 
 /**
@@ -142,6 +151,8 @@ export const BUILTIN_AGENT_CAPABILITIES: Readonly<Record<AIProviderType, AgentCa
     skills: true,
     compaction: 'rpc',
     contextReporting: 'context-window',
+    midTurnInput: true,
+    midTurnInputTurnBound: true,
   },
 
   // Codex ACP sends usage_update with both used and size. Copilot's ACP parser
@@ -188,20 +199,18 @@ export const BUILTIN_AGENT_CAPABILITIES: Readonly<Record<AIProviderType, AgentCa
     contextReporting: 'token-counts',
   },
 
-  // Antigravity's `GetModelResponse` returns `{ response }` and nothing else --
-  // no input/output counts, no context fill, no denominator. Measured against
-  // the live server, not inferred from a manifest. The account-level quota RPC
-  // reports a remaining *fraction* per model, which is a rate-limit signal
-  // rather than a context measurement, so it belongs in the usage chip and not
-  // here. There is likewise no command catalog and no compaction call.
-  // Native `agy/*` models run over `agy acp` instead and are narrowed in
-  // `agentCapabilitiesForProviderType`. Workspace and extension workflows are
-  // expanded by the host for both transports, so they need no flag here.
+  // Gemini runs on `agy acp`, which publishes its commands (builtins such as
+  // /goal and the skills it discovered) through ACP `available_commands_update`
+  // and services them as a leading `/name` prompt; skills arrive in that same
+  // list, so `skills` stays false. `/compact` is in the list but its ACP
+  // behavior has not been verified, so compaction stays unsupported. Turns
+  // report context fill against the window agy announces. Workspace and
+  // extension workflows are expanded by the host, so they need no flag here.
   'antigravity-gemini-agent': {
-    slashCommands: false,
+    slashCommands: true,
     skills: false,
     compaction: 'unsupported',
-    contextReporting: 'none',
+    contextReporting: 'context-window',
   },
 });
 
@@ -217,6 +226,34 @@ export function isAntigravityCliModel(model?: string | null): boolean {
 
 /** Effort suffixes `agy models` appends to a family id (`gemini-4-neon-xhigh`). */
 export const AGY_EFFORT_SUFFIX = /^(.+)-(low|medium|high|xhigh)$/;
+
+const AGY_MODEL_PREFIX = 'antigravity-gemini-agent:agy/';
+
+/**
+ * The agy model a desktop language-server id stands for, given the agy ids
+ * this install offers. Both catalogs list the same `gemini-*` keys, so
+ * `gemini-4-neon-high` is agy's `gemini-4-neon` family at `high`; the desktop
+ * default (`flash-auto`) is agy's default. Undefined for an `agy/*` id and for
+ * a desktop key agy does not list.
+ *
+ * The desktop language-server path was removed; sessions saved or spawned
+ * with one of its ids run on agy instead.
+ */
+export function agyModelForDesktopId(
+  modelId: string | null | undefined,
+  offeredAgyIds: readonly string[],
+): { model: string; effortLevel?: 'low' | 'medium' | 'high' | 'xhigh' } | undefined {
+  const key = (modelId ?? '').replace(/^antigravity-gemini-agent:/, '');
+  if (!key || key.startsWith('agy/')) return undefined;
+  const offered = new Set(offeredAgyIds);
+  if (key === 'flash-auto') return offered.has(`${AGY_MODEL_PREFIX}default`) ? { model: `${AGY_MODEL_PREFIX}default` } : undefined;
+  if (offered.has(AGY_MODEL_PREFIX + key)) return { model: AGY_MODEL_PREFIX + key };
+  const suffix = AGY_EFFORT_SUFFIX.exec(key);
+  if (suffix && offered.has(AGY_MODEL_PREFIX + suffix[1])) {
+    return { model: AGY_MODEL_PREFIX + suffix[1], effortLevel: suffix[2] as 'low' | 'medium' | 'high' | 'xhigh' };
+  }
+  return undefined;
+}
 
 /**
  * The effort a saved combined agy id carries (`agy/gemini-4-neon-high` ->
@@ -241,15 +278,7 @@ export function agyEffortFamilyModelId(modelId?: string | null): string | undefi
   return level ? modelId!.slice(0, -(level.length + 1)) : undefined;
 }
 
-export function agentCapabilitiesForProviderType(providerType?: string | null, model?: string | null): AgentCapabilities {
-  if (providerType === 'antigravity-gemini-agent' && isAntigravityCliModel(model)) {
-    // `agy acp` publishes its commands (builtins such as /goal and the skills
-    // it discovered) through ACP `available_commands_update` and services
-    // them as a leading `/name` prompt; skills arrive in that same list, so
-    // `skills` stays false. `/compact` is in the list but its ACP behavior has
-    // not been verified, so compaction stays unsupported.
-    return { ...BUILTIN_AGENT_CAPABILITIES[providerType], slashCommands: true, contextReporting: 'context-window' };
-  }
+export function agentCapabilitiesForProviderType(providerType?: string | null, _model?: string | null): AgentCapabilities {
   if (!providerType) {
     return NO_AGENT_CAPABILITIES;
   }

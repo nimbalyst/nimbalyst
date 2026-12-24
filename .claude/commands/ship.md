@@ -15,6 +15,7 @@ Arguments: `$ARGUMENTS`. Area names limit the run (`collab`, `npm`, `plugins`, `
 | collab | collabv3-metrics | nimbalyst-collabv3-metrics.pages.dev | same | same |
 | npm | `@nimbalyst/cli` + `@nimbalyst/wiki-web` | npm, via `publish-cli.yml` | `node scripts/npm-publish-status.mjs` | [/publish-npm](./publish-npm.md) `cli` |
 | npm | `@nimbalyst/extension-sdk` | npm, via `publish-extension-sdk.yml` | same | [/publish-npm](./publish-npm.md) `sdk` |
+| npm | `@nimbalyst/agent-host` (`nimbalyst-node`) | npm, via `publish-node.yml` | same | [/publish-npm](./publish-npm.md) `host` |
 | plugins / wiki | `nimbalyst-wiki` for Claude Code and Codex | `nimbalyst/nimbalyst-wiki`; the `nimbalyst` marketplace points to this mirror | `node scripts/wiki-mirror-status.mjs` | step 4 below |
 | plugins / wiki | `nimbalyst-wiki-team` add-on for Claude Code and Codex | `nimbalyst/nimbalyst-wiki`, under `nimbalyst-wiki-team/` | same (released with the wiki plugin) | step 4 below |
 | marketplace | Marketplace Worker | extensions.nimbalyst.com | `node packages/marketplace/scripts/worker-status.mjs` | step 5 below |

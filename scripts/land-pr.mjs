@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Deterministic landing of a reviewed contributor PR into local main.
 //
-//   node scripts/land-pr.mjs <PR#> [--dry-run | --verify]
+//   node scripts/land-pr.mjs <PR#> [--dry-run | --verify] [--allow-main-merges]
 //
 // What it does, in order, stopping at the first failure:
 //   1. Reads the PR from GitHub (state, head SHA, base branch, changed-file count).
@@ -11,6 +11,9 @@
 //   4. Fast-forwards main to origin/main when it is behind; refuses if diverged.
 //   5. Refuses if any commit the PR brings in is itself a merge (the contributor
 //      merged main into their branch; GitHub shows that as a huge diff).
+//      With --allow-main-merges, a merge is accepted when it joins the PR's own
+//      line with commits already on origin/main, so it brings nothing new into
+//      main's history. A merge of another unlanded line is still refused.
 //   6. Previews the merge: the files between merge-base and PR head must not
 //      exceed the PR's own changed-file count by more than LANDING_FILE_MARGIN
 //      and must not include forbidden paths.
@@ -40,7 +43,7 @@ export function parseArgs(argv) {
   const raw = positional[0];
   const match = raw && /(?:^|\/pull\/)(\d+)(?:$|\/)/.exec(raw.trim());
   const prNumber = match ? Number(match[1]) : undefined;
-  return { prNumber, dryRun: flags.has('--dry-run'), verify: flags.has('--verify') };
+  return { prNumber, dryRun: flags.has('--dry-run'), verify: flags.has('--verify'), allowMainMerges: flags.has('--allow-main-merges') };
 }
 
 /** Pure merge-preview decision, so the file-count policy is testable without git. */
@@ -115,9 +118,9 @@ export function verifyMergeShape({ git, prHead, changedFiles, previousTip }) {
  * bare remote with a fabricated PR record. Returns a summary; throws
  * LandingError with an actionable message on any refusal.
  */
-export function landPr({ prNumber, cwd = process.cwd(), env = process.env, gh = defaultGh, dryRun = false, verify = false, log = console.log }) {
+export function landPr({ prNumber, cwd = process.cwd(), env = process.env, gh = defaultGh, dryRun = false, verify = false, allowMainMerges = false, log = console.log }) {
   if (!Number.isInteger(prNumber) || prNumber <= 0) {
-    throw new LandingError('usage: node scripts/land-pr.mjs <PR number or URL> [--dry-run | --verify]');
+    throw new LandingError('usage: node scripts/land-pr.mjs <PR number or URL> [--dry-run | --verify] [--allow-main-merges]');
   }
   const git = makeGit(cwd, env);
   const say = (message) => log(`[land-pr] ${message}`);
@@ -197,12 +200,31 @@ export function landPr({ prNumber, cwd = process.cwd(), env = process.env, gh = 
   // into main's history.
   const prCommits = git(['rev-list', '--parents', `${previousTip}..${prHead}`]).stdout.trim().split('\n').filter(Boolean)
     .map((line) => line.split(/\s+/));
-  const mergesInPr = prCommits.filter((fields) => fields.length > 2).map((fields) => fields[0]);
+  const mergesInPr = prCommits.filter((fields) => fields.length > 2);
   if (mergesInPr.length > 0) {
-    throw new LandingError(
-      `the PR contains merge commits (${mergesInPr.map((sha) => sha.slice(0, 9)).join(', ')}). ` +
-      'Ask the contributor to rebase onto main, or land only the non-merge commits by hand after the maintainer decides.',
-    );
+    const shas = mergesInPr.map(([sha]) => sha.slice(0, 9)).join(', ');
+    if (!allowMainMerges) {
+      throw new LandingError(
+        `the PR contains merge commits (${shas}). If they only merge main into the branch, the maintainer can ` +
+        'rerun with --allow-main-merges; otherwise ask the contributor to rebase onto main.',
+      );
+    }
+    // Every parent outside the PR's own commits must already be on origin/main,
+    // and each merge must have such a parent: a merge of main into the branch,
+    // never a merge of some other unlanded branch.
+    const prShas = new Set(prCommits.map(([sha]) => sha));
+    for (const [sha, ...parents] of mergesInPr) {
+      const outside = parents.filter((parent) => !prShas.has(parent));
+      const offMain = outside.filter((parent) =>
+        git(['merge-base', '--is-ancestor', parent, originMain], { allowFailure: true }).status !== 0);
+      if (outside.length === 0 || offMain.length > 0) {
+        throw new LandingError(
+          `merge commit ${sha.slice(0, 9)} does not merge origin/${REQUIRED_BASE_BRANCH} into the branch; ` +
+          '--allow-main-merges only accepts merges whose other parents are already on main.',
+        );
+      }
+    }
+    say(`Accepting ${mergesInPr.length} merge(s) of main into the branch (${shas}) under --allow-main-merges.`);
   }
 
   const previewPaths = splitNul(git(['diff', '--name-only', '-z', mergeBase, prHead]).stdout);
@@ -243,9 +265,9 @@ export function landPr({ prNumber, cwd = process.cwd(), env = process.env, gh = 
 }
 
 function main() {
-  const { prNumber, dryRun, verify } = parseArgs(process.argv.slice(2));
+  const { prNumber, dryRun, verify, allowMainMerges } = parseArgs(process.argv.slice(2));
   try {
-    landPr({ prNumber, dryRun, verify });
+    landPr({ prNumber, dryRun, verify, allowMainMerges });
   } catch (error) {
     if (error instanceof LandingError) {
       console.error(`[land-pr] ERROR: ${error.message}`);

@@ -151,7 +151,7 @@ export const SharedLinksPanel: React.FC = () => {
             Sign in to share files and sessions.
           </p>
           <p className="text-[0.75rem] text-[var(--nim-text-faint)]">
-            Go to Account & Sync to set up your account.
+            Sign in on the Accounts page.
           </p>
         </div>
       )}

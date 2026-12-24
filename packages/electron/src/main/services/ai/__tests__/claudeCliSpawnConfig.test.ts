@@ -1,5 +1,17 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { buildClaudeCliSpawnConfig, resolveClaudeCliModelArg } from '../claudeCliSpawnConfig';
+import { resetClaudeAgentModelCatalog, setClaudeAgentModelCatalog } from '@nimbalyst/runtime/ai/claudeAgentModelCatalog';
+
+// The aliases as Agent SDK 0.3.336 resolves them (`supportedModels()`).
+beforeEach(() => {
+  setClaudeAgentModelCatalog([
+    { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5' },
+    { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5' },
+    { value: 'fable', resolvedModel: 'claude-fable-5-2', displayName: 'Fable 5.2' },
+    { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku 5.5' },
+  ]);
+});
+afterEach(() => resetClaudeAgentModelCatalog());
 
 /**
  * Spawn-config builder for the genuine `claude` CLI on the subscription
@@ -519,6 +531,17 @@ describe('resolveClaudeCliModelArg', () => {
     expect(resolveClaudeCliModelArg('opus')).toBe('claude-opus-5-5');
     expect(resolveClaudeCliModelArg('opus-1m')).toBe('claude-opus-5-5[1m]');
     expect(resolveClaudeCliModelArg('SONNET')).toBe('claude-sonnet-5-5');
+  });
+
+  it('sends the static pin for an alias before the SDK model list has loaded', () => {
+    resetClaudeAgentModelCatalog();
+    // The user's own `claude` may resolve `opus` to another release; the picker
+    // labels the static row Opus 5.6, so that is what the CLI is told to run.
+    expect(resolveClaudeCliModelArg('claude-code-cli:opus')).toBe('claude-opus-5-6');
+    expect(resolveClaudeCliModelArg('claude-code-cli:opus-1m')).toBe('claude-opus-5-6[1m]');
+    expect(resolveClaudeCliModelArg('claude-code-cli:sonnet')).toBe('claude-sonnet-5-6');
+    expect(resolveClaudeCliModelArg('claude-code-cli:opus-5-5')).toBe('claude-opus-5-5');
+    expect(resolveClaudeCliModelArg('claude-code-cli:sonnet-5-5')).toBe('claude-sonnet-5-5');
   });
 
   it('passes an unrecognized bare model name through unchanged (CLI accepts full model names)', () => {

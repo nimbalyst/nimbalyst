@@ -43,9 +43,12 @@ interface ExtensionModule {
   hostComponents?: Record<string, React.ComponentType>;
 
   panels?: Record<string, PanelExport>;
+  agentPanels?: Record<string, React.ComponentType<AgentPanelProps>>;
   settingsPanel?: Record<string, React.ComponentType<SettingsPanelProps>>;
 }
 ```
+
+On unload, the host awaits `deactivate()` for at most 5 seconds before disposing the extension's subscriptions and other resources.
 
 ### Editor and Transcript Contribution Points
 
@@ -309,8 +312,15 @@ interface EditorHost {
 
   getConfig?<T>(key: string, defaultValue?: T): T;
   registerMenuItems(items: EditorMenuItem[]): void;
+
+  // Desktop dashboard tabs only (*.dashboard.html)
+  mountDashboardView?(container: HTMLElement, options: DashboardViewOptions): DashboardViewHandle;
 }
 ```
+
+`mountDashboardView(container, { title })` mounts the current desktop dashboard file in a host-owned frame with an opaque origin. The optional `title` labels the frame for accessibility. Await the returned handle's `ready` promise to detect a refused mount. Call `dispose()` on unmount. Reusing the same container replaces its previous view. Hosts without this capability show source or a placeholder.
+
+The frame runs inline scripts with network access, navigation, popups, forms, downloads, nested frames, workers and dynamic evaluation disabled. The page can call `window.nimbalystDashboard.read(alias)` for a snapshot or `window.nimbalystDashboard.subscribe(alias, callback)` for updates. The second call returns an unsubscribe function. A page without access receives `{ status: "unavailable" }`. The user chooses reports and fields in the host toolbar. Refresh rereads those files without launching a collector.
 
 Supporting editor types:
 
@@ -346,12 +356,55 @@ interface ExtensionAITool {
   editorFilePatterns?: string[];
   access?: ExtensionAIToolAccess;
   readOnly?: boolean; // deprecated alias for editor-read compatibility
+  transcriptWidget?: React.ComponentType<ExtensionToolWidgetProps>;
+  interactive?: boolean | { timeoutMs?: number };
   handler: (
     params: Record<string, unknown>,
     context: AIToolContext
   ) => Promise<ExtensionToolResult>;
 }
 ```
+
+### Transcript widgets
+
+Set `transcriptWidget` on a renderer tool exported in `aiTools`. The component replaces that tool's default card in desktop transcripts. For example, `reports.summary` from `com.example.reports` is registered as `mcp__nimbalyst-reports__reports_summary`. Disabling or reloading the extension clears its widget registration. If a widget crashes while rendering, the transcript displays the default card.
+
+Use your extension's short name as the prefix for explicit dotted tool names, such as `reports.summary` for `com.example.reports`. The host uses the default card when several tools share a sanitized dispatch name. Some MCP dispatch paths resolve that name without the server prefix.
+
+```tsx
+import type { ExtensionAITool, ExtensionToolWidgetProps } from '@nimbalyst/extension-sdk';
+
+function SummaryWidget({ toolCall, isExpanded, onToggle }: ExtensionToolWidgetProps) {
+  return (
+    <div>
+      <button type="button" aria-expanded={isExpanded} onClick={onToggle}>
+        Summary
+      </button>
+      {isExpanded && <pre>{toolCall.result ?? toolCall.status}</pre>}
+    </div>
+  );
+}
+
+export const aiTools: ExtensionAITool[] = [{
+  name: 'reports.summary',
+  description: 'Return a short report summary',
+  access: { kind: 'filesystem' },
+  transcriptWidget: SummaryWidget,
+  handler: async () => ({ success: true, message: 'Report summary' }),
+}];
+```
+
+`ExtensionToolWidgetProps` includes `toolCall` (ID, arguments, status, optional result text and error flag), `sessionId`, `workspacePath`, `isLive`, `isExpanded`, `onToggle` and `host`. `isLive` identifies the current, still-running call in its execution window. Inherited calls keep the history card. Rows can unmount as the transcript scrolls. The `status` union can gain new values.
+
+`ExtensionToolWidgetHost.openFile(path)` and `sendMessage(text)` work on finished cards. `sendMessage` returns `Promise<{ queuedPromptId: string }>` and queues the text for the session that rendered the widget. It follows the same delivery order and timing as a composer prompt. The queue, transcript and model identify the extension widget as the sender. Ownership follows the persisted tool call across transcript reloads and card unmounts. The call rejects if the extension has been disabled.
+
+### Interactive tools
+
+Renderer tools that declare `interactive: true` and `transcriptWidget` can pause an agent for the user's response. `interactive` defaults to `false`. The handler runs with the usual 30-second deadline and must return `{ success: true, ... }` to start a wait. That result becomes `toolCall.presented`. Use plain JSON data. Object properties with an `undefined` value are omitted, and `undefined` array elements become `null`, as in JSON serialization. A failed handler returns a tool error. The widget receives `host.submit(value)` and `host.cancel(reason?)` while it has an answerable call. Both methods reject if the host no longer accepts answers for that call. The call reports `awaiting-input` in the owning window and `cancelled` when the wait ends in cancellation. The transcript offers Cancel if the widget cannot render or is out of view.
+
+`submit` accepts plain JSON values up to 64 KiB encoded as UTF-8. A malformed or oversized value rejects the promise and leaves the call open. A successful submission becomes the tool result. `cancel` returns `{ cancelled: true, reason? }` with a cancellation flag in the MCP structured result and `isError: false`. A wait has no host deadline unless you specify a positive safe integer `timeoutMs`, measured from presentation. A deadline returns a cancellation with reason `"timeout"`.
+
+Both the handler result and the response are persisted in the desktop transcript. An app restart cancels outstanding waits. Desktop Claude Code, Claude Code CLI, Codex, and Gemini proxy sessions support interactive extension tools. Codex needs provider call metadata from its MCP client. OpenCode shows the ordinary result card because it shares one MCP endpoint per workspace. Start a new session once the renderer has registered the extension tools to get the long client timeout. This also applies to sessions started by automation during app launch.
 
 ```ts
 type ExtensionAIToolAccess =
@@ -541,6 +594,7 @@ interface ExtensionContributions {
   configuration?: ExtensionConfigurationContribution;
   claudePlugin?: ClaudePluginContribution;
   panels?: PanelContribution[];
+  agentPanels?: AgentPanelContribution[];
   settingsPanel?: SettingsPanelContribution;
   settingsRoutes?: SettingsRouteContribution[];
   documentHeaders?: DocumentHeaderContribution[];
@@ -548,6 +602,39 @@ interface ExtensionContributions {
   backendModules?: BackendModuleContribution[];
 }
 ```
+
+### Agent right-panel modes
+
+Declare `contributions.agentPanels` to add a mode to the desktop Agent right panel. The panel's `id` identifies the saved mode, and `component` names a component in the renderer module's `agentPanels` export.
+
+```json
+{
+  "contributions": {
+    "agentPanels": [
+      { "id": "inspector", "title": "Inspector", "icon": "dashboard", "component": "InspectorPanel" }
+    ]
+  }
+}
+```
+
+```tsx
+import type { AgentPanelProps } from '@nimbalyst/extension-sdk';
+
+function InspectorPanel({ sessionId, host }: AgentPanelProps) {
+  return <button onClick={() => void host.sendMessage(`Inspect session ${sessionId}`).catch(console.error)}>
+    Inspect this session
+  </button>;
+}
+
+export const agentPanels = { InspectorPanel };
+```
+
+- `AgentPanelProps.sessionId` identifies the session beside the panel. `workspacePath` always identifies the project root, including for a session running in a worktree.
+- The panel remounts when the adjacent session changes. Switching away from the mode or hiding the pane unmounts it. An old host stops working when its panel unmounts. Persist component state yourself if it should survive a remount.
+- With no session selected, the right panel shows “Select a session to open this panel.” The component mounts when a session is selected.
+- `host.sendMessage(text)` queues text for the bound session and returns `{ queuedPromptId }`. The model receives `[Nimbalyst: Message from extension "<id>" panel "<panelId>".]` on a line before the text. The queue and transcript label the message “From <extensionId> panel.”
+- `sendMessage` rejects blank text, an unavailable session, a project mismatch, or a window that no longer has the project open. It also rejects if the host is stale, the extension is disabled, or the panel is unavailable. Handle rejections from delayed actions as well as from direct user actions.
+- The selected mode is restored when its extension loads. Disabling or uninstalling the extension removes its mode and shows Edited Files if the mode was selected.
 
 ## Permissions and Backend Modules
 

@@ -604,6 +604,7 @@ export class GitWorktreeService {
     }
 
     // Step 3: If git worktree remove failed or directory still exists, try fallbacks
+    let removedByFallback = false;
     if (fs.existsSync(worktreePath)) {
       logger.info('Worktree directory still exists, attempting fallback cleanup', { worktreePath });
 
@@ -618,6 +619,7 @@ export class GitWorktreeService {
       // Fallback 2: Force remove the directory with fs.rm
       try {
         fs.rmSync(worktreePath, { recursive: true, force: true });
+        removedByFallback = true;
         logger.info('Fallback fs.rmSync succeeded', { worktreePath });
       } catch (fsError) {
         logger.error('Fallback fs.rmSync failed', { fsError, worktreePath });
@@ -633,18 +635,18 @@ export class GitWorktreeService {
 
     logger.info('Worktree directory confirmed deleted', { worktreePath });
 
-    // Step 4b: Retire pending AI reviews for files that lived in this worktree.
-    // Their paths can never resolve again, so the tags would sit pending
-    // forever, inflating the pending counts (#1403). This marks them reviewed;
-    // the rows and their baselines stay in document_history.
-    try {
-      const { count } = await historyManager.clearAllPending(worktreePath);
-      if (count > 0) {
-        logger.info('Retired pending AI reviews for removed worktree', { worktreePath, count });
+    // Step 4b: Only a successful removal authorizes history maintenance.
+    // existsSync alone also returns false for inaccessible directories.
+    if (gitRemoveSucceeded || removedByFallback) {
+      try {
+        const count = await historyManager.retireRemovedWorktree(worktreePath);
+        if (count > 0) {
+          logger.info('Retired pending AI reviews for removed worktree', { worktreePath, count });
+        }
+      } catch (error) {
+        // Never let history bookkeeping fail a worktree removal that succeeded.
+        logger.warn('Failed to retire pending reviews for removed worktree', { error, worktreePath });
       }
-    } catch (error) {
-      // Never let history bookkeeping fail a worktree removal that succeeded.
-      logger.warn('Failed to retire pending reviews for removed worktree', { error, worktreePath });
     }
 
     // Step 5: Delete the branch if we found it (best effort, don't fail if this doesn't work)

@@ -1,0 +1,30 @@
+{
+  "name": "@nimbalyst/extension-dashboards",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Nimbalyst Dashboards: isolated interactive previews of *.dashboard.html files",
+  "main": "dist/index.js",
+  "type": "module",
+  "scripts": {
+    "build": "vite build && vite build --config vite.backend.config.ts",
+    "build:backend": "vite build --config vite.backend.config.ts",
+    "dev": "vite build --watch",
+    "test": "vitest run",
+    "test:collectors": "node --test collectors/test/*.test.mjs",
+    "typecheck": "node ../../../scripts/tsc-native.mjs --noEmit"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@nimbalyst/extension-sdk": "workspace:*",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^5.1.2",
+    "typescript": "^6.0.3",
+    "vite": "^7.1.12",
+    "vitest": "4.1.12"
+  },
+  "peerDependencies": {
+    "react": "^18.2.0 || ^19.0.0",
+    "react-dom": "^18.2.0 || ^19.0.0"
+  }
+}

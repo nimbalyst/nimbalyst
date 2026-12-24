@@ -829,7 +829,9 @@ export class ExcalidrawBinding {
   // Reserved for future use -- kept here so the binding API matches the
   // prior Crystal codebase 1:1, easing comparison if we need to debug
   // ordering issues against the older implementation.
-  // @ts-expect-error -- unused but intentionally kept.
+  // @ts-ignore -- unused but intentionally kept. Not @ts-expect-error: the
+  // electron typecheck also compiles this file (its tests mount the editor)
+  // without noUnusedLocals, where an expect-error directive is itself an error.
   private getNewPositionKey(insertAfterPos?: string): string {
     try {
       if (this.lastKnownElements.length === 0 || !insertAfterPos) {

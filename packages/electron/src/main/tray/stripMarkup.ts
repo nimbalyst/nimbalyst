@@ -70,9 +70,7 @@ export function renderStripBody(view: StripView): string {
     parts.push(`<span class="leaddot" style="background:${COLORS[view.state]}"></span>`);
     parts.push(`<span class="name">${escapeHtml(view.title)}</span>`);
   } else {
-    // Approval and decision collapse into one amber "waiting" count. The
-    // distinction is what the named form's dot is for; at resting width two
-    // near-identical dot-and-digit pairs would cost width to say less.
+    // Approvals and decisions share the same amber dot and waiting count.
     const waiting = view.needsApproval + view.needsDecision;
     if (waiting > 0) parts.push(pair(COLORS.approval, waiting));
     if (view.running > 0) parts.push(pair(COLORS.running, view.running));

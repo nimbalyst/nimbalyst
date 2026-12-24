@@ -12,6 +12,7 @@ import { getRecordTitle } from '@nimbalyst/runtime/plugins/TrackerPlugin/tracker
 import { reconcileExternalFieldChanges } from './trackerDetailFieldSync';
 import { isLocalWikiRecord } from '../../services/localWikiTrackerRecords';
 import { saveLocalWikiItemFields } from '../../services/localWikiTrackerWrites';
+import { assertTrackerWriteSucceeded, showTrackerSaveError } from './trackerFieldSave';
 
 export interface UseTrackerItemFieldsOptions {
   itemId: string;
@@ -94,17 +95,17 @@ export function useTrackerItemFields({
       }
       if ((item.source === 'frontmatter' || item.source === 'import' || item.source === 'inline') && item.system.documentPath) {
         // File-backed items with a real document path: update in source file
-        await window.electronAPI.documentService.updateTrackerItemInFile({
+        assertTrackerWriteSucceeded(await window.electronAPI.documentService.updateTrackerItemInFile({
           itemId: item.id,
           updates,
-        });
+        }));
       } else {
         // Native DB items, or file-backed items whose document_path is missing/empty
-        await window.electronAPI.documentService.updateTrackerItem({
+        assertTrackerWriteSucceeded(await window.electronAPI.documentService.updateTrackerItem({
           itemId: item.id,
           updates,
           sharing,
-        });
+        }));
       }
       // Refresh the derived relationship index for this item (Epic C Phase 2) so
       // backlinks stay current after a relationship field edit. Fire-and-forget,
@@ -114,6 +115,7 @@ export function useTrackerItemFields({
         .catch(() => {});
     } catch (err) {
       console.error('[TrackerItemDetail] Failed to save field:', err);
+      showTrackerSaveError(err);
     }
   }, [item?.id, item?.source, editable, sharing]);
 

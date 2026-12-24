@@ -1086,6 +1086,43 @@ describe('TranscriptTransformer', () => {
   });
 
   describe('subagent transformation', () => {
+    it('keeps resumed background activity under its original agent after the lead reply', async () => {
+      const rows: RawMessage[] = [];
+      const append = (chunk: object) => rows.push(makeRawMessage({
+        id: rows.length + 1, sessionId: SESSION_ID, direction: 'output', content: JSON.stringify(chunk),
+      }));
+      const assistant = (content: object[], parent?: string) => append({
+        type: 'assistant', parent_tool_use_id: parent ?? null,
+        message: { id: `msg-${rows.length}`, content },
+      });
+      const transformer = new TranscriptTransformer(createMockRawStore(rows), transcriptStore, metadataStore);
+      assistant([{ type: 'tool_use', id: 'agent-A', name: 'Agent', input: { run_in_background: true } }]);
+      assistant([{ type: 'text', text: 'Lead reply' }]);
+      await transformer.processNewMessages(SESSION_ID, PROVIDER);
+
+      // A read of the chat can consume a new batch before the stream callback.
+      assistant([{ type: 'text', text: 'Child status' }], 'agent-A');
+      assistant([{ type: 'tool_use', id: 'read-1', name: 'Read', input: {} }], 'agent-A');
+      await transformer.ensureUpToDate(SESSION_ID, PROVIDER);
+      assistant([{ type: 'thinking', thinking: 'Child progress' }], 'agent-A');
+      append({ type: 'user', parent_tool_use_id: 'agent-A', message: { content: [
+        { type: 'tool_result', tool_use_id: 'read-1', content: 'Child read result' },
+      ] } });
+      await transformer.processNewMessages(SESSION_ID, PROVIDER);
+
+      // A later top-level message must never coalesce with a child row.
+      assistant([{ type: 'text', text: 'Next lead reply' }]);
+      await transformer.ensureUpToDate(SESSION_ID, PROVIDER);
+      const { messages } = TranscriptProjector.project(await transcriptStore.getSessionEvents(SESSION_ID));
+      expect(messages.map(message => message.type)).toEqual(['subagent', 'assistant_message']);
+      expect(messages[1].text).toBe('Lead replyNext lead reply');
+      expect(messages[0].subagent?.childEvents).toMatchObject([
+        { text: 'Child status' },
+        { toolCall: { toolName: 'Read', result: 'Child read result' } },
+        { thinking: 'Child progress' },
+      ]);
+    });
+
     it('creates subagent event for Agent tool_use and groups child tools', async () => {
       const rawStore = createMockRawStore([
         // Agent spawn

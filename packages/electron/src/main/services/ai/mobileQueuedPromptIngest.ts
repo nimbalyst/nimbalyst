@@ -15,6 +15,7 @@
 
 import type { CreateQueuedPromptInput } from '../PGLiteQueuedPromptsStore';
 import { createKeyedSerialQueue } from '@nimbalyst/runtime/sync/indexPublication';
+import { resetMcpAppMessages } from './mcpAppMessageLimit';
 
 // Multiple windows register listeners on the same provider. Serialize their
 // dedupe/insert/publish work so they cannot race to insert the same mobile ID.
@@ -178,6 +179,7 @@ async function ingestQueuedPrompts(
           },
         },
       });
+      if (prompt.prompt.trim()) resetMcpAppMessages(sessionId);
     }
     const newPromptsCount = fresh.size;
 

@@ -6,11 +6,9 @@
  */
 
 import React, { useRef, useEffect, useState, useCallback } from 'react';
-import { useAtomValue } from 'jotai';
-import { toGhosttyThemeColor } from './terminalTheme';
+import { toGhosttyThemeColor, applyTerminalFont, readTerminalFont, DEFAULT_TERMINAL_FONT, type TerminalFont } from './terminalTheme';
 import { isMacPlatform, isTerminalClearChord } from './terminalKeys';
 import { Terminal, FitAddon, OSC8LinkProvider, UrlRegexProvider, type ITheme, type ILinkProvider, type ILink } from 'ghostty-web';
-import { themeIdAtom } from '@nimbalyst/runtime/store';
 import { TerminalContextMenu } from './TerminalContextMenu';
 import { sanitizeScrollback, stripProblematicEscapeSequences, cleanScrollback } from './scrollbackSanitization';
 import { loadTerminalGhostty, isGhosttyWasmTrap, writeGuardingWasmTrap } from './ghosttyInstance';
@@ -80,6 +78,13 @@ function getVisibleScreenLines(terminal: Terminal): string[] {
 
 function escapeScreenLineForReplay(line: string): string {
   return line.replace(/\x1b/g, '').replace(/\r/g, '').replace(/\n/g, '');
+}
+
+// The terminal font from the theme's CSS variables (see readTerminalFont)
+function getTerminalFont(): TerminalFont {
+  if (typeof document === 'undefined') return DEFAULT_TERMINAL_FONT;
+  const style = getComputedStyle(document.documentElement);
+  return readTerminalFont((name) => style.getPropertyValue(name));
 }
 
 // Get terminal theme colors from CSS variables
@@ -447,8 +452,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
         // Create Ghostty Terminal instance
         terminal = new Terminal({
           ghostty,
-          fontSize: 13,
-          fontFamily: '"SF Mono", Monaco, "Courier New", monospace',
+          ...getTerminalFont(),
           scrollback: 50000,
           cursorBlink: false,
           cursorStyle: 'bar',
@@ -933,14 +937,20 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
     }
   }, [isActive, panelVisible, sessionId]);
 
-  // React to theme changes by re-reading CSS vars into the terminal instance.
-  // themeIdAtom is updated by store/listeners/themeListeners.ts.
-  const currentThemeId = useAtomValue(themeIdAtom);
+  // File themes load asynchronously. Observe the completed DOM update instead
+  // of reading the previous theme when the selection atom first changes.
   useEffect(() => {
-    if (terminalInstanceRef.current) {
-      terminalInstanceRef.current.options.theme = getTerminalTheme();
-    }
-  }, [currentThemeId]);
+    const observer = new MutationObserver(() => {
+      const terminal = terminalInstanceRef.current;
+      const addon = fitAddonRef.current;
+      if (!terminal || !addon) return;
+      terminal.options.theme = getTerminalTheme();
+      applyTerminalFont(terminal, getTerminalFont(), () => addon.fit(),
+        (cols, rows) => window.electronAPI.terminal.resize(sessionId, cols, rows));
+    });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => observer.disconnect();
+  }, [sessionId]);
 
   return (
     <div

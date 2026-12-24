@@ -1,6 +1,6 @@
 import { track } from '../../analytics/track';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { FloatingPortal, useFloatingMenu } from '../../hooks/useFloatingMenu';
 import { useMenuTypeahead } from '../../hooks/useMenuTypeahead';
@@ -9,6 +9,9 @@ import {
   type ActionPrompt,
   type ActionPickerSettings,
 } from '../../store/atoms/actionPrompts';
+import { agentReadinessSnapshotAtom } from '../../store/atoms/agentReadiness';
+import { buildBuiltinActions, isBuiltinAction } from '../../store/atoms/builtinActionPrompts';
+import { settingAtom } from '../../store/atoms/settingAtomFamily';
 
 interface ActionPromptsDropdownProps {
   open?: boolean;
@@ -26,6 +29,13 @@ interface ActionPromptsDropdownProps {
    * the action still does something useful.
    */
   onLaunchNewSession?: (action: ActionPrompt) => void | Promise<void>;
+  /** The provider the session runs on. Its agent is not offered as a reviewer. */
+  sessionProvider?: string | null;
+  /**
+   * Whether the session has anything to review. Built-in review actions are
+   * listed only when it does, and only where a launcher is supplied.
+   */
+  sessionHasMessages?: boolean;
 }
 
 function firstLinePreview(body: string, maxLen = 80): string {
@@ -35,7 +45,7 @@ function firstLinePreview(body: string, maxLen = 80): string {
   return trimmed.slice(0, maxLen - 1) + '…';
 }
 
-export function ActionPromptsDropdown({ open, onOpenChange, workspacePath, onInsert, onLaunchNewSession }: ActionPromptsDropdownProps) {
+export function ActionPromptsDropdown({ open, onOpenChange, workspacePath, onInsert, onLaunchNewSession, sessionProvider, sessionHasMessages = false }: ActionPromptsDropdownProps) {
   const state = useAtomValue(actionPromptsAtomFamily(workspacePath));
   const setState = useSetAtom(actionPromptsAtomFamily(workspacePath));
 
@@ -76,7 +86,26 @@ export function ActionPromptsDropdown({ open, onOpenChange, workspacePath, onIns
     };
   }, [workspacePath, setState, menu.isOpen]);
 
-  const actions = state.actions;
+  const userActions = state.actions;
+  const readiness = useAtomValue(agentReadinessSnapshotAtom);
+  const [showBuiltins, setShowBuiltins] = useAtom(settingAtom('ai.showBuiltinActions'));
+  // What would be offered with built-ins shown. The footer toggle appears only
+  // when this is non-empty, so someone with one agent never sees a toggle for
+  // a group they cannot have.
+  const availableBuiltins = useMemo(
+    () =>
+      buildBuiltinActions({
+        readiness,
+        sessionProvider,
+        sessionHasMessages: sessionHasMessages && !!onLaunchNewSession,
+        userActions,
+        show: true,
+      }),
+    [readiness, sessionProvider, sessionHasMessages, onLaunchNewSession, userActions],
+  );
+  const builtinActions = showBuiltins ? availableBuiltins : [];
+  // One list for the keyboard: the user's actions, then the built-ins.
+  const actions = useMemo(() => [...userActions, ...builtinActions], [userActions, builtinActions]);
   const hasActions = actions.length > 0;
   const showSeedCta = state.loaded && !state.fileExists;
 
@@ -95,12 +124,13 @@ export function ActionPromptsDropdown({ open, onOpenChange, workspacePath, onIns
         menu.setIsOpen(false);
         try {
           track('action_prompt_launched_new_session', {
-            actionCount: actions.length,
+            actionCount: userActions.length,
             bodyLength: action.body.length,
             model: action.config?.model ?? null,
             foreground: action.config?.foreground ?? true,
             autoSubmit: action.config?.autoSubmit ?? true,
             worktree: action.config?.worktree ?? false,
+            source: isBuiltinAction(action) ? 'builtin' : 'file',
           });
         } catch {
           // analytics is best-effort
@@ -112,14 +142,14 @@ export function ActionPromptsDropdown({ open, onOpenChange, workspacePath, onIns
       menu.setIsOpen(false);
       try {
         track('action_prompt_inserted', {
-          actionCount: actions.length,
+          actionCount: userActions.length,
           bodyLength: action.body.length,
         });
       } catch {
         // analytics is best-effort
       }
     },
-    [onInsert, onLaunchNewSession, menu, actions.length]
+    [onInsert, onLaunchNewSession, menu, userActions.length]
   );
 
   const handleSeed = useCallback(async () => {
@@ -228,7 +258,7 @@ export function ActionPromptsDropdown({ open, onOpenChange, workspacePath, onIns
               <span>{state.fileExists ? 'From ai-actions.md' : 'Action prompts'}</span>
               {state.fileExists && (
                 <span className="text-[10px] text-[var(--nim-text-disabled)]">
-                  {actions.length}
+                  {userActions.length}
                 </span>
               )}
             </div>
@@ -250,7 +280,7 @@ export function ActionPromptsDropdown({ open, onOpenChange, workspacePath, onIns
               </div>
             )}
 
-            {state.fileExists && !hasActions && (
+            {state.fileExists && userActions.length === 0 && (
               <div className="px-2 py-3 text-xs text-[var(--nim-text-muted)] leading-snug">
                 <code>ai-actions.md</code> has no <code>## Heading</code> sections yet. Open the file
                 and add one to get started.
@@ -265,8 +295,16 @@ export function ActionPromptsDropdown({ open, onOpenChange, workspacePath, onIns
                     ? `Opens new session${action.config?.model ? ` · ${action.config.model}` : ''}`
                     : null;
                   return (
+                    <React.Fragment key={action.id}>
+                    {idx === userActions.length && (
+                      <div
+                        className="action-prompts-dropdown-builtin-header px-2 pt-2 pb-1 text-[10px] uppercase tracking-wider text-[var(--nim-text-faint)]"
+                        data-testid="action-prompts-builtin-header"
+                      >
+                        Built in
+                      </div>
+                    )}
                     <button
-                      key={action.id}
                       type="button"
                       ref={(el) => {
                         itemRefs.current[idx] = el;
@@ -293,6 +331,7 @@ export function ActionPromptsDropdown({ open, onOpenChange, workspacePath, onIns
                         />
                       )}
                     </button>
+                    </React.Fragment>
                   );
                 })}
               </div>
@@ -308,6 +347,17 @@ export function ActionPromptsDropdown({ open, onOpenChange, workspacePath, onIns
                 <MaterialSymbol icon="edit" size={12} />
                 <span>{state.fileExists ? 'Edit actions…' : 'Open ai-actions.md…'}</span>
               </button>
+              {availableBuiltins.length > 0 && (
+                <button
+                  type="button"
+                  className="w-full text-left px-2 py-1.5 text-[11px] text-[var(--nim-text-muted)] hover:text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] rounded cursor-pointer flex items-center gap-1.5 bg-transparent border-none"
+                  onClick={() => setShowBuiltins(!showBuiltins)}
+                  data-testid="action-prompts-builtin-toggle"
+                >
+                  <MaterialSymbol icon={showBuiltins ? 'visibility_off' : 'visibility'} size={12} />
+                  <span>{showBuiltins ? 'Hide built-in actions' : 'Show built-in actions'}</span>
+                </button>
+              )}
             </div>
           </div>
         </FloatingPortal>

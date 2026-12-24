@@ -378,7 +378,7 @@ See `HelpContent.ts` for the full list. Current categories:
 - **Voice Mode**: toggle
 - **Project Gutter**: permissions, theme, settings
 - **Settings**: project/global tabs, walkthrough settings
-- **Project Manager**: open, recent projects
+- **Start page**: tutorial link
 
 ## Planned Walkthroughs
 

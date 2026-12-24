@@ -344,7 +344,7 @@ export default function Editor({ config = DEFAULT_EDITOR_CONFIG }: EditorProps):
             )}
             {floatingAnchorElem && (forceFloatingToolbar || !isSmallWidthViewport) && (
               <>
-                <DraggableBlockPlugin anchorElem={floatingAnchorElem} />
+                {!isSmallWidthViewport && <DraggableBlockPlugin anchorElem={floatingAnchorElem} />}
                 <CodeActionMenuPlugin anchorElem={floatingAnchorElem} />
                 <TableHoverActionsPlugin anchorElem={floatingAnchorElem} />
                 <FloatingTextFormatToolbarPlugin

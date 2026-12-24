@@ -6,7 +6,7 @@
  * Excalidraw library owns all drawing state -- the hook never stores content in React state.
  */
 
-import { useEffect, useRef, useCallback, useState, forwardRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useCallback, useState, forwardRef } from 'react';
 import { Excalidraw, exportToBlob } from '@excalidraw/excalidraw';
 import type { ExcalidrawElement } from '@excalidraw/excalidraw/element/types';
 import type { ExcalidrawImperativeAPI, AppState, BinaryFiles } from '@excalidraw/excalidraw/types';
@@ -161,11 +161,12 @@ export const ExcalidrawEditor = forwardRef<any, EditorHostProps>(function Excali
   const { markDirty, isLoading, error, theme: hostTheme } = useEditorLifecycle<ExcalidrawFile>(host, {
     parse: (raw: string): ExcalidrawFile => {
       if (!raw) return createEmptyFile(defaultBgRef.current);
-      try {
-        return JSON.parse(raw);
-      } catch {
-        return createEmptyFile(defaultBgRef.current);
-      }
+      // Malformed JSON is a load error, never an empty drawing: an empty scene
+      // here is valid content that the next save writes over the file. A
+      // partial external write is the usual source. On initial load the
+      // editor shows the error; on a watcher reload the lifecycle hook drops
+      // the change and keeps the current scene (#2131).
+      return JSON.parse(raw);
     },
 
     serialize: (data: ExcalidrawFile): string => {
@@ -230,10 +231,17 @@ export const ExcalidrawEditor = forwardRef<any, EditorHostProps>(function Excali
     // Pull: called when host requests a save
     getCurrentContent: (): ExcalidrawFile => {
       const api = excalidrawAPIRef.current;
-      if (!api) {
+      if (!api || !initialSceneObservedRef.current) {
         // Throwing fails the save and keeps the page dirty; an empty file here
         // would overwrite a drawing that has not finished loading.
         throw new Error('Cannot save the drawing before the canvas is ready');
+      }
+      if (disposedRef.current) {
+        // Excalidraw's componentWillUnmount empties the scene but leaves the
+        // API object reachable, so a late save would serialize zero elements
+        // over the file (#2131). Hosts flush before teardown; anything later
+        // has nothing trustworthy to write.
+        throw new Error('Cannot save the drawing after the canvas was torn down');
       }
 
       const appState = api.getAppState();
@@ -267,6 +275,16 @@ export const ExcalidrawEditor = forwardRef<any, EditorHostProps>(function Excali
   const excalidrawDomRef = useRef<HTMLDivElement | null>(null);
   const bindingRef = useRef<ExcalidrawBinding | null>(null);
   const initialSceneObservedRef = useRef(false);
+  // Set in a layout cleanup, which runs before the Excalidraw child's
+  // componentWillUnmount, so `getCurrentContent` can refuse the emptied scene.
+  // Reset on setup for StrictMode's mount/unmount/mount.
+  const disposedRef = useRef(false);
+  useLayoutEffect(() => {
+    disposedRef.current = false;
+    return () => {
+      disposedRef.current = true;
+    };
+  }, []);
   const apiReadyResolversRef = useRef<Array<(api: ExcalidrawImperativeAPI) => void>>([]);
   const resolveApiReady = useCallback(() => {
     const api = excalidrawAPIRef.current;
@@ -318,14 +336,16 @@ export const ExcalidrawEditor = forwardRef<any, EditorHostProps>(function Excali
     const currFilesCount = Object.keys(files).length;
     const filesChanged = currFilesCount !== previousFilesCountRef.current;
 
-    // Check saved appState (scroll, zoom, background)
+    // Check saved appState. Background is part of the drawing; scroll and
+    // zoom are where this view is looking.
     const prevAppState = previousAppStateRef.current;
     const zoomValue = typeof appState.zoom === 'object' ? appState.zoom.value : appState.zoom;
-    const appStateChanged = prevAppState === null ||
+    const backgroundChanged = prevAppState === null ||
+      prevAppState.viewBackgroundColor !== appState.viewBackgroundColor;
+    const viewportChanged = prevAppState === null ||
       prevAppState.scrollX !== appState.scrollX ||
       prevAppState.scrollY !== appState.scrollY ||
-      prevAppState.zoom !== zoomValue ||
-      prevAppState.viewBackgroundColor !== appState.viewBackgroundColor;
+      prevAppState.zoom !== zoomValue;
 
     // Update tracking refs
     const newVersions = new Map<string, number>();
@@ -341,7 +361,15 @@ export const ExcalidrawEditor = forwardRef<any, EditorHostProps>(function Excali
       viewBackgroundColor: appState.viewBackgroundColor,
     };
 
-    if (elementsChanged || filesChanged || appStateChanged) {
+    // A read-only view never has edits to save; marking it dirty is what let
+    // a warm canvas card's exit flush write to disk (#2131). An embedded view
+    // (canvas card, inline embed) is one of possibly several views of the
+    // file, so its scroll and zoom are not the file's: persisting them
+    // rewrites the drawing whenever the surrounding canvas resizes the card.
+    // A tab still saves its viewport.
+    const documentChanged = elementsChanged || filesChanged || backgroundChanged;
+    const viewportCountsAsEdit = viewportChanged && !host.embedded;
+    if (!host.readOnly && (documentChanged || viewportCountsAsEdit)) {
       markDirty();
     }
 
@@ -457,6 +485,7 @@ export const ExcalidrawEditor = forwardRef<any, EditorHostProps>(function Excali
         host.registerEditorAPI(null);
       };
     }
+    return undefined;
   }, [filePath, initialData, createWrappedAPI]); // Re-register when initialData changes (means API is set)
 
   if (isLoading) {

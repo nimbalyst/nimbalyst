@@ -1,3 +1,4 @@
+import { isDashboardFilePath } from "@nimbalyst/runtime/utils/dashboardFiles";
 import { getExtensionLoader } from "@nimbalyst/runtime";
 import { MarkdownCollabContentAdapter } from "@nimbalyst/runtime/collab-lexical";
 import type {
@@ -18,6 +19,9 @@ import {
   CodeCollabContentAdapter,
 } from "../utils/CodeCollabContentAdapter";
 import {
+  DASHBOARD_PAGE_DOCUMENT_TYPE,
+  DASHBOARD_PAGE_FILE_EXTENSION,
+  DashboardPageCollabContentAdapter,
   HTML_PAGE_DEFAULT_CONTENT,
   HTML_PAGE_DOCUMENT_TYPE,
   HTML_PAGE_FILE_EXTENSION,
@@ -25,6 +29,8 @@ import {
 } from "@nimbalyst/runtime/ui/htmlEmbed/htmlPageCodec";
 import { registerElectronCollabDocumentTypes } from "./ElectronCollabHost";
 import {
+  DASHBOARD_PAGE_EDITOR_COMPONENT,
+  DASHBOARD_PAGE_EDITOR_ID,
   HTML_PAGE_EDITOR_COMPONENT,
   HTML_PAGE_EDITOR_ID,
 } from "../components/HtmlPage/htmlPageEditorId";
@@ -132,6 +138,9 @@ function suffixFromPattern(pattern: string): string | null {
  */
 const HOST_OWNED_SUFFIXES: ReadonlyMap<string, string> = new Map([
   [HTML_PAGE_FILE_EXTENSION, HTML_PAGE_EDITOR_ID],
+  // A dashboard page is the host's `dashboard` type whatever extension claims
+  // the suffix for workspace tabs; see DashboardSourcePageEditor.
+  [DASHBOARD_PAGE_FILE_EXTENSION, DASHBOARD_PAGE_EDITOR_ID],
 ]);
 
 function isHostOwner(entry: CatalogEntry, suffix: string | undefined): boolean {
@@ -270,6 +279,9 @@ function defaultCodecSource(
   if (!getCollabContentAdapter(HTML_PAGE_DOCUMENT_TYPE)) {
     registerCollabContentAdapter(HtmlPageCollabContentAdapter);
   }
+  if (!getCollabContentAdapter(DASHBOARD_PAGE_DOCUMENT_TYPE)) {
+    registerCollabContentAdapter(DashboardPageCollabContentAdapter);
+  }
   return {
     list: () => {
       const registered = listRegisteredCollabContentAdapters();
@@ -289,6 +301,13 @@ function defaultCodecSource(
         )
       ) {
         builtins.push(HtmlPageCollabContentAdapter);
+      }
+      if (
+        !registered.some(
+          (codec) => codec.documentType === DASHBOARD_PAGE_DOCUMENT_TYPE
+        )
+      ) {
+        builtins.push(DashboardPageCollabContentAdapter);
       }
       return [...builtins, ...registered];
     },
@@ -340,6 +359,23 @@ export class CollaborativeDocumentTypeCatalog {
   }
 
   resolveShareability(fileName: string): CollaborativeShareability {
+    const resolved = this.resolveShareabilityBySuffix(fileName);
+    // A dashboard is only ever the host's `dashboard` page type, which shows
+    // source. As any other type (an html page) it would run in a sandbox that
+    // allows remote assets and popups.
+    if (
+      isDashboardFilePath(fileName) &&
+      resolved.descriptor?.documentType !== DASHBOARD_PAGE_DOCUMENT_TYPE
+    ) {
+      return {
+        state: "unsupported",
+        reason: "Dashboards can be copied only as dashboard pages, which are unavailable here.",
+      };
+    }
+    return resolved;
+  }
+
+  private resolveShareabilityBySuffix(fileName: string): CollaborativeShareability {
     const allSuffixes = this.state.entries.flatMap(
       (entry) => entry.descriptor.fileExtensions
     );
@@ -643,12 +679,40 @@ export class CollaborativeDocumentTypeCatalog {
       });
     }
 
+    // Always present, so a dashboard never falls back to the html page type.
+    entries.push({
+      descriptor: {
+        documentType: DASHBOARD_PAGE_DOCUMENT_TYPE,
+        displayName: "Dashboard",
+        fileExtensions: [DASHBOARD_PAGE_FILE_EXTENSION],
+        defaultExtension: DASHBOARD_PAGE_FILE_EXTENSION,
+        icon: "dashboard",
+        editor: {
+          kind: "extension",
+          extensionId: DASHBOARD_PAGE_EDITOR_ID,
+          componentName: DASHBOARD_PAGE_EDITOR_COMPONENT,
+        },
+        content: { strategy: "text", codecId: DASHBOARD_PAGE_DOCUMENT_TYPE },
+        // Not offered in New page menus: a dashboard is authored as a file.
+        capabilities: emptyCapabilities(false),
+      },
+      extensionName: "Dashboard",
+      hasEditorContribution: true,
+      hasEditorComponent: true,
+      declaresCollabBinding: true,
+      codec:
+        codecsByType.get(DASHBOARD_PAGE_DOCUMENT_TYPE) ??
+        DashboardPageCollabContentAdapter,
+      sourceOrder: sourceOrder++,
+    });
+
     const consumedMenus = new Set<string>();
     const representedCodecTypes = new Set([
       "markdown",
       "code",
       "canvas",
       HTML_PAGE_DOCUMENT_TYPE,
+      DASHBOARD_PAGE_DOCUMENT_TYPE,
     ]);
 
     for (const extension of extensions) {

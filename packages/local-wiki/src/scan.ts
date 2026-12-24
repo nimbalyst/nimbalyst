@@ -11,6 +11,7 @@ import type { LocalPage, WikiIssue } from './types.js';
 import type { WikiTypeDef } from './typeDefs.js';
 import {
   editorSuffix,
+  isDashboardFileName,
   isSidecarName,
   looksBinary,
   parseSidecar,
@@ -427,9 +428,11 @@ export async function scanWiki(input: ScanInput): Promise<ScanState> {
         const stem = entry.name.slice(0, -suffix.length);
         if (!stem) continue;
         noteKey(stem);
-        const childDir = dirs.find((d) => d === stem) ?? dirs.find((d) => !consumedDirs.has(d) && nameKey(d) === nameKey(stem));
+        // A dashboard's children are in `<stem>.dashboard/` (see childFolderName), never `<stem>/`.
+        const folder = isDashboardFileName(entry.name) ? entry.name.slice(0, -'.html'.length) : stem;
+        const childDir = dirs.find((d) => d === folder) ?? dirs.find((d) => !consumedDirs.has(d) && nameKey(d) === nameKey(folder));
         if (childDir) consumedDirs.add(childDir);
-        const page = await loadEditorPage(relJoin(dirRel, entry.name), stem, suffix, relJoin(dirRel, childDir ?? stem), hasSidecar, parent, dirRel);
+        const page = await loadEditorPage(relJoin(dirRel, entry.name), stem, suffix, relJoin(dirRel, childDir ?? folder), hasSidecar, parent, dirRel);
         if (page) pagesHere.push(page);
         continue;
       }

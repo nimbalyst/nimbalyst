@@ -1,0 +1,12 @@
+{
+  "type": "reply",
+  "reqId": "r20",
+  "ok": true,
+  "result": {
+    "outcome": "appliedUnconfirmed",
+    "state": "answered",
+    "decisionId": "toolu_1",
+    "answerId": "answer-1",
+    "reason": "database is locked"
+  }
+}

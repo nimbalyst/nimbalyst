@@ -2,6 +2,7 @@ import React, { useState, useCallback } from 'react';
 import { useAtomValue } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { sessionPendingReviewFilesAtom } from '../../store/atoms/sessionFiles';
+import { keepSessionReviews } from '../../services/bulkReview';
 
 interface PendingReviewBannerProps {
   workspacePath?: string;
@@ -19,12 +20,7 @@ export function PendingReviewBanner({ workspacePath, sessionId }: PendingReviewB
 
     setIsClearing(true);
     try {
-      if (typeof window !== 'undefined' && (window as any).electronAPI) {
-        await (window as any).electronAPI.history.clearPendingForSession(workspacePath, sessionId);
-        // Count will be updated via the event listener
-      }
-    } catch (error) {
-      console.error('[PendingReviewBanner] Failed to clear pending for session:', error);
+      await keepSessionReviews(workspacePath, [sessionId]);
     } finally {
       setIsClearing(false);
     }

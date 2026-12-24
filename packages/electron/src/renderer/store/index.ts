@@ -164,6 +164,7 @@ export {
   createChildSessionAtom,
   // Workstream atoms (AgentMode rewrite)
   selectedWorkstreamAtom,
+  viewedWorkstreamAtom,
   setSelectedWorkstreamAtom,
   registerWorkstreamSelectedHook,
   workstreamSessionsAtom,

@@ -46,7 +46,7 @@
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  color: var(--nim-text-faint);
+  color: var(--nim-text-muted);
 }
 
 .decision-id {
@@ -58,7 +58,7 @@
 
 .decision-dot,
 .decision-sep {
-  color: var(--nim-text-faint);
+  color: var(--nim-text-muted);
   margin: 0 2px;
 }
 
@@ -106,7 +106,7 @@
   padding: 1px 5px;
   border-radius: 3px;
   background: var(--nim-bg-tertiary);
-  color: var(--nim-text-muted);
+  color: color-mix(in srgb, var(--nim-text-muted) 80%, var(--nim-text));
 }
 
 .decision-foot {
@@ -126,7 +126,7 @@
 }
 
 .decision-broken-note {
-  color: var(--nim-warning);
+  color: var(--nim-text-color-yellow);
   text-transform: none;
   letter-spacing: 0;
 }
@@ -139,7 +139,7 @@
   font-family: var(--nim-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 11.5px;
   line-height: 1.5;
-  color: var(--nim-text-muted);
+  color: color-mix(in srgb, var(--nim-text-muted) 80%, var(--nim-text));
   white-space: pre-wrap;
   overflow-x: auto;
 }
@@ -174,7 +174,7 @@
 
 .decision-sealed-check {
   display: inline-flex;
-  color: var(--nim-success, var(--nim-primary));
+  color: var(--nim-text-color-green);
 }
 
 .decision-sealed-outcome {
@@ -185,18 +185,29 @@
 .decision-sealed-meta {
   display: inline-flex;
   align-items: center;
-  color: var(--nim-text-faint);
+  color: color-mix(in srgb, var(--nim-text-muted) 80%, var(--nim-text));
   white-space: nowrap;
 }
 
 .decision-chev {
   display: inline-flex;
-  color: var(--nim-text-faint);
+  color: var(--nim-text-muted);
   transition: transform 120ms ease;
 }
 
 .decision-chev--open {
   transform: rotate(180deg);
+}
+
+.decision-sealed-actions {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 0 10px 7px 25px;
+}
+
+.decision-sealed-actions .decision-seal-error {
+  margin-top: 0;
 }
 
 .decision-sealed-detail {
@@ -309,7 +320,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--nim-border);
+  border: 1px solid var(--nim-text-muted);
   background: var(--nim-bg);
   color: var(--nim-on-primary, #fff);
 }
@@ -350,7 +361,7 @@
 
 .decision-row-sub {
   font-size: 11.5px;
-  color: var(--nim-text-muted);
+  color: color-mix(in srgb, var(--nim-text-muted) 80%, var(--nim-text));
 }
 
 .decision-you {
@@ -360,7 +371,7 @@
   text-transform: uppercase;
   padding: 1px 4px;
   border-radius: 3px;
-  background: var(--nim-primary);
+  background: var(--nim-link);
   color: var(--nim-on-primary, #fff);
 }
 
@@ -374,7 +385,7 @@
 .decision-row-count {
   font-size: 11.5px;
   font-weight: 600;
-  color: var(--nim-text-muted);
+  color: color-mix(in srgb, var(--nim-text-muted) 80%, var(--nim-text));
   min-width: 10px;
   text-align: right;
 }
@@ -396,7 +407,7 @@
   justify-content: center;
   border-radius: 50%;
   font-weight: 700;
-  color: #fff;
+  color: var(--nim-text);
   border: 1px solid var(--nim-bg);
   flex-shrink: 0;
 }
@@ -413,17 +424,17 @@
   font-size: 9px;
 }
 
-.decision-av--tone0 { background: #6366f1; }
-.decision-av--tone1 { background: #0ea5e9; }
-.decision-av--tone2 { background: #10b981; }
-.decision-av--tone3 { background: #f59e0b; }
-.decision-av--tone4 { background: #ec4899; }
-.decision-av--tone5 { background: #8b5cf6; }
+.decision-av--tone0 { background: var(--nim-text-bg-purple); }
+.decision-av--tone1 { background: var(--nim-text-bg-blue); }
+.decision-av--tone2 { background: var(--nim-text-bg-green); }
+.decision-av--tone3 { background: var(--nim-text-bg-yellow); }
+.decision-av--tone4 { background: var(--nim-text-bg-red); }
+.decision-av--tone5 { background: var(--nim-text-bg-orange); }
 
 .decision-av-more {
   margin-left: 3px;
   font-size: 10px;
-  color: var(--nim-text-faint);
+  color: color-mix(in srgb, var(--nim-text-muted) 80%, var(--nim-text));
 }
 
 /* ---- footer affordances ------------------------------------------------ */
@@ -432,7 +443,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--nim-success, var(--nim-primary));
+  color: var(--nim-text-color-green);
   font-weight: 600;
 }
 
@@ -440,12 +451,12 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  color: var(--nim-text-faint);
+  color: var(--nim-text-muted);
 }
 
 .decision-btn {
   padding: 4px 10px;
-  border: 1px solid var(--nim-border);
+  border: 1px solid var(--nim-text-muted);
   border-radius: 5px;
   background: var(--nim-bg);
   font: inherit;
@@ -456,14 +467,9 @@
 }
 
 .decision-btn--primary {
-  background: var(--nim-primary);
-  border-color: var(--nim-primary);
+  background: var(--nim-link);
+  border-color: var(--nim-link);
   color: var(--nim-on-primary, #fff);
-}
-
-.decision-btn:disabled {
-  opacity: 0.45;
-  cursor: default;
 }
 
 .decision-linkish {
@@ -478,19 +484,19 @@
   cursor: pointer;
 }
 
-.decision-linkish:hover {
+.decision-linkish:hover:not(:disabled) {
   color: var(--nim-text);
 }
 
 .decision-quiet {
-  color: var(--nim-text-faint);
+  color: var(--nim-text-muted);
   font-size: 10.5px;
 }
 
 .decision-solo-note {
   margin-top: 6px;
   font-size: 10.5px;
-  color: var(--nim-text-faint);
+  color: var(--nim-text-muted);
   font-style: italic;
 }
 
@@ -512,7 +518,7 @@
 
 .decision-view-toggle {
   display: inline-flex;
-  border: 1px solid var(--nim-border);
+  border: 1px solid var(--nim-text-muted);
   border-radius: 5px;
   overflow: hidden;
 }
@@ -529,13 +535,9 @@
 
 .decision-view-toggle button.decision-view-on {
   background: var(--nim-bg-tertiary);
+  box-shadow: inset 0 -2px var(--nim-link);
   color: var(--nim-text);
   font-weight: 600;
-}
-
-.decision-view-toggle button:disabled {
-  opacity: 0.4;
-  cursor: default;
 }
 
 .decision-rank-list {
@@ -560,7 +562,7 @@
 .decision-rank-num {
   font-family: var(--nim-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 11px;
-  color: var(--nim-text-faint);
+  color: var(--nim-text-muted);
   min-width: 12px;
 }
 
@@ -572,13 +574,13 @@
 }
 
 .decision-delta--same {
-  color: var(--nim-text-faint);
+  color: var(--nim-text-muted);
 }
 
 .decision-delta--up,
 .decision-delta--down {
   background: var(--nim-bg-tertiary);
-  color: var(--nim-text-muted);
+  color: color-mix(in srgb, var(--nim-text-muted) 80%, var(--nim-text));
 }
 
 .decision-dropped {
@@ -599,7 +601,7 @@
   width: 100%;
   box-sizing: border-box;
   padding: 8px 10px;
-  border: 1px solid var(--nim-border);
+  border: 1px solid var(--nim-text-muted);
   border-radius: 6px;
   background: var(--nim-bg);
   font: inherit;
@@ -615,7 +617,7 @@
 }
 
 .decision-edited {
-  color: var(--nim-primary);
+  color: var(--nim-link);
   font-size: 10.5px;
 }
 
@@ -653,7 +655,7 @@
 .decision-leading {
   font-size: 10px;
   font-weight: 600;
-  color: var(--nim-primary);
+  color: var(--nim-link);
 }
 
 .decision-prop-text {
@@ -693,13 +695,13 @@
 
 .decision-scale-end {
   font-size: 10.5px;
-  color: var(--nim-text-faint);
+  color: var(--nim-text-muted);
 }
 
 .decision-pip {
   width: 26px;
   height: 26px;
-  border: 1px solid var(--nim-border);
+  border: 1px solid var(--nim-text-muted);
   border-radius: 5px;
   background: var(--nim-bg);
   font: inherit;
@@ -709,14 +711,10 @@
 }
 
 .decision-pip--mine {
-  background: var(--nim-primary);
-  border-color: var(--nim-primary);
+  background: var(--nim-link);
+  border-color: var(--nim-link);
   color: var(--nim-on-primary, #fff);
   font-weight: 700;
-}
-
-.decision-pip:disabled {
-  cursor: default;
 }
 
 .decision-histo {
@@ -738,7 +736,7 @@
 
 .decision-hbar {
   width: 100%;
-  background: var(--nim-border);
+  background: var(--nim-text-muted);
   border-radius: 2px 2px 0 0;
   min-height: 1px;
 }
@@ -749,7 +747,7 @@
 
 .decision-hnum {
   font-size: 9.5px;
-  color: var(--nim-text-faint);
+  color: var(--nim-text-muted);
 }
 
 .decision-avg {
@@ -765,7 +763,7 @@
 .decision-agent-lane {
   margin-top: 8px;
   padding: 6px 9px;
-  border-left: 2px solid var(--nim-purple, #8b5cf6);
+  border-left: 2px solid var(--nim-text-color-purple);
   background: var(--nim-bg-tertiary);
   border-radius: 0 5px 5px 0;
 }
@@ -780,19 +778,19 @@
 
 .decision-agent-name {
   font-weight: 600;
-  color: var(--nim-purple, #8b5cf6);
+  color: var(--nim-text-color-purple);
 }
 
 .decision-agent-not-counted {
   font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: var(--nim-text-faint);
+  color: color-mix(in srgb, var(--nim-text-muted) 80%, var(--nim-text));
 }
 
 .decision-agent-text {
   flex-basis: 100%;
-  color: var(--nim-text-muted);
+  color: color-mix(in srgb, var(--nim-text-muted) 80%, var(--nim-text));
 }
 
 /* ---- seal bar ---------------------------------------------------------- */
@@ -827,7 +825,7 @@
 .decision-seal-choice select {
   flex: 1;
   padding: 4px 7px;
-  border: 1px solid var(--nim-border);
+  border: 1px solid var(--nim-text-muted);
   border-radius: 5px;
   background: var(--nim-bg);
   color: var(--nim-text);
@@ -849,7 +847,7 @@
 .decision-conclusion {
   flex: 1;
   padding: 4px 7px;
-  border: 1px solid var(--nim-border);
+  border: 1px solid var(--nim-text-muted);
   border-radius: 5px;
   background: var(--nim-bg);
   font: inherit;
@@ -860,7 +858,7 @@
 .decision-seal-error {
   margin-top: 6px;
   font-size: 11px;
-  color: var(--nim-error);
+  color: var(--nim-text-color-red);
 }
 
 .decision-authoring {
@@ -873,7 +871,7 @@
 .decision-authoring label { display: grid; gap: 6px; font-size: 13px; }
 .decision-authoring input, .decision-authoring textarea, .decision-authoring select {
   padding: 8px;
-  border: 1px solid var(--nim-border);
+  border: 1px solid var(--nim-text-muted);
   border-radius: 6px;
   background: var(--nim-bg);
   color: var(--nim-text);
@@ -888,3 +886,24 @@
 .decision-outline summary { cursor: pointer; }
 .decision-outline > div { display: grid; gap: 6px; margin-top: 8px; }
 .decision-outline button { text-align: left; }
+
+.decision-edittext-area::placeholder,
+.decision-conclusion::placeholder,
+.decision-authoring :is(input, textarea)::placeholder {
+  color: color-mix(in srgb, var(--nim-text-muted) 80%, var(--nim-text));
+}
+
+.decision-btn:disabled,
+.decision-view-toggle button:disabled,
+.decision-pip:disabled,
+.decision-linkish:disabled,
+.decision-edittext-area:disabled {
+  border-color: var(--nim-text-muted);
+  background: var(--nim-bg-tertiary);
+  color: color-mix(in srgb, var(--nim-text-muted) 80%, var(--nim-text));
+  cursor: default;
+}
+
+.decision-pip--mine:disabled {
+  border-color: var(--nim-link);
+}

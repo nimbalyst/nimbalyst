@@ -13,6 +13,7 @@ node_modules/
 # Build outputs
 dist/
 dist-node/
+packages/node/package-dist/
 #build/
 esm/build/
 split/build/
@@ -165,7 +166,9 @@ bundle-analysis.json
 # Git worktrees
 worktrees/
 
-.nimbalyst/
+.nimbalyst/*
+# Templates are shared with the team (run sheet template for orchestrated efforts)
+!.nimbalyst/templates/
 nimbalyst-local/
 
 # Nimbalyst-generated agent/skill/plugin compatibility shims (regenerated on launch)
@@ -222,6 +225,7 @@ packages/android/screenshots/
 # Auto-generated platform artifacts
 # (packages/android/app/schemas/ is committed: Room migration tests read it)
 packages/marketplace/.wrangler/
+packages/personal-sync/.wrangler/
 
 # Scratch/working directories at repo root (not source)
 /marketing/

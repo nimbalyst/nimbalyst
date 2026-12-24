@@ -14,6 +14,7 @@
  */
 import type {
   BackendCommandTerminal,
+  BackendTerminalExit,
   BackendTerminalReadOptions,
   BackendTerminalReadResult,
   BackendTerminalsService,
@@ -106,6 +107,69 @@ export interface StartResult {
   timedOut?: boolean;
   /** Last log lines, present when the target did not come up. */
   logs?: string;
+}
+
+/** What a dashboard collector run must still be: the command, cwd and env the user approved. */
+export interface ApprovedRun {
+  command: string;
+  cwd?: string | null;
+  env?: Record<string, string> | null;
+}
+
+export interface RunOnceResult {
+  /**
+   * `changed`: the target no longer matches the approved command, so nothing ran.
+   * `cancelled`: the caller withdrew; the run was stopped only if nobody else still waits for it.
+   */
+  status: 'succeeded' | 'failed' | 'timed-out' | 'changed' | 'cancelled';
+  exitCode?: number;
+  message?: string;
+  /** Last log lines of a run that did not succeed. */
+  logs?: string;
+}
+
+const RUN_ONCE_POLL_MS = 250;
+export const MAX_RUN_ONCE_MS = 10 * 60_000;
+/** Output kept for the latest background run of each target (characters, ANSI removed). */
+export const BACKGROUND_OUTPUT_LIMIT = 64 * 1024;
+/** Upper bound on a stop, beyond its SIGKILL grace. */
+const STOP_BOUND_MS = STOP_GRACE_MS + 3000;
+
+/**
+ * A background run of one target: a headless host command (no tab). At most one per
+ * target. It stays here until its whole process group is confirmed gone; a group that
+ * could not be ended keeps it here as `blocked`, which refuses new runs until the host
+ * reports the group gone or the module restarts (project reopened, app restarted).
+ */
+interface BackgroundRun {
+  /** Callers still waiting for it. When the last withdraws, the run is stopped. */
+  owners: Set<string>;
+  terminal?: BackendCommandTerminal;
+  output: string;
+  /** Reported by the host once the group is gone (or could not be ended). */
+  exit?: BackendTerminalExit;
+  /** Set once a stop was requested: a command that appears later is stopped at once. */
+  stopping?: 'timed-out' | 'cancelled' | 'disposed';
+  stop?: Promise<void>;
+  /** Processes of this run survived SIGKILL. */
+  blocked?: boolean;
+  error?: string;
+  /** Callers have their answer (it ended, failed to start, or is blocked). */
+  settled: boolean;
+  /** Removed from the table: nothing of it is running. */
+  ended: boolean;
+  done: Promise<void>;
+  settle: () => void;
+}
+
+/** Cancels received before their run registered, kept briefly so the run is refused when it arrives. */
+const EARLY_CANCEL_TTL_MS = 10 * 60_000;
+const EARLY_CANCEL_MAX = 256;
+
+function sameEnv(a: Record<string, string> | null | undefined, b: Record<string, string> | null | undefined): boolean {
+  const left = Object.entries(a ?? {}).sort(([x], [y]) => x.localeCompare(y));
+  const right = Object.entries(b ?? {}).sort(([x], [y]) => x.localeCompare(y));
+  return JSON.stringify(left) === JSON.stringify(right);
 }
 
 export interface LogsResult extends BackendTerminalReadResult {
@@ -389,6 +453,10 @@ export class RunManager {
         `"${target.name}" is already ${record.preparing ? 'starting' : record.status}. Use restart to start it again.`
       );
     }
+    if (this.background.get(id)?.blocked) throw new Error(this.survivedMessage(target));
+    if (this.isRunningInBackground(id)) {
+      throw new Error(`"${target.name}" is running in the background for a dashboard refresh. Try again when it finishes.`);
+    }
     if (this.disposed) throw new Error('The run manager is shutting down');
 
     // Claimed before the first await, so a second start (the panel and an
@@ -510,6 +578,237 @@ export class RunManager {
       }
     }
     return result;
+  }
+
+  // ─── Run once (dashboard collectors) ───────────────────────────────────
+
+  private readonly background = new Map<string, BackgroundRun>();
+  private readonly lastBackground = new Map<string, { output: string; exitCode?: number; endedAt: number }>();
+  private readonly cancels = new Map<string, () => void>();
+  private readonly earlyCancels = new Map<string, number>();
+
+  /** Whether a background run of this target is in progress or blocked. */
+  isRunningInBackground(id: string): boolean {
+    return this.background.has(id);
+  }
+
+  /** Output of the latest background run of this target, bounded. */
+  lastBackgroundOutput(id: string): { output: string; exitCode?: number; endedAt: number } | null {
+    return this.lastBackground.get(id) ?? null;
+  }
+
+  /**
+   * Run a target to completion for a dashboard refresh, as a headless host command: no
+   * terminal tab, and the host owns its process group (stopped with the module and at
+   * quit). Host-only, never an agent or panel tool. Runs nothing unless the target still
+   * has exactly the approved command, cwd and env.
+   *
+   * - A run already started from the Runs panel or an agent is waited for, never started
+   *   again and never stopped from here.
+   * - A background run already in progress is joined; `runId` identifies this caller.
+   * - The deadline is armed before anything is awaited. At the deadline the group is
+   *   stopped first and output read afterwards from memory; a command created after a stop
+   *   was requested is stopped at once.
+   * - The run counts as over only when the host reports its whole group gone. A group that
+   *   survives SIGKILL keeps the target blocked; a blocked target is refused at once and
+   *   never recovered here.
+   * - Only the latest run's output is kept, bounded.
+   */
+  async runOnce(id: string, approved: ApprovedRun, timeoutMs: number, runId = `run-${Math.random().toString(36).slice(2)}`): Promise<RunOnceResult> {
+    const deadline = this.now() + Math.min(Math.max(Number.isFinite(timeoutMs) ? timeoutMs : 0, 0), MAX_RUN_ONCE_MS);
+    if (this.takeEarlyCancel(runId)) return { status: 'cancelled' };
+    let target: RunTarget;
+    try {
+      target = this.requireTarget(id);
+    } catch (error) {
+      return { status: 'failed', message: error instanceof Error ? error.message : String(error) };
+    }
+    if (target.command !== approved.command || (target.cwd ?? null) !== (approved.cwd ?? null) || !sameEnv(target.env, approved.env)) {
+      return { status: 'changed', message: `"${target.name}" no longer has the approved command, folder or environment.` };
+    }
+    if (this.disposed) return { status: 'failed', message: 'The run manager is shutting down' };
+
+    let cancel!: () => void;
+    const cancelled = new Promise<'cancelled'>((resolve) => { cancel = () => resolve('cancelled'); });
+    this.cancels.set(runId, cancel);
+    const timer = this.sleep(Math.max(0, deadline - this.now())).then(() => 'timed-out' as const);
+    try {
+      const record = this.record(id);
+      if (isLive(record.status) || record.preparing) return await this.joinTerminalRun(target, record, timer, cancelled);
+      return await this.joinBackgroundRun(target, runId, timer, cancelled);
+    } finally {
+      this.cancels.delete(runId);
+    }
+  }
+
+  /** Withdraw `runId`, also when its run has not registered yet. A background run nobody else waits for is stopped. */
+  cancelRun(runId: string): void {
+    const cancel = this.cancels.get(runId);
+    if (cancel) {
+      cancel();
+      return;
+    }
+    const now = this.now();
+    for (const [key, at] of this.earlyCancels) if (now - at > EARLY_CANCEL_TTL_MS) this.earlyCancels.delete(key);
+    while (this.earlyCancels.size >= EARLY_CANCEL_MAX) this.earlyCancels.delete(this.earlyCancels.keys().next().value as string);
+    this.earlyCancels.set(runId, now);
+  }
+
+  private takeEarlyCancel(runId: string): boolean {
+    const at = this.earlyCancels.get(runId);
+    if (at === undefined) return false;
+    this.earlyCancels.delete(runId);
+    return this.now() - at <= EARLY_CANCEL_TTL_MS;
+  }
+
+  private async joinTerminalRun(target: RunTarget, record: RunRecord, timer: Promise<'timed-out'>, cancelled: Promise<'cancelled'>): Promise<RunOnceResult> {
+    let stop: 'timed-out' | 'cancelled' | null = null;
+    void timer.then(() => { stop ??= 'timed-out'; });
+    void cancelled.then(() => { stop ??= 'cancelled'; });
+    while (record.preparing && !stop) await this.sleep(RUN_ONCE_POLL_MS);
+    const generation = record.generation;
+    while (!stop && record.generation === generation && isLive(record.status)) await this.sleep(RUN_ONCE_POLL_MS);
+    // Started elsewhere: never stopped from here.
+    if (stop === 'cancelled') return { status: 'cancelled' };
+    if (stop === 'timed-out') return { status: 'timed-out', message: `"${target.name}" is running from the Runs panel and did not finish in time.` };
+    if (record.generation !== generation) return { status: 'failed', message: `"${target.name}" was restarted before it finished.` };
+    if (record.exitCode === 0 && record.status === 'stopped') return { status: 'succeeded', exitCode: 0 };
+    return { status: 'failed', ...(record.exitCode !== undefined ? { exitCode: record.exitCode } : {}), message: `"${target.name}" exited with code ${record.exitCode ?? 'unknown'}.` };
+  }
+
+  private survivedMessage(target: RunTarget): string {
+    return `Processes of the previous run of "${target.name}" survived SIGKILL and could not be stopped. Close and reopen the project or restart Nimbalyst to try again.`;
+  }
+
+  private async joinBackgroundRun(target: RunTarget, runId: string, timer: Promise<'timed-out'>, cancelled: Promise<'cancelled'>): Promise<RunOnceResult> {
+    // Claim synchronously, then await: nothing between the RPC and startBackground awaits,
+    // so two callers cannot both see an empty slot and a cancel cannot land between a
+    // check and a start. A blocked target is refused, never recovered here; it clears
+    // only when the host reports the group gone or the module restarts.
+    let run = this.background.get(target.id);
+    if (run?.blocked) return { status: 'failed', message: this.survivedMessage(target) };
+    if (!run) {
+      run = this.startBackground(target);
+      // The starter's deadline bounds the command itself.
+      const started = run;
+      void timer.then(() => this.stopBackground(target.id, started, 'timed-out'));
+    }
+    run.owners.add(runId);
+    const outcome = await Promise.race([run.done.then(() => 'done' as const), timer, cancelled]);
+    run.owners.delete(runId);
+    if (outcome === 'cancelled') {
+      if (run.owners.size === 0) await this.stopBackground(target.id, run, 'cancelled');
+      return { status: 'cancelled' };
+    }
+    if (outcome === 'timed-out' && run.owners.size === 0) await this.stopBackground(target.id, run, 'timed-out');
+    if (run.blocked) {
+      return {
+        status: outcome === 'timed-out' || run.stopping === 'timed-out' ? 'timed-out' : 'failed',
+        message: `"${target.name}" was stopped, but some of its processes survived SIGKILL. Close and reopen the project or restart Nimbalyst to run it again.`,
+        ...this.tailOf(run),
+      };
+    }
+    if (outcome === 'timed-out' || run.stopping === 'timed-out') {
+      return { status: 'timed-out', message: `"${target.name}" did not finish in time and was stopped.`, ...this.tailOf(run) };
+    }
+    if (run.error) return { status: 'failed', message: run.error, ...this.tailOf(run) };
+    if (run.exit?.leftovers) {
+      return { status: 'failed', message: `"${target.name}" exited but left processes running; they were stopped.`, ...this.tailOf(run) };
+    }
+    const exitCode = run.exit?.exitCode;
+    if (exitCode === 0 && !run.exit?.signal) return { status: 'succeeded', exitCode };
+    return {
+      status: 'failed',
+      ...(exitCode !== undefined ? { exitCode } : {}),
+      message: `"${target.name}" exited with code ${exitCode ?? 'unknown'}.`,
+      ...this.tailOf(run),
+    };
+  }
+
+  private tailOf(run: BackgroundRun): { logs?: string } {
+    const lines = run.output.split('\n');
+    const text = lines.slice(-FAILURE_LOG_LINES).join('\n').trim();
+    return text ? { logs: text } : {};
+  }
+
+  private startBackground(target: RunTarget): BackgroundRun {
+    let settle!: () => void;
+    const run: BackgroundRun = {
+      owners: new Set(), output: '', settled: false, ended: false,
+      done: new Promise<void>((resolve) => { settle = resolve; }),
+      settle: () => { if (!run.settled) { run.settled = true; settle(); } },
+    };
+    this.background.set(target.id, run);
+    this.changed();
+    void this.deps.terminals.createCommandTerminal({
+      key: target.id,
+      title: target.name,
+      command: target.command,
+      cwd: target.cwd,
+      env: target.env,
+      headless: true,
+    }).then(
+      (terminal) => {
+        run.terminal = terminal;
+        terminal.onOutput((chunk) => {
+          run.output = (run.output + chunk.data.replace(ANSI_PATTERN, '')).slice(-BACKGROUND_OUTPUT_LIMIT);
+        });
+        terminal.onExit((exit) => {
+          run.exit = exit;
+          if (exit.groupGone === false) {
+            run.blocked = true;
+            run.settle();
+            this.changed();
+            return;
+          }
+          this.endBackground(target.id, run);
+        });
+        // Created after a stop was requested (deadline, cancel, shutdown): stop it now.
+        if (run.stopping && !run.ended) void this.stopBackground(target.id, run, run.stopping);
+      },
+      (error) => {
+        run.error = `Could not start "${target.name}": ${error instanceof Error ? error.message : String(error)}`;
+        this.endBackground(target.id, run);
+      },
+    );
+    return run;
+  }
+
+  /** The whole group is gone: drop the run, keep only its bounded output, release the handle. */
+  private endBackground(id: string, run: BackgroundRun): void {
+    if (run.ended) return;
+    run.ended = true;
+    run.blocked = false;
+    if (this.background.get(id) === run) this.background.delete(id);
+    this.lastBackground.set(id, { output: run.output, ...(run.exit ? { exitCode: run.exit.exitCode } : {}), endedAt: this.now() });
+    this.deps.log(run.exit?.exitCode === 0 ? 'info' : 'warn', `[run] background "${id}" ended: ${run.error ?? run.stopping ?? `code ${run.exit?.exitCode ?? 'none'}`}`);
+    void run.terminal?.dispose().catch((error) => this.deps.log('warn', `[run] could not release background "${id}": ${String(error)}`));
+    run.settle();
+    this.changed();
+  }
+
+  /** Stop the run's group. Bounded; a group that is not confirmed gone leaves the run blocked. */
+  private stopBackground(id: string, run: BackgroundRun, reason: 'timed-out' | 'cancelled' | 'disposed'): Promise<void> {
+    if (run.ended) return Promise.resolve();
+    run.stopping ??= reason;
+    // No command yet: the create callback stops it as soon as it appears.
+    if (!run.terminal) return Promise.resolve();
+    const terminal = run.terminal;
+    run.stop ??= (async () => {
+      const result = await Promise.race([
+        terminal.stop({ graceMs: STOP_GRACE_MS }).catch(() => ({ escalated: true, groupGone: false })),
+        this.sleep(STOP_BOUND_MS).then(() => ({ escalated: true, groupGone: false })),
+      ]);
+      if (result.groupGone) {
+        this.endBackground(id, run);
+        return;
+      }
+      run.blocked = true;
+      this.deps.log('error', `[run] background "${id}": processes survived SIGKILL; the target stays blocked`);
+      run.settle();
+      this.changed();
+    })();
+    return run.stop;
   }
 
   // ─── Stop ────────────────────────────────────────────────────────────────
@@ -673,6 +972,8 @@ export class RunManager {
   /** The module is stopping. The host stops the terminals; this only stops the watchers. */
   dispose(): void {
     this.disposed = true;
+    // The host also stops every command this module owns when the module stops.
+    for (const [id, run] of this.background) void this.stopBackground(id, run, 'disposed');
     for (const record of this.records.values()) {
       record.generation += 1;
       this.settle(record);

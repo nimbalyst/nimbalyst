@@ -1,7 +1,12 @@
 import { BrowserWindow } from "electron";
+import { resolve } from 'node:path';
 import { McpError, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
-import { findWindowIdForWorkspacePath, getAvailableExtensionTools, documentStateBySession } from "../mcpWorkspaceResolver";
+import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
+import { extensionMcpToolFullName, isEligibleExtensionTranscriptWidget, sanitizeExtensionMcpToolName } from '@nimbalyst/runtime/ai/server/services/mcpTopology';
+import { findWindowIdForWorkspacePath, getAvailableBackendTools, getAvailableExtensionTools, documentStateBySession } from "../mcpWorkspaceResolver";
 import { requestFromRenderer } from "../rendererRequest";
+import type { InteractivePromptCallExtra } from "./interactivePromptKeepalive";
+import { awaitExtensionToolAnswer, cancelledExtensionToolResult, prepareExtensionToolWait, resolveInteractiveExtensionToolCallId, supportsInteractiveExtensionTools } from './extensionToolInteractions';
 import {
   forgetBrowserAlias,
   handleAgentBrowserOpenSession,
@@ -12,6 +17,7 @@ import {
 type McpToolResult = {
   content: Array<{ type: string; text: string }>;
   isError: boolean;
+  structuredContent?: Record<string, unknown>;
 };
 
 export async function handleExtensionTool(
@@ -20,7 +26,30 @@ export async function handleExtensionTool(
   args: any,
   sessionId: string | undefined,
   workspacePath: string | undefined,
-  expectedExtensionId?: string
+  expectedExtensionId?: string,
+  request?: unknown,
+  extra?: InteractivePromptCallExtra,
+): Promise<McpToolResult> {
+  // Stop/archive can arrive while the catalog, window routing or session row
+  // is being read. Keep the intent until the call returns or takes a waiter.
+  const intent = sessionId && request ? prepareExtensionToolWait(sessionId) : undefined;
+  try {
+    return await executeExtensionTool(toolName, originalName, args, sessionId, workspacePath, expectedExtensionId, request, extra, intent);
+  } finally {
+    intent?.dispose();
+  }
+}
+
+async function executeExtensionTool(
+  toolName: string,
+  originalName: string,
+  args: any,
+  sessionId: string | undefined,
+  workspacePath: string | undefined,
+  expectedExtensionId: string | undefined,
+  request: unknown,
+  extra: InteractivePromptCallExtra | undefined,
+  intent: ReturnType<typeof prepareExtensionToolWait> | undefined,
 ): Promise<McpToolResult> {
   // Check if this is an extension tool - use session-specific state
   const currentDocState = sessionId
@@ -80,6 +109,7 @@ export async function handleExtensionTool(
       isError: true,
     };
   }
+  if (extensionTool.interactive) intent?.bind(extensionTool.extensionId, targetWindow);
 
   // Open agent browser sessions as real browser tabs in the workspace window
   // (issue #1728) unless the caller explicitly asked for headless without
@@ -115,6 +145,20 @@ export async function handleExtensionTool(
   // Prefer filePath from tool args (agent targeting a specific file) over session state
   const activeFilePath = toolArgs?.filePath || currentDocState?.filePath;
   const TOOL_TIMEOUT_MS = 30000;
+  const interactiveSession = extensionTool.interactive && sessionId && request ? await AISessionsRepository.get(sessionId) : undefined;
+  const interactive = interactiveSession && supportsInteractiveExtensionTools(interactiveSession.provider);
+  const timeoutMs = typeof extensionTool.interactive === 'object' ? extensionTool.interactive.timeoutMs : undefined;
+  const toolError = (text: string): McpToolResult => ({ content: [{ type: 'text', text }], isError: true });
+  if (interactive && intent?.reason) return cancelledExtensionToolResult(intent.reason);
+  if (!interactive) intent?.dispose();
+  if (interactive && timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)) {
+    return toolError('An interactive tool timeout must be a positive safe integer in milliseconds.');
+  }
+  if (interactive && !isEligibleExtensionTranscriptWidget(extensionTool.extensionId, !!extensionTool.hasTranscriptWidget, 1)) {
+    return toolError('This interactive tool does not have an eligible transcript widget.');
+  }
+  if (interactiveSession?.isArchived && interactive) return cancelledExtensionToolResult('session-archived');
+  if (interactive && targetWindow.isDestroyed()) return cancelledExtensionToolResult('window-closed');
 
   // Send IPC to renderer to execute the tool.
   // Use the extension's original name (may contain dots) since the
@@ -128,11 +172,15 @@ export async function handleExtensionTool(
       context: {
         workspacePath,
         activeFilePath,
-        ...(expectedExtensionId ? { expectedExtensionId } : {}),
+        ...(expectedExtensionId || interactive ? { expectedExtensionId: expectedExtensionId ?? extensionTool.extensionId } : {}),
       },
     },
     { timeoutMs: TOOL_TIMEOUT_MS, resultChannelPrefix: "mcp-extension-result" }
   );
+
+  if (interactive && intent?.reason) {
+    return cancelledExtensionToolResult(intent.reason);
+  }
 
   if (outcome.status === "timedOut") {
     console.error(`[MCP Server] Extension tool timed out:`, {
@@ -163,7 +211,7 @@ export async function handleExtensionTool(
   const result = outcome.response;
   const hasExplicitSuccess = typeof result?.success === "boolean";
   const hasError = !!result?.error;
-  const success = hasExplicitSuccess ? result.success : !hasError;
+  const success = interactive ? result?.success === true && !hasError : hasExplicitSuccess ? result.success : !hasError;
 
   if (success && extensionTool.name === "browser.close_session" && rawBrowserSessionId) {
     forgetBrowserAlias(sessionId, rawBrowserSessionId);
@@ -176,6 +224,45 @@ export async function handleExtensionTool(
   const errorContext = result?.errorContext;
 
   let responseText: string;
+  if (success && interactive && interactiveSession && sessionId) {
+    try {
+      const session = await AISessionsRepository.get(sessionId);
+      if (!session || session.isArchived) {
+        return cancelledExtensionToolResult('session-archived');
+      }
+      if (!session.workspacePath || ![session.workspacePath, session.worktreePath, session.worktreeProjectPath]
+        .some(path => path && resolve(path) === resolve(workspacePath))) {
+        return toolError('The interactive extension tool requires the workspace of its own session.');
+      }
+      const callId = resolveInteractiveExtensionToolCallId(interactiveSession.provider, request);
+      if (!callId) return toolError('The MCP provider did not supply a transcript tool call ID for this interactive tool.');
+      const dispatchName = sanitizeExtensionMcpToolName(extensionTool.name);
+      const [currentTools, backendTools] = await Promise.all([
+        getAvailableExtensionTools(workspacePath, activeFilePath), getAvailableBackendTools(workspacePath, activeFilePath),
+      ]);
+      const candidates = currentTools.filter(tool => sanitizeExtensionMcpToolName(tool.name) === dispatchName);
+      if (intent?.reason) return cancelledExtensionToolResult(intent.reason);
+      const current = candidates.find(tool => tool.extensionId === extensionTool.extensionId && tool.interactive);
+      if (!current) {
+        return cancelledExtensionToolResult('extension-disabled');
+      }
+      if (!isEligibleExtensionTranscriptWidget(current.extensionId, !!current.hasTranscriptWidget, candidates.length,
+        backendTools.some(tool => sanitizeExtensionMcpToolName(tool.name) === dispatchName))) {
+        return toolError('This interactive tool does not have a unique transcript widget.');
+      }
+      const answer = awaitExtensionToolAnswer({
+        sessionId, workspacePath, projectPath: session.workspacePath, provider: interactiveSession.provider, window: targetWindow,
+        extensionId: extensionTool.extensionId, toolName: extensionMcpToolFullName(extensionTool.extensionId, extensionTool.name),
+        request, extra, callId, timeoutMs, args: args ?? {}, presented: result,
+      });
+      intent?.dispose();
+      return await answer;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('[MCP Server] Failed to complete extension tool wait:', message);
+      return toolError(message);
+    }
+  }
   if (success) {
     if (result?.message) {
       responseText = result.message;

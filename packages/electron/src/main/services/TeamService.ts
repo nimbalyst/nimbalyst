@@ -2344,7 +2344,7 @@ async function attemptAutoMatchTeam(workspacePath: string, attempt: number): Pro
     }
 
     // Why: callers run autoMatch and initializeTrackerSync in parallel
-    // (WorkspaceManagerWindow, index.ts CLI open, RepositoryManager
+    // (the start page window, index.ts CLI open, RepositoryManager
     // auth-change reinit). The parallel init typically races ahead, finds
     // no team yet via findTeamForWorkspace, and bails at a debug-level
     // log line that never makes it to main.log. We use the race-safe

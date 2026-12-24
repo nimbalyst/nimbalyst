@@ -22,11 +22,13 @@
  * - Message reloads (ai:message-logged) for sessions not currently mounted
  */
 
+import { hostSessionShownIn } from './atoms/hostSessions';
 import { canvasWorkingSetRegistry } from '@nimbalyst/runtime/canvas/canvasPresence';
 import { store } from '@nimbalyst/runtime/store';
 import {
   sessionProcessingAtom,
   sessionProcessingStateAtom,
+  sessionHostTurnIdAtom,
   pruneClosedSessionDataAtom,
   sessionDataReleaseListenersAtom,
   reloadSessionDataAtom,
@@ -38,6 +40,8 @@ import {
   sessionLastReadAtom,
   sessionHasPendingInteractivePromptAtom,
   sessionPendingPromptsAtom,
+  promptsAtTurnEndAtom,
+  refreshPendingPromptsAtom,
   sessionRegistryAtom,
   sessionChildrenAtom,
   sessionStoreAtom,
@@ -92,6 +96,7 @@ const transcriptAccumulator = new TranscriptStreamAccumulator({
   // Keep events while a load is in flight: its snapshot may predate them.
   isSessionTracked: (sessionId) =>
     isSessionDataResident(store.get(sessionStoreAtom(sessionId))) || isSessionLoadInFlight(sessionId),
+  isSessionViewed: sessionViewRetention.isViewed,
   // A rebuild held behind the on-screen transcript (#919) is released by a
   // reload; some writers never send one.
   requestSnapshot: (sessionId) => {
@@ -207,6 +212,8 @@ function ensureMultiProjectSubscribers(): void {
  * workstream's active child, or the selected session itself.
  */
 function getCurrentlyViewedSessionId(workspacePath: string): string | null {
+  // While the project shows a remote host session, no local session is being looked at.
+  if (hostSessionShownIn(store.get, workspacePath)) return null;
   const selectedWorkstream = store.get(selectedWorkstreamAtom(workspacePath));
   if (!selectedWorkstream) return null;
   return store.get(workstreamActiveChildAtom(selectedWorkstream.id)) || selectedWorkstream.id;
@@ -338,6 +345,7 @@ export function initSessionStateListeners(): () => void {
       type === 'session:error' ||
       type === 'session:interrupted';
     if (isTerminalEvent) {
+      store.set(sessionHostTurnIdAtom(sessionId), null);
       // A session that has stopped is not editing anything, whether it stopped
       // by finishing, by erroring, or by being interrupted. This is the local
       // half of working-set expiry: a session that dies mid-edit without
@@ -346,6 +354,7 @@ export function initSessionStateListeners(): () => void {
       // away, taking every claim it carried with it.
       canvasWorkingSetRegistry.apply({ type: 'disconnect', sessionId });
       store.set(sessionProcessingAtom(sessionId), false);
+      store.set(promptsAtTurnEndAtom(sessionId), new WeakSet(store.get(sessionPendingPromptsAtom(sessionId))));
       store.set(sessionHasPendingInteractivePromptAtom(sessionId), false);
       // Also clear the workspace-scoped streaming flag. The atom looks up
       // workspacePath from `sessionActivityIndexAtom` when not provided, so
@@ -380,6 +389,10 @@ export function initSessionStateListeners(): () => void {
 
     const resolvedWorkspacePath = ownedWorkspacePath;
     const turnBoundaryTimestamp = typeof event.timestamp === 'number' ? event.timestamp : Date.now();
+
+    if (type === 'session:started' || type === 'session:streaming') {
+      store.set(sessionHostTurnIdAtom(sessionId), event.hostTurnId ?? null);
+    }
 
     switch (type) {
       // Session is actively running
@@ -895,10 +908,8 @@ export function initSessionStateListeners(): () => void {
    */
   const handleToolPermissionResolved = (data: { sessionId: string; requestId: string }) => {
     const { sessionId, requestId } = data;
-    if (!sessionId) return;
-    store.set(sessionHasPendingInteractivePromptAtom(sessionId), false);
-    const current = store.get(sessionPendingPromptsAtom(sessionId));
-    store.set(sessionPendingPromptsAtom(sessionId), current.filter(p => p.promptId !== requestId));
+    if (!sessionId || !requestId) return;
+    store.set(refreshPendingPromptsAtom, sessionId, requestId);
   };
 
   /**

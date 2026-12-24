@@ -112,6 +112,7 @@ class SessionIndexUpdatesTest {
         assertEquals("new draft", sent.get("draftInput").asString)
         assertEquals(20L, sent.get("draftUpdatedAt").asLong)
         assertFalse(entry.has("isExecuting"))
+        assertFalse("phones never send the top-level mark", entry.has("transcriptSyncDisabled"))
     }
 
     @Test

@@ -7,6 +7,7 @@ import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import {
   syncConfigAtom,
   setSyncConfigAtom,
+  syncPreferencesOf,
 } from '../../../store/atoms/appSettings';
 import { organizationDirectoryAtom, personalAccountsAtom } from '../../../store/atoms/settingsDomains';
 import { stytchAuthAtom } from '../../../store/atoms/stytchAuth';
@@ -95,7 +96,8 @@ export function SyncPanel() {
   const handleEnvironmentSwitch = async (newEnv: 'development' | 'production') => {
     // Build new config with environment - serverUrl is derived by the backend from environment
     // Don't set serverUrl explicitly to avoid stale persisted values
-    const newConfig = { ...config, environment: newEnv, serverUrl: '' };
+    // Preferences only: sync:set-config never carries project scope or on/off.
+    const newConfig = syncPreferencesOf({ ...config, environment: newEnv, serverUrl: '' });
 
     // Update atom (will trigger debounced persistence, but we also save immediately below)
     updateConfig({ environment: newEnv, serverUrl: '' });

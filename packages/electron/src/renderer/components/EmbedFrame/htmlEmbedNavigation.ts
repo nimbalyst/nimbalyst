@@ -34,6 +34,7 @@ import {
   sharedFoldersAtom,
 } from '../../store/atoms/collabDocuments';
 import { resolveSharedPageLink } from './sharedPageLinks';
+import { isDashboardFileReference } from '@nimbalyst/runtime/utils/dashboardFiles';
 
 const PERSONAL_PAGE_PREFIX = 'personal-doc://';
 
@@ -86,6 +87,8 @@ function openRelativePageLink(href: string, newTab: boolean, base: Exclude<HtmlL
 export function isWorkspaceHtmlEmbed(src: string, documentPath: string | null | undefined): boolean {
   if (documentPath && isCollabUri(documentPath)) return false;
   if (/^[a-z][a-z0-9+.-]+:/i.test(src) && !/^file:/i.test(src)) return false;
+  // A dashboard never takes the HTML embed sandbox, however its link is spelled.
+  if (isDashboardFileReference(src)) return false;
   return isHtmlPagePath(src.split(/[?#]/)[0]);
 }
 

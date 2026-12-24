@@ -98,6 +98,8 @@ fun DocumentEditorScreen(
     relativePath: String,
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
+    /** The file itself opens answer-only (a run sheet from the Overview entry); pages reached by links do not. */
+    answerOnly: Boolean = false,
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as NimbalystApplication
@@ -184,6 +186,7 @@ fun DocumentEditorScreen(
                     onBack = backAction,
                     title = spec.title,
                     readOnly = spec.readOnly,
+                    answerOnly = answerOnly && current == relativePath,
                     header = spec.typeName?.let { typeName -> { WikiPageHeader(typeName, spec.fields) } },
                     onLink = { href, title -> follow(href, title, spec.snapshot) },
                 )

@@ -48,6 +48,7 @@ import { MarkdownPasteExtension } from './builtin/MarkdownPasteExtension';
 import { MermaidExtension } from './builtin/MermaidExtension';
 import { QuadrantExtension } from './builtin/QuadrantExtension';
 import { ChartExtension } from './builtin/ChartExtension';
+import { RunSheetExtension } from './builtin/RunSheetExtension';
 import { CodeExcerptExtension } from './builtin/CodeExcerptExtension';
 import { CalloutExtension } from './builtin/CalloutExtension';
 import { TocExtension } from './builtin/TocExtension';
@@ -172,6 +173,7 @@ export function buildNimbalystRootExtension(
     MermaidExtension,
     QuadrantExtension,
     ChartExtension,
+    RunSheetExtension,
     CodeExcerptExtension,
     CalloutExtension,
     TocExtension,

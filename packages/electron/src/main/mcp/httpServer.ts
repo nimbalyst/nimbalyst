@@ -3,6 +3,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { FIRST_PARTY_TOOL_TO_SERVER, MCP_CORE, MCP_EXTENSION_DEV, MCP_PROXY_TOOL_NAMES, extensionServerConfigKey, isExtensionServerConfigKey, parseMcpProxyCall } from "@nimbalyst/runtime/ai/server";
+import { extensionMcpToolFullName, sanitizeExtensionMcpToolName } from "@nimbalyst/runtime/ai/server/services/mcpTopology";
 import { activeExtensionDevTools, proxyToolSchemas, searchProxyCatalog, validateProxyArguments } from "./mcpToolProxy";
 import { connectMcpTransport } from "./connectMcpTransport";
 import {
@@ -17,8 +18,9 @@ import * as path from "path";
 import { BrowserWindow } from "electron";
 import { getMostRecentlyFocusedWorkspaceWindow, windowStates, windowFocusOrder } from "../window/WindowManager";
 import { windows } from "../window/windowState";
-import { workspaceToWindowMap } from "./mcpWorkspaceResolver";
-import { requireMcpAuth } from "./mcpAuth";
+import { notifyTranscriptToolCatalogChanged, workspaceToWindowMap } from "./mcpWorkspaceResolver";
+import { authenticateMcpRequest, sameMcpPrincipal, type McpPrincipal } from "./mcpAuth";
+import { identifyMcpConnection, identifyPermissionRequest } from "./mcpConnectionIdentity";
 import { closeMcpRemoteGatewayIfStarted, getMcpRemoteGateway } from "../services/mcpOAuth";
 import { handleGatewayRequest, isGatewayPath } from "../services/mcpOAuth/gatewayRoute";
 import { getAllowedClipOrigin, hasAllowedClipContentType } from "./clipRequestGuards";
@@ -116,6 +118,7 @@ import {
   feedbackToolSchemas,
 } from "./tools/feedbackToolHandlers";
 import { handleExtensionTool } from "./tools/extensionToolHandler";
+import { initializeExtensionToolInteractions } from "./tools/extensionToolInteractions";
 // Host + core tool surfaces folded onto the unified server (MCP consolidation
 // Phase 5). Each standalone server still runs (legacy ports, retired in Phase 7)
 // but exports its schemas + a dispatch fn so the unified `/mcp/host` (and core
@@ -126,6 +129,7 @@ import {
   dispatchSessionContextTool,
 } from "./sessionContextServer";
 import { META_AGENT_TOOL_DEFS, dispatchMetaAgentTool } from "./metaAgentServer";
+import { PROJECT_ASK_TOOL_DEFS, PROJECT_ASK_TOOL_NAMES, dispatchProjectAskTool, mayAskProjects } from "./projectAskTools";
 import {
   buildSessionMetaToolSchemas,
   dispatchSessionMetaTool,
@@ -156,10 +160,12 @@ export {
 let mcpServer: Server | null = null;
 
 // Store active SSE transports by session ID
-const activeTransports = new Map<string, SSEServerTransport>();
+const activeTransports = new Map<string, { transport: SSEServerTransport; principal: McpPrincipal }>();
 
 interface StreamableTransportMetadata {
   transport: StreamableHTTPServerTransport;
+  /** Who opened it. Every later request on it has to be the same caller. */
+  principal: McpPrincipal;
   nimbalystSessionId?: string;
 }
 const activeStreamableTransports = new Map<
@@ -211,7 +217,8 @@ export function registerExtensionTools(
 // When a backend module (re)registers its MCP tools, tell connected sessions to
 // re-fetch their tool list. Notifying all connected servers is cheap and
 // idempotent (clients just re-list), so we skip per-workspace path resolution.
-setBackendToolsChangeNotifier((_workspacePath: string) => {
+setBackendToolsChangeNotifier((workspacePath: string) => {
+  notifyTranscriptToolCatalogChanged(workspacePath);
   for (const servers of serversByWorkspace.values()) {
     for (const server of servers) {
       server.sendToolListChanged().catch(() => {
@@ -225,7 +232,7 @@ setBackendToolsChangeNotifier((_workspacePath: string) => {
 
 export async function cleanupMcpServer() {
   // Close all active SSE transports
-  for (const [sessionId, transport] of activeTransports.entries()) {
+  for (const [sessionId, { transport }] of activeTransports.entries()) {
     try {
       if (transport.onclose) {
         transport.onclose();
@@ -370,16 +377,8 @@ export async function startMcpHttpServer(
   }
 
   httpServerInstance = httpServer;
+  initializeExtensionToolInteractions();
   return { httpServer, port };
-}
-
-/**
- * Sanitize a tool name so it matches the Claude API pattern ^[a-zA-Z0-9_-]{1,128}$.
- * Extension tools use dots as namespace separators (e.g. "automations.list"),
- * which Claude API rejects. Replace dots with underscores.
- */
-function sanitizeToolName(name: string): string {
-  return name.replace(/\./g, '_');
 }
 
 /**
@@ -422,7 +421,9 @@ export function createSharedMcpServer(
   // `tools=a,b,c` query: ListTools serves only these and CallTool rejects the
   // rest. Used by providers whose harness has a tool-schema budget (agy).
   toolAllowlist?: ReadonlySet<string>,
-  proxyServers?: ReadonlySet<string>
+  proxyServers?: ReadonlySet<string>,
+  /** Who the connection's token says is calling. */
+  principal?: McpPrincipal
 ): Server {
   // Name the server after the endpoint it serves so multi-endpoint logs are
   // distinguishable. The SDK namespaces tools by the client's config-key, not
@@ -465,6 +466,7 @@ export function createSharedMcpServer(
       ...settingsToolSchemas,
       ...SESSION_CONTEXT_TOOL_SCHEMAS,
       ...META_AGENT_TOOL_DEFS,
+      ...(mayAskProjects(principal) ? PROJECT_ASK_TOOL_DEFS : []),
       ...sessionMetaSchemas,
     ];
   }
@@ -498,7 +500,7 @@ export function createSharedMcpServer(
         const owner = extensionServerConfigKey(extensionShortNameFromId(tool.extensionId));
         if (!extensionServers.has(owner)) continue;
         targets.push({
-          name: `mcp__${owner}__${sanitizeToolName(tool.name)}`,
+          name: extensionMcpToolFullName(tool.extensionId, tool.name),
           description: tool.description,
           inputSchema: tool.inputSchema,
           route: { kind: "moduleId" in tool ? "backend" : "renderer", extensionId: tool.extensionId, name: tool.name },
@@ -506,7 +508,7 @@ export function createSharedMcpServer(
       }
     }
     if (proxyServers?.has(MCP_EXTENSION_DEV) && activeExtensionDevTools) {
-      for (const tool of (await activeExtensionDevTools(workspacePath).list()).tools) {
+      for (const tool of (await activeExtensionDevTools(workspacePath, sessionId).list()).tools) {
         targets.push({
           name: `mcp__${MCP_EXTENSION_DEV}__${tool.name}`,
           description: tool.description ?? "",
@@ -534,7 +536,7 @@ export function createSharedMcpServer(
       // would otherwise run (and be discarded) on every extension endpoint.
       const extensionTools = await listExtensionTools();
       allTools = selectExtensionToolsForEndpoint(extensionTools, endpoint.extensionShortName).map(tool => ({
-        name: sanitizeToolName(tool.name),
+        name: sanitizeExtensionMcpToolName(tool.name),
         description: tool.description,
         inputSchema: tool.inputSchema,
       }));
@@ -597,12 +599,12 @@ export function createSharedMcpServer(
       if (!validation.valid) return fail(validation.errorMessage);
       const route = tool.route;
       if (route?.kind === "dev") {
-        const dev = activeExtensionDevTools?.(workspacePath);
+        const dev = activeExtensionDevTools?.(workspacePath, sessionId);
         if (!dev) return fail("Tool unavailable in this session.");
         return dev.call({ ...request, params: { ...request.params, name: route.name, arguments: call.args } });
       }
       if (route?.kind === "renderer") {
-        return handleExtensionTool(route.name, call.name, call.args, sessionId, workspacePath, route.extensionId);
+        return handleExtensionTool(route.name, call.name, call.args, sessionId, workspacePath, route.extensionId, request, extra);
       }
       if (route?.kind === "backend") {
         const workspace = workspacePath && await resolveBackendWorkspacePath(workspacePath);
@@ -808,7 +810,12 @@ export function createSharedMcpServer(
             if (excludeHostSettings) {
               throw new Error(`Tool "${toolName}" is not available in this session`);
             }
-            return dispatchSettingsTool(name, args, sessionId ?? "", workspacePath);
+            return dispatchSettingsTool(name, args, sessionId ?? "", workspacePath, {
+              request,
+              extra,
+              // The CLI names any project it likes, so no project is its own.
+              ownProject: principal && principal.kind !== "app" ? principal.workspacePath : undefined,
+            });
           }
           if (SESSION_CONTEXT_TOOL_NAMES.has(toolName)) {
             return dispatchSessionContextTool(name, args, sessionId ?? "", workspacePath ?? "");
@@ -821,6 +828,9 @@ export function createSharedMcpServer(
               args
             );
             return { content: [{ type: "text", text }], isError: false };
+          }
+          if (PROJECT_ASK_TOOL_NAMES.has(toolName)) {
+            return dispatchProjectAskTool(toolName, args, principal);
           }
           if (toolName === "update_session_meta") {
             return dispatchSessionMetaTool(name, args, sessionId ?? "");
@@ -839,7 +849,7 @@ export function createSharedMcpServer(
               });
             }
           }
-          return handleExtensionTool(toolName, name, args, sessionId, workspacePath);
+          return handleExtensionTool(toolName, name, args, sessionId, workspacePath, undefined, request, extra);
       }
     } catch (error) {
       console.error(`[MCP:${serverName}] Tool "${name}" failed:`, error);
@@ -968,7 +978,8 @@ async function tryCreateServer(port: number): Promise<any> {
         // /mcp. Reuses the same handler/widget/cache as the (dead-interactively)
         // --permission-prompt-tool path — only the transport differs.
         if (pathname === "/permission" && req.method === "POST") {
-          if (!requireMcpAuth(req)) {
+          const permissionPrincipal = authenticateMcpRequest(req);
+          if (!permissionPrincipal) {
             res.writeHead(401);
             res.end("Unauthorized");
             return;
@@ -981,6 +992,12 @@ async function tryCreateServer(port: number): Promise<any> {
           if (!permSessionId || !permToolName) {
             res.writeHead(400, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ decision: "ask", reason: "missing sessionId or toolName" }));
+            return;
+          }
+          const asker = await identifyPermissionRequest(permissionPrincipal, { sessionId: permSessionId, cwd: body?.cwd });
+          if (!asker) {
+            res.writeHead(403, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ decision: "ask", reason: "token belongs to a different session" }));
             return;
           }
           // NIM-2607: if the CLI that asked dies, this socket closes. Give the
@@ -996,8 +1013,8 @@ async function tryCreateServer(port: number): Promise<any> {
             // The handler blocks until the user answers the widget (up to ~10m).
             const result = await handleToolPermission(
               { tool_name: permToolName, input: body?.toolInput ?? {} },
-              permSessionId,
-              body?.cwd,
+              asker.sessionId,
+              asker.cwd,
               {},
               { signal: permissionAbort.signal },
             );
@@ -1024,16 +1041,17 @@ async function tryCreateServer(port: number): Promise<any> {
 
         // Remote MCP gateway (docs/MCP_OAUTH.md): forwards to a configured
         // remote server and attaches its credential, so the credential never
-        // reaches the CLI. Gated by the same per-launch bearer as /mcp.
+        // reaches the CLI. Gated by its own route-scoped bearer.
         if (isGatewayPath(pathname)) {
           await handleGatewayRequest(getMcpRemoteGateway(), req, res, pathname);
           return;
         }
 
         // Issue #146: every non-OPTIONS request to an /mcp endpoint must carry
-        // the per-launch bearer token. /clip stays open below (intentional, per
-        // plan: web-clipper extension fires from the user's browser).
-        if (isMcpEndpoint(pathname) && !requireMcpAuth(req)) {
+        // a bearer token. /clip stays open below (intentional, per plan:
+        // web-clipper extension fires from the user's browser).
+        const principal = isMcpEndpoint(pathname) ? authenticateMcpRequest(req) : null;
+        if (isMcpEndpoint(pathname) && !principal) {
           res.writeHead(401);
           res.end("Unauthorized");
           return;
@@ -1050,13 +1068,18 @@ async function tryCreateServer(port: number): Promise<any> {
         }
 
         // Handle SSE GET request to establish connection
-        if (isMcpEndpoint(pathname) && req.method === "GET") {
+        if (principal && req.method === "GET") {
           // Streamable HTTP GET (session established, uses Mcp-Session-Id header)
           if (mcpSessionIdHeader) {
             const metadata = activeStreamableTransports.get(mcpSessionIdHeader);
             if (!metadata) {
               res.writeHead(404);
               res.end("Streamable session not found");
+              return;
+            }
+            if (!sameMcpPrincipal(metadata.principal, principal)) {
+              res.writeHead(403);
+              res.end("This connection belongs to a different caller");
               return;
             }
 
@@ -1076,21 +1099,31 @@ async function tryCreateServer(port: number): Promise<any> {
           }
 
           // Extract workspace path and session ID from query parameters
-          const workspacePath = parsedUrl.query.workspacePath as
+          const claimedWorkspacePath = parsedUrl.query.workspacePath as
             | string
             | undefined;
-          const sessionId = parsedUrl.query.sessionId as string | undefined;
+          const claimedSessionId = parsedUrl.query.sessionId as string | undefined;
 
-          if (workspacePath !== undefined && typeof workspacePath !== 'string') {
+          if (claimedWorkspacePath !== undefined && typeof claimedWorkspacePath !== 'string') {
             res.writeHead(400);
             res.end("Invalid workspacePath parameter");
             return;
           }
-          if (sessionId !== undefined && typeof sessionId !== 'string') {
+          if (claimedSessionId !== undefined && typeof claimedSessionId !== 'string') {
             res.writeHead(400);
             res.end("Invalid sessionId parameter");
             return;
           }
+          const identity = await identifyMcpConnection(principal, {
+            workspacePath: claimedWorkspacePath,
+            sessionId: claimedSessionId,
+          });
+          if (!identity.ok) {
+            res.writeHead(403);
+            res.end(identity.reason);
+            return;
+          }
+          const { workspacePath, sessionId } = identity;
 
           registerWorkspaceMappingForConnection(workspacePath);
 
@@ -1100,13 +1133,14 @@ async function tryCreateServer(port: number): Promise<any> {
             mcpEndpoint ?? { kind: "legacy" },
             parsedUrl.query.hostExcludeSettings === "1",
             parseToolAllowlist(parsedUrl.query.tools),
-            parseProxyServers(parsedUrl.query.server)
+            parseProxyServers(parsedUrl.query.server),
+            principal
           );
 
           // Create SSE transport. The message path must match this endpoint so
           // the client POSTs follow-ups back to the same /mcp[/...] path.
           const transport = new SSEServerTransport(pathname || "/mcp", res);
-          activeTransports.set(transport.sessionId, transport);
+          activeTransports.set(transport.sessionId, { transport, principal });
 
           // SSE keepalive: send periodic comment pings to prevent the
           // TCP connection from going idle during long-running MCP tool
@@ -1162,7 +1196,7 @@ async function tryCreateServer(port: number): Promise<any> {
                 res.end();
               }
             });
-        } else if (isMcpEndpoint(pathname) && req.method === "POST") {
+        } else if (principal && req.method === "POST") {
           // Legacy SSE POST flow: route to existing SSE transport if found
           const legacyTransportSessionId = parsedUrl.query.sessionId as
             | string
@@ -1179,8 +1213,13 @@ async function tryCreateServer(port: number): Promise<any> {
             : undefined;
 
           if (legacyTransport && !mcpSessionIdHeader) {
+            if (!sameMcpPrincipal(legacyTransport.principal, principal)) {
+              res.writeHead(403);
+              res.end("This connection belongs to a different caller");
+              return;
+            }
             try {
-              await legacyTransport.handlePostMessage(req, res);
+              await legacyTransport.transport.handlePostMessage(req, res);
             } catch (error) {
               console.error(
                 "[MCP Server] Error handling legacy SSE POST message:",
@@ -1218,6 +1257,12 @@ async function tryCreateServer(port: number): Promise<any> {
             return;
           }
 
+          if (streamableMetadata && !sameMcpPrincipal(streamableMetadata.principal, principal)) {
+            res.writeHead(403);
+            res.end("This connection belongs to a different caller");
+            return;
+          }
+
           if (!streamableMetadata) {
             if (!isInitializePayload(parsedBody)) {
               res.writeHead(400);
@@ -1225,23 +1270,33 @@ async function tryCreateServer(port: number): Promise<any> {
               return;
             }
 
-            const workspacePath = parsedUrl.query.workspacePath as
+            const claimedWorkspacePath = parsedUrl.query.workspacePath as
               | string
               | undefined;
-            const nimbalystSessionId = parsedUrl.query.sessionId as
+            const claimedSessionId = parsedUrl.query.sessionId as
               | string
               | undefined;
 
-            if (workspacePath !== undefined && typeof workspacePath !== 'string') {
+            if (claimedWorkspacePath !== undefined && typeof claimedWorkspacePath !== 'string') {
               res.writeHead(400);
               res.end("Invalid workspacePath parameter");
               return;
             }
-            if (nimbalystSessionId !== undefined && typeof nimbalystSessionId !== 'string') {
+            if (claimedSessionId !== undefined && typeof claimedSessionId !== 'string') {
               res.writeHead(400);
               res.end("Invalid sessionId parameter");
               return;
             }
+            const identity = await identifyMcpConnection(principal, {
+              workspacePath: claimedWorkspacePath,
+              sessionId: claimedSessionId,
+            });
+            if (!identity.ok) {
+              res.writeHead(403);
+              res.end(identity.reason);
+              return;
+            }
+            const { workspacePath, sessionId: nimbalystSessionId } = identity;
 
             registerWorkspaceMappingForConnection(workspacePath);
 
@@ -1251,7 +1306,8 @@ async function tryCreateServer(port: number): Promise<any> {
               mcpEndpoint ?? { kind: "legacy" },
               parsedUrl.query.hostExcludeSettings === "1",
               parseToolAllowlist(parsedUrl.query.tools),
-              parseProxyServers(parsedUrl.query.server)
+              parseProxyServers(parsedUrl.query.server),
+              principal
             );
             if (workspacePath) {
               if (!serversByWorkspace.has(workspacePath)) {
@@ -1265,6 +1321,7 @@ async function tryCreateServer(port: number): Promise<any> {
               onsessioninitialized: (streamableSessionId) => {
                 activeStreamableTransports.set(streamableSessionId, {
                   transport,
+                  principal,
                   nimbalystSessionId,
                 });
                 if (nimbalystSessionId) {
@@ -1291,7 +1348,7 @@ async function tryCreateServer(port: number): Promise<any> {
             };
 
             await server.connect(transport);
-            streamableMetadata = { transport, nimbalystSessionId };
+            streamableMetadata = { transport, principal, nimbalystSessionId };
           }
 
           try {
@@ -1310,7 +1367,7 @@ async function tryCreateServer(port: number): Promise<any> {
               res.end("Internal server error");
             }
           }
-        } else if (isMcpEndpoint(pathname) && req.method === "DELETE") {
+        } else if (principal && req.method === "DELETE") {
           // Streamable HTTP session termination
           if (!mcpSessionIdHeader) {
             res.writeHead(400);
@@ -1322,6 +1379,11 @@ async function tryCreateServer(port: number): Promise<any> {
           if (!metadata) {
             res.writeHead(404);
             res.end("Streamable session not found");
+            return;
+          }
+          if (!sameMcpPrincipal(metadata.principal, principal)) {
+            res.writeHead(403);
+            res.end("This connection belongs to a different caller");
             return;
           }
 

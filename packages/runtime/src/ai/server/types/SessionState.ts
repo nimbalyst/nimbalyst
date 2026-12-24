@@ -18,6 +18,8 @@ export type SessionStatus =
  */
 export interface SessionState {
   sessionId: string;
+  /** One startSession lifetime. Not the remote provider's turn ID. */
+  readonly hostTurnId?: string;
   workspacePath?: string;
   status: SessionStatus;
   lastActivity: Date;
@@ -28,8 +30,8 @@ export interface SessionState {
  * Events emitted by the SessionStateManager
  */
 export type SessionStateEvent =
-  | { type: 'session:started'; sessionId: string; workspacePath?: string; timestamp: Date }
-  | { type: 'session:streaming'; sessionId: string; workspacePath?: string; timestamp: Date }
+  | { type: 'session:started'; sessionId: string; hostTurnId?: string; workspacePath?: string; timestamp: Date }
+  | { type: 'session:streaming'; sessionId: string; hostTurnId?: string; workspacePath?: string; timestamp: Date }
   | { type: 'session:waiting'; sessionId: string; workspacePath?: string; timestamp: Date }
   | { type: 'session:completed'; sessionId: string; workspacePath?: string; timestamp: Date }
   | { type: 'session:error'; sessionId: string; workspacePath?: string; error: string; timestamp: Date }

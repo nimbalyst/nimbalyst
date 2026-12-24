@@ -10,7 +10,8 @@ import { setSyncConfigAtom, syncConfigAtom } from '../../store/atoms/appSettings
 import { personalAccountsAtom, personalSyncProfilesAtom } from '../../store/atoms/settingsDomains';
 import { stytchAuthAtom } from '../../store/atoms/stytchAuth';
 import { DeviceInventoryPanel } from '../GlobalSettings/panels/DeviceInventoryPanel';
-import { MobileProjectChecklist, MobileProjectSelectAll } from './MobileProjectChecklist';
+import { MobileProjectSelectAll, mobileProjectSelectionSummary } from './MobileProjectChecklist';
+import { MobileProjectModeChoice } from './MobileProjectModeChoice';
 import { MobilePairingCode } from './MobilePairingCode';
 import { MobilePairingSteps, useSignedInEmail } from './MobilePairingSteps';
 import { resolveMobileAppPageBlocks } from './mobilePairingState';
@@ -64,14 +65,6 @@ function effectivePreventSleepMode(config: { preventSleepMode?: PreventSleepMode
   return config.preventSleepMode ?? (config.preventSleepWhenSyncing ? 'always' : 'off');
 }
 
-function projectNames(paths: string[], projects: Array<{ path: string; name: string }>): string {
-  const names = paths.map((path) => projects.find((project) => project.path === path)?.name
-    ?? path.split(/[\\/]/).filter(Boolean).pop()
-    ?? path);
-  if (names.length === 0) return 'your projects';
-  if (names.length <= 2) return names.join(' and ');
-  return `${names.length} projects`;
-}
 
 /** Informational: which retained profile belongs to which login. Multi-account only. */
 function ProfilesByAccount() {
@@ -99,7 +92,9 @@ function ProfilesByAccount() {
                 <span className="text-[var(--nim-text-muted)]">{isActive ? 'Active sync account' : 'Profile retained'}</span>
               </div>
               <p className="m-0 mt-1 text-xs text-[var(--nim-text-muted)]">
-                {profile.enabledProjects.length > 0
+                {profile.projectMode === 'all'
+                  ? 'All projects'
+                  : profile.enabledProjects.length > 0
                   ? profile.enabledProjects.map((projectPath) => projectPath.split(/[\\/]/).filter(Boolean).pop() ?? projectPath).join(', ')
                   : 'No mobile projects selected'}
               </p>
@@ -111,7 +106,16 @@ function ProfilesByAccount() {
   );
 }
 
-function ConnectedBanner({ deviceName, detail, onDismiss }: { deviceName: string; detail: string; onDismiss: () => void }) {
+function ConnectedBanner({
+  deviceName,
+  onKeepAwake,
+  onDismiss,
+}: {
+  deviceName: string;
+  /** Present only while keep-awake is Off. */
+  onKeepAwake?: () => void;
+  onDismiss: () => void;
+}) {
   return (
     <div
       className="mobile-app-connected-banner mb-5 flex items-center gap-3 rounded-lg border border-[color-mix(in_srgb,var(--nim-success)_45%,transparent)] bg-[color-mix(in_srgb,var(--nim-success)_8%,transparent)] px-3.5 py-3"
@@ -123,8 +127,20 @@ function ConnectedBanner({ deviceName, detail, onDismiss }: { deviceName: string
       </span>
       <div className="min-w-0 flex-1">
         <div className="select-text text-sm font-semibold text-nim">{deviceName} connected</div>
-        <div className="select-text text-xs text-nim-muted">{detail}</div>
+        <div className="select-text text-xs text-nim-muted">
+          Your sessions are now on your phone. Prompts from the phone only get through while this computer is awake.
+        </div>
       </div>
+      {onKeepAwake && (
+        <button
+          type="button"
+          className="shrink-0 rounded-md bg-nim-primary px-3 py-1 text-[12px] font-medium text-nim-on-primary hover:bg-nim-primary-hover"
+          onClick={onKeepAwake}
+          data-testid="mobile-app-keep-awake-plugged-in"
+        >
+          Keep awake when plugged in
+        </button>
+      )}
       <button
         type="button"
         className="rounded border border-nim bg-transparent px-2 py-0.5 text-[11px] text-nim-muted hover:bg-nim-hover hover:text-nim"
@@ -201,10 +217,17 @@ function MobileAppPageContent({ workspacePath }: { workspacePath?: string | null
   const [pairedDevice, setPairedDevice] = useState<PersonalSyncDevice | null>(null);
   const [bannerVisible, setBannerVisible] = useState(false);
   const [pairingAnother, setPairingAnother] = useState(false);
+  // Devices sits last and starts collapsed; not persisted across visits.
+  const [devicesOpen, setDevicesOpen] = useState(false);
   // Re-mounts the inventory after a pairing so the new phone shows without
   // waiting for its 30s poll.
   const [inventoryGeneration, setInventoryGeneration] = useState(0);
   const preventSleepMode = effectivePreventSleepMode(config);
+  // The select and the banner button make the same change.
+  const setPreventSleepMode = (mode: PreventSleepMode) => {
+    updateConfig({ preventSleepMode: mode, preventSleepWhenSyncing: undefined });
+    void window.electronAPI.invoke('sync:set-prevent-sleep', mode);
+  };
 
   const blocks = resolveMobileAppPageBlocks({
     signedIn,
@@ -226,7 +249,11 @@ function MobileAppPageContent({ workspacePath }: { workspacePath?: string | null
   const pairAnother = pairAnotherControls({
     email,
     open: pairingAnother,
-    onToggle: () => setPairingAnother((value) => !value),
+    onToggle: () => {
+      // Opening the pairing card expands Devices so the card is visible.
+      if (!pairingAnother) setDevicesOpen(true);
+      setPairingAnother((value) => !value);
+    },
     onConnected: handlePaired,
   });
 
@@ -236,7 +263,6 @@ function MobileAppPageContent({ workspacePath }: { workspacePath?: string | null
         <h3 className="provider-panel-title mb-1.5 text-xl font-semibold leading-tight text-[var(--nim-text)]">Mobile App</h3>
         <p className="provider-panel-description text-[13px] leading-relaxed text-[var(--nim-text-muted)]">
           Follow and reply to agent sessions on this computer from your phone.
-          {blocks.steps === 'show' && ' Setup takes three steps.'}
         </p>
       </div>
 
@@ -245,7 +271,7 @@ function MobileAppPageContent({ workspacePath }: { workspacePath?: string | null
       {blocks.management && pairedDevice && bannerVisible && (
         <ConnectedBanner
           deviceName={pairedDevice.name}
-          detail={`Sessions from ${projectNames(sync.enabledProjects, sync.projects)} are now on your phone.`}
+          onKeepAwake={preventSleepMode === 'off' ? () => setPreventSleepMode('pluggedIn') : undefined}
           onDismiss={() => setBannerVisible(false)}
         />
       )}
@@ -265,25 +291,18 @@ function MobileAppPageContent({ workspacePath }: { workspacePath?: string | null
         </section>
       )}
 
-      {blocks.devices && (
-        <section className="mobile-app-devices-section mb-6">
-          <DeviceInventoryPanel
-            key={inventoryGeneration}
-            enabled={syncEnabled}
-            // With the steps up, pairing happens in step 3.
-            headerAction={blocks.management ? pairAnother.button : undefined}
-            beforeList={blocks.management ? pairAnother.card : undefined}
-          />
-        </section>
-      )}
-
       {blocks.management && (
         <section className="mobile-app-projects-section mb-6">
           <div className="mb-2.5 flex items-center justify-between">
             <h4 className="m-0 text-[15px] font-semibold text-nim">Projects on your phone</h4>
-            <MobileProjectSelectAll sync={sync} />
+            {sync.mode === 'selected' && (
+              <span className="flex items-center gap-2.5">
+                <span className="text-xs text-nim-muted">{mobileProjectSelectionSummary(sync)}</span>
+                <MobileProjectSelectAll sync={sync} />
+              </span>
+            )}
           </div>
-          <MobileProjectChecklist sync={sync} currentWorkspacePath={workspacePath} />
+          <MobileProjectModeChoice sync={sync} currentWorkspacePath={workspacePath} />
         </section>
       )}
 
@@ -296,11 +315,7 @@ function MobileAppPageContent({ workspacePath }: { workspacePath?: string | null
             >
               <select
                 value={preventSleepMode}
-                onChange={(e) => {
-                  const mode = e.target.value as PreventSleepMode;
-                  updateConfig({ preventSleepMode: mode, preventSleepWhenSyncing: undefined });
-                  void window.electronAPI.invoke('sync:set-prevent-sleep', mode);
-                }}
+                onChange={(e) => setPreventSleepMode(e.target.value as PreventSleepMode)}
                 className={SELECT_CLASS}
                 aria-label="Keep this computer awake"
               >
@@ -309,7 +324,7 @@ function MobileAppPageContent({ workspacePath }: { workspacePath?: string | null
                 <option value="pluggedIn">When plugged in</option>
               </select>
             </SettingRow>
-            {preventSleepMode === 'off' && sync.enabledProjects.length > 0 && (
+            {preventSleepMode === 'off' && sync.syncOn && (
               <div className="mobile-app-sleep-warning mt-2 flex items-center gap-2 rounded-lg border border-[color-mix(in_srgb,var(--nim-warning)_25%,transparent)] bg-[color-mix(in_srgb,var(--nim-warning)_10%,transparent)] p-2 text-[11px] text-[var(--nim-warning)]">
                 <MaterialSymbol icon="warning" size={14} className="shrink-0" />
                 <span>Your computer may sleep and disconnect from sync. Enable sleep prevention to keep the connection alive.</span>
@@ -342,8 +357,21 @@ function MobileAppPageContent({ workspacePath }: { workspacePath?: string | null
       {blocks.management && (
         <p className="mobile-app-encryption-note m-0 flex items-center gap-2 text-xs text-nim-muted">
           <MaterialSymbol icon="lock" size={14} className="shrink-0 text-nim-success" />
-          End-to-end encrypted. Only your paired devices hold the key.
+          Sessions are end-to-end encrypted. Only your paired devices hold the key. Notification previews are sent through Apple unencrypted.
         </p>
+      )}
+
+      {blocks.devices && (
+        <section className="mobile-app-devices-section mt-6 mb-6">
+          <DeviceInventoryPanel
+            key={inventoryGeneration}
+            enabled={syncEnabled}
+            disclosure={{ open: devicesOpen, onOpenChange: setDevicesOpen }}
+            // With the steps up, pairing happens in step 2.
+            headerAction={blocks.management ? pairAnother.button : undefined}
+            beforeList={blocks.management ? pairAnother.card : undefined}
+          />
+        </section>
       )}
     </>
   );
@@ -357,7 +385,7 @@ export function useMobileIdentityKey(): string {
 }
 
 /**
- * Settings > Account > Mobile App. Setup steps while signed out or until a
+ * Settings > Mobile App (Application scope). Setup steps while signed out or until a
  * phone is known to be paired; devices, keep-awake and notification delay stay
  * reachable under the conditions they had before the redesign.
  */

@@ -16,6 +16,7 @@
  */
 
 import React, { useEffect, useMemo, useRef } from 'react';
+import { getCodexToolLookupAliases } from '../../../../ai/server/toolLookupIds';
 import type { TranscriptViewMessage } from '../../../../ai/server/transcript/TranscriptProjector';
 import { AskUserQuestionWidget } from './AskUserQuestionWidget';
 import { RequestUserInputWidget } from './RequestUserInputWidget';
@@ -53,7 +54,9 @@ function isQuestionPrompt(prompt: PendingQuestionPrompt): boolean {
 function collectToolCallIds(messages: TranscriptViewMessage[], into: Set<string>): Set<string> {
   for (const message of messages) {
     const id = message.toolCall?.providerToolCallId;
-    if (id) into.add(id);
+    if (id) {
+      for (const alias of getCodexToolLookupAliases(id)) into.add(alias);
+    }
     if (message.subagent?.childEvents?.length) collectToolCallIds(message.subagent.childEvents, into);
   }
   return into;
@@ -121,8 +124,8 @@ const NOOP = () => {};
 export const PendingQuestionFallback: React.FC<PendingQuestionFallbackProps> = ({ sessionId, prompts, messages }) => {
   const mountsVersion = useQuestionWidgetMountsVersion();
   const orphans = useMemo(
-    () => orphanedQuestionPrompts(prompts ?? [], id => rowQuestionWidgetCount(id) > 0),
-    [prompts, mountsVersion],
+    () => orphanedQuestionPrompts(prompts ?? [], id => rowQuestionWidgetCount(sessionId, id) > 0),
+    [sessionId, prompts, mountsVersion],
   );
   const rowIds = useMemo(() => collectToolCallIds(messages, new Set()), [messages]);
 
@@ -134,7 +137,7 @@ export const PendingQuestionFallback: React.FC<PendingQuestionFallbackProps> = (
   messageCountRef.current = messages.length;
 
   // Diagnostic for #2126: one line per prompt that has no row widget after the
-  // grace interval. A fallback form counts as one mount, so it is subtracted.
+  // grace interval. Only transcript rows count as mounts.
   const questionPromptIdsKey = (prompts ?? [])
     .filter(isQuestionPrompt)
     .map(p => p.promptId)
@@ -155,7 +158,7 @@ export const PendingQuestionFallback: React.FC<PendingQuestionFallbackProps> = (
       timers.set(id, setTimeout(() => {
         timers.delete(id);
         const fallbackShown = orphanIdsRef.current.has(id);
-        if (rowQuestionWidgetCount(id) > 0 || loggedMissingPromptIds.has(id)) return;
+        if (rowQuestionWidgetCount(sessionId, id) > 0 || loggedMissingPromptIds.has(id)) return;
         loggedMissingPromptIds.add(id);
         console.warn(
           `[PendingQuestionFallback] no question widget mounted from the transcript for a pending prompt: session=${sessionId} toolCallId=${id} rowLoaded=${rowIdsRef.current.has(id)} fallbackShown=${fallbackShown} messages=${messageCountRef.current}`,

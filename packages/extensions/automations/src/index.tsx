@@ -79,7 +79,7 @@ export async function activate(context: {
         const result = await ai.sendPrompt({
           prompt,
           sessionName: `Automation: ${status.title}`,
-          provider: status.provider || 'claude-code',
+          provider: status.provider,
           model: status.model,
           // Run in the project that owns this file. Without it main picks the
           // window's active rail project, which a timer has no reason to use (#1299).

@@ -1,0 +1,8 @@
+{
+  "type": "reply",
+  "reqId": "r7",
+  "ok": true,
+  "result": {
+    "status": "cancelled"
+  }
+}

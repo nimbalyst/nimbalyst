@@ -10,7 +10,7 @@ import * as fsSync from 'fs';
 import * as path from 'path';
 import { logger } from '../../utils/logger';
 import { getPackageRoot } from '../../utils/appPaths';
-import type { PGLiteDatabaseWorker } from '../../database/PGLiteDatabaseWorker';
+import type { DatabaseBackupResult, PGLiteDatabaseWorker } from '../../database/PGLiteDatabaseWorker';
 import {
   classifyBackupEntry,
   ROLLING_BACKUP_DIRNAMES,
@@ -147,7 +147,7 @@ export class DatabaseBackupService {
    * once on the same multi-GB store and both failed verification. A second
    * caller now awaits the in-flight backup instead of starting another.
    */
-  private inFlight: Promise<{ success: boolean; error?: string }> | null = null;
+  private inFlight: Promise<DatabaseBackupResult> | null = null;
 
   constructor(dbPath: string, dbWorker: PGLiteDatabaseWorker, options: DatabaseBackupServiceOptions = {}) {
     this.dbPath = dbPath;
@@ -321,7 +321,7 @@ export class DatabaseBackupService {
    * While one is running, further calls share its result rather than
    * starting a second copy of the store.
    */
-  createBackup(): Promise<{ success: boolean; error?: string }> {
+  createBackup(): Promise<DatabaseBackupResult> {
     if (this.inFlight) {
       logger.main.info('[Backup Service] Backup already in flight; joining it instead of starting another');
       return this.inFlight;
@@ -339,7 +339,7 @@ export class DatabaseBackupService {
     await this.inFlight;
   }
 
-  private async doCreateBackup(): Promise<{ success: boolean; error?: string }> {
+  private async doCreateBackup(): Promise<DatabaseBackupResult> {
     this.metadata.lastBackupAttempt = new Date().toISOString();
 
     // Declared outside the try so the catch can clean up a partial temp dir.
@@ -401,13 +401,13 @@ export class DatabaseBackupService {
         this.metadata.lastSuccessfulBackup = timestamp;
         await this.saveMetadata();
         logger.main.info('[Backup Service] Backup created and rotated successfully');
-        return { success: true };
+        return { success: true, backupPath: path.join(this.backupDir, BACKUP_DIRNAMES.current) };
       } else {
         // Rotation was rejected due to suspicious size - this is actually a success
         // for protecting data, but we should log it
         await this.saveMetadata();
         logger.main.info('[Backup Service] Backup rejected due to suspicious size - existing backups preserved');
-        return { success: true }; // Return success since we protected the data
+        return { success: true, backupPath: path.join(this.backupDir, BACKUP_DIRNAMES.current) }; // Return success since we protected the data
       }
 
     } catch (error: any) {

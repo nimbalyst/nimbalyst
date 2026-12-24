@@ -91,7 +91,7 @@ Readers report (but do not fix) names that differ only by case in one folder, wh
 
 ## Editor pages
 
-A page can also be a file of an editor type: a drawing (`.excalidraw`), mind map (`.mindmap`), data model (`.prisma`), mockup (`.mockup.html`), spreadsheet (`.csv`), calc sheet (`.calc.md`), canvas (`.canvas`), interactive HTML page (`.html`), or any other type an installed extension can share. The file keeps its own extension and its content is exactly what that editor reads and writes; the format never adds anything to it.
+A page can also be a file of an editor type: a drawing (`.excalidraw`), mind map (`.mindmap`), data model (`.prisma`), mockup (`.mockup.html`), spreadsheet (`.csv`), calc sheet (`.calc.md`), canvas (`.canvas`), interactive HTML page (`.html`), dashboard (`.dashboard.html`), or any other type an installed extension can share. A dashboard is always a `dashboard` page, whatever a host's suffix table says, and never an `html` page; readers show its source or a placeholder and never run it. Its children folder is `<stem>.dashboard/` (where they were when a dashboard was an `html` page with the stem `<stem>.dashboard`), so `<stem>/` stays with any page of the plain stem beside it; a dashboard's stem never takes a name whose `.dashboard` folder is in use. The file keeps its own extension and its content is exactly what that editor reads and writes; the format never adds anything to it.
 
 ```
 Flow.excalidraw

@@ -2,11 +2,8 @@ import { BrowserWindow, dialog, ipcMain } from 'electron';
 import { basename, dirname, join } from 'path';
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'fs';
 import { templates } from '../../../../extensions/extension-dev-kit/src/templates.ts';
-import { createWindow } from '../window/WindowManager';
-import { reuseOpenWorkspaceWindow } from '../window/reuseOpenWorkspaceWindow';
+import { openProjectWindow } from '../window/EmptyWindow';
 import {
-  addToRecentItems,
-  getWorkspaceWindowState,
   isExtensionProjectIntroShown,
   setExtensionProjectIntroShown,
 } from '../utils/store';
@@ -50,13 +47,9 @@ function writeTemplateFiles(projectPath: string, files: Record<string, string>):
 }
 
 function openWorkspace(projectPath: string): void {
-  addToRecentItems('workspaces', projectPath, basename(projectPath));
-
-  // Switches the window to the project when it is showing another rail project.
-  if (reuseOpenWorkspaceWindow(projectPath)) return;
-
-  const savedState = getWorkspaceWindowState(projectPath);
-  createWindow(false, true, projectPath, savedState?.bounds);
+  // Focuses (and switches) the window that has the project, else binds the
+  // start page window, else creates one.
+  openProjectWindow(projectPath);
 }
 
 interface ExtensionProjectIntroDialogOptions {

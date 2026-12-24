@@ -9,8 +9,14 @@
  */
 
 import { app, BrowserWindow } from 'electron';
-import { getWindowIdForWindow, listScheduledProjectPaths } from '../window/windowState';
-import { resolveSenderWorkspacePath } from '../window/captureWindowWorkspace';
+import { getWindowIdForWindow, listScheduledProjectPaths, windows } from '../window/windowState';
+import { resolveProjectFileRoot, resolveSenderWorkspacePath } from '../window/captureWindowWorkspace';
+import {
+  findWindowIdForWorkspacePath,
+  getBackendToolCatalogForWorkspace,
+  resolveBackendWorkspacePath,
+  setTranscriptToolChangeListener,
+} from '../mcp/mcpWorkspaceResolver';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { logger } from '../utils/logger';
@@ -42,12 +48,19 @@ import {
 } from '../extensions/staleExtensionBundle';
 import { rebuildExtensionForDev } from '../extensions/extensionDevRebuild';
 import {
+  getCachedExtensionManifest,
+  invalidateExtensionManifestCache,
+  type ManifestForGating,
+} from '../extensions/extensionManifestCache';
+import {
   startExtensionBackendModules,
   stopExtensionBackendModules,
   getDefaultBackendModuleLifecycleDeps,
 } from '../extensions/backendModuleLifecycle';
 import { validateBackendModules } from '@nimbalyst/extension-sdk/electronMain';
 import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
+import { mcpAppRecords } from '@nimbalyst/runtime/ai/server/providers/claudeCode/mcpAppCapture';
+import { extensionServerConfigKey, extensionShortNameFromId } from '@nimbalyst/runtime/ai/server/services/mcpTopology';
 import type { ReleaseChannel } from '../utils/store';
 import { buildExtensionFindFilesPlan } from './extensionFindFilesPlan';
 import { database } from '../database/PGLiteDatabaseWorker';
@@ -885,6 +898,20 @@ function registerAgentProviderContributions(
  * Register IPC handlers for extension operations.
  */
 export function registerExtensionHandlers(): void {
+  setTranscriptToolChangeListener((change, workspacePath) => {
+    void resolveBackendWorkspacePath(workspacePath).then(resolvedPath => {
+      for (const window of windows.values()) {
+        try {
+          if (!window.isDestroyed()) {
+            window.webContents.send('extensions:transcript-tool-catalog-changed', change, path.resolve(resolvedPath));
+          }
+        } catch (error) {
+          logger.main.warn('[ExtensionHandlers] Could not notify transcript of a tool change:', error);
+        }
+      }
+    }).catch(error => logger.main.warn('[ExtensionHandlers] Could not resolve the tool catalog workspace:', error));
+  });
+
   // Get the user extensions directory path (for installing new extensions)
   safeHandle('extensions:get-directory', async () => {
     try {
@@ -1009,6 +1036,33 @@ export function registerExtensionHandlers(): void {
   // project open in several windows is listed by only one of them.
   safeHandle('extensions:list-scheduled-project-paths', (event) => {
     return listScheduledProjectPaths(getWindowIdForWindow(BrowserWindow.fromWebContents(event.sender)));
+  });
+
+  safeHandle('extensions:owns-tool-window', async (event, workspacePath: string, worktreePath?: string) => {
+    if (typeof workspacePath !== 'string' || !workspacePath) {
+      throw new Error('workspacePath is required to resolve the extension tool window');
+    }
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (!window || !resolveProjectFileRoot({ windowId: getWindowIdForWindow(window), requested: workspacePath })) {
+      return false;
+    }
+    if (worktreePath !== undefined &&
+        (typeof worktreePath !== 'string' || await resolveBackendWorkspacePath(worktreePath) !== workspacePath)) {
+      return false;
+    }
+    return (await findWindowIdForWorkspacePath(worktreePath ?? workspacePath)) === window.id;
+  });
+
+  safeHandle('extensions:backend-transcript-tool-catalog', async (event, workspacePath: string) => {
+    if (typeof workspacePath !== 'string' || !workspacePath) {
+      throw new Error('workspacePath is required to list backend tools');
+    }
+    const window = BrowserWindow.fromWebContents(event.sender);
+    if (!window || !resolveProjectFileRoot({ windowId: getWindowIdForWindow(window), requested: workspacePath })) {
+      throw new Error('The transcript project is not open in this window');
+    }
+    const catalog = await getBackendToolCatalogForWorkspace(workspacePath);
+    return { workspacePath: path.resolve(catalog.workspacePath), names: catalog.tools.map(tool => tool.name) };
   });
 
   // Find files matching a glob pattern
@@ -1292,6 +1346,7 @@ export function registerExtensionHandlers(): void {
           logger.main.error(`[ExtensionHandlers] backend-module start failed for ${extensionId}:`, err)
         );
       } else {
+        mcpAppRecords.revokeServer(extensionServerConfigKey(extensionShortNameFromId(extensionId)));
         void stopExtensionBackendModules(extensionId, lifecycleDeps).catch((err) =>
           logger.main.error(`[ExtensionHandlers] backend-module stop failed for ${extensionId}:`, err)
         );
@@ -1415,7 +1470,7 @@ export function registerExtensionHandlers(): void {
       }
 
       // Create symlink
-      await fs.symlink(normalizedPath, symlinkPath, 'junction');
+      await fs.symlink(normalizedPath, symlinkPath, 'junction').finally(invalidateExtensionManifestCache);
       logger.main.info(`[ExtensionHandlers] Created dev extension symlink: ${symlinkPath} -> ${normalizedPath}`);
 
       return { success: true, extensionId, symlinkPath };
@@ -1444,7 +1499,7 @@ export function registerExtensionHandlers(): void {
 
           if (manifest.id === extensionId) {
             // Found it - remove the symlink/directory
-            await fs.rm(entryPath, { recursive: true, force: true });
+            await fs.rm(entryPath, { recursive: true, force: true }).finally(invalidateExtensionManifestCache);
             // Evict any aiAgentProviders the extension had registered so
             // the dropdown stops listing them. The PrivilegedExtensionHost
             // handles its own teardown via handleExtensionUninstalled.
@@ -1491,6 +1546,7 @@ export function registerExtensionHandlers(): void {
         { extensionId, extensionPath: normalizedPath },
         {
           broadcastReload: async (request) => {
+            invalidateExtensionManifestCache();
             logger.main.info(
               `[ExtensionHandlers] Broadcasting extension reload: ${request.extensionId} from ${request.extensionPath}`,
             );
@@ -1511,6 +1567,7 @@ export function registerExtensionHandlers(): void {
   // Notify all renderer processes to unload an extension
   safeHandle('extensions:dev-unload', async (_event, extensionId: string) => {
     try {
+      invalidateExtensionManifestCache();
       const windows = BrowserWindow.getAllWindows();
 
       logger.main.info(`[ExtensionHandlers] Broadcasting extension unload: ${extensionId}`);
@@ -1705,19 +1762,10 @@ export function registerExtensionHandlers(): void {
   logger.main.info('[ExtensionHandlers] Extension handlers registered');
 }
 
-/**
- * Shape of the bits of an extension manifest we read for permission gating.
- * `permissions.filesystem` / `network` / `ai` are the legacy boolean object;
- * `permissions.catalog` is the catalog ids the renderer-side surface uses.
- */
-interface ManifestForGating {
-  id?: string;
-  permissions?: {
-    filesystem?: boolean;
-    ai?: boolean;
-    network?: boolean;
-    catalog?: string[];
-  };
+/** Resolve a manifest with the same directory precedence and channel visibility as discovery. */
+export async function getDiscoveredExtensionManifest(extensionId: string): Promise<ManifestForGating | null> {
+  const manifest = await getCachedExtensionManifest(extensionId, readExtensionManifest);
+  return manifest && isExtensionVisibleForChannel(manifest, getReleaseChannel()) ? manifest : null;
 }
 
 /**

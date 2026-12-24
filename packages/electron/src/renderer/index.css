@@ -287,7 +287,31 @@ body[data-dev-mode="true"] .nav-quick-access::before {
   border: 2px solid var(--nim-primary);
   border-radius: 8px;
   pointer-events: none;
-  animation: walkthrough-pulse 1.5s ease-in-out infinite;
+  animation: walkthrough-pulse 1.6s steps(8) infinite;
+}
+
+/* =============================================================================
+ * Looping animations: pause while this window is in the background (#2191)
+ *
+ * A looping animation makes Chromium present a frame on every tick, which keeps
+ * the GPU and the OS compositor busy even though the window isn't being looked
+ * at. windowFocusListeners sets .nim-window-inactive on <html> while this
+ * window is unfocused or minimized. Only looping indicators are listed so
+ * one-shot entrances (toasts, dialogs) still finish while the window is in the
+ * background. Looping timing itself is stepped in tailwind.config.ts.
+ * ============================================================================= */
+
+.nim-window-inactive :is(
+  .animate-spin,
+  .animate-pulse,
+  .animate-bash-dot-pulse,
+  .rich-transcript-waiting-dot,
+  .interactive-prompt--pending,
+  .tab-loading-spinner,
+  .tracker-priority-icon[data-priority="critical"]
+),
+.nim-window-inactive .walkthrough-target-highlight::after {
+  animation-play-state: paused;
 }
 
 /* =============================================================================

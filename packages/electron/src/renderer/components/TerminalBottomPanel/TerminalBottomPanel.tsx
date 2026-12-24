@@ -35,7 +35,7 @@ import {
 } from '../../store/atoms/terminals';
 import { activeExtensionBottomPanelAtom } from '../../store/atoms/extensionPanels';
 import { usePanelsByPlacement } from '../../extensions/panels/usePanels';
-import { selectedWorkstreamAtom, sessionWorktreeIdAtom } from '../../store/atoms/sessions';
+import { viewedWorkstreamAtom, sessionWorktreeIdAtom } from '../../store/atoms/sessions';
 
 interface TerminalBottomPanelProps {
   workspacePath: string;
@@ -113,8 +113,9 @@ export const TerminalBottomPanel: React.FC<TerminalBottomPanelProps> = ({
   const resizeStartY = useRef<number>(0);
   const resizeStartHeight = useRef<number>(0);
 
-  // Get the currently viewed worktree ID from the selected workstream
-  const selectedWorkstream = useAtomValue(selectedWorkstreamAtom(workspacePath));
+  // Get the currently viewed worktree ID from the workstream on screen (none
+  // while a remote host session is shown, so no hidden worktree reads as current)
+  const selectedWorkstream = useAtomValue(viewedWorkstreamAtom(workspacePath));
   const selectedSessionWorktreeId = useAtomValue(
     sessionWorktreeIdAtom(selectedWorkstream?.id ?? '')
   );

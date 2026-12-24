@@ -1,0 +1,9 @@
+{
+  "type": "reply",
+  "reqId": "r44",
+  "ok": true,
+  "result": {
+    "token": "CgoKCgoKCgoKCgoKCgoKCg",
+    "expiresInMs": 300000
+  }
+}

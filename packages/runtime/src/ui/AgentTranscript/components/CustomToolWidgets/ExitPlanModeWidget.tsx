@@ -12,6 +12,7 @@ import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react'
 import { useAtomValue } from 'jotai';
 import type { CustomToolWidgetProps } from './index';
 import { interactiveWidgetHostAtom } from '../../../../store/atoms/interactiveWidgetHost';
+import type { InteractiveWidgetHost, WidgetDecisionStatus } from './InteractiveWidgetHost';
 import { parseExitPlanModeDeferral, type ExitPlanModeDeferral } from '../../../../ai/exitPlanModeDeferral';
 
 // ============================================================
@@ -23,11 +24,31 @@ interface ExitPlanModeArgs {
   allowedPrompts?: Array<{ tool: string; prompt: string }>;
 }
 
+/**
+ * What a completed plan call's result says, for the local card and for a card
+ * whose host decides its state: handed to another session, denied, approved,
+ * or null when the text says none of these (an error, an unknown result, no
+ * result yet), which never reads as approved.
+ *
+ * A person's approval and an SDK timeout produce similar text, so both read as
+ * approved: the agent proceeded either way.
+ */
+export function completedPlanResult(result: string): { type: 'deferred'; deferredTo: ExitPlanModeDeferral } | { type: 'denied' } | { type: 'approved' } | null {
+  if (!result) return null;
+  const deferredTo = parseExitPlanModeDeferral(result);
+  if (deferredTo) return { type: 'deferred', deferredTo };
+  const lower = result.toLowerCase();
+  if (lower.includes('error') || lower.includes('missing') || lower.includes('invalid')) return null;
+  if (lower.includes('denied') || lower.includes('continue planning') || lower.includes('cancelled')) return { type: 'denied' };
+  if (lower.includes('approved') || lower.includes('exited planning')) return { type: 'approved' };
+  return null;
+}
+
 // ============================================================
 // Widget Component
 // ============================================================
 
-export const ExitPlanModeWidget: React.FC<CustomToolWidgetProps> = ({
+const LocalExitPlanModeWidget: React.FC<CustomToolWidgetProps> = ({
   message,
   workspacePath,
   sessionId,
@@ -74,40 +95,7 @@ export const ExitPlanModeWidget: React.FC<CustomToolWidgetProps> = ({
   }, [showFeedbackInput]);
 
   // Parse completed state from result
-  const completedState = useMemo(() => {
-    if (!isCompleted || !toolResult) return null;
-
-    // The plan went to another session
-    const deferredTo = parseExitPlanModeDeferral(toolResult);
-    if (deferredTo) {
-      return { type: 'deferred' as const, deferredTo };
-    }
-
-    const resultLower = toolResult.toLowerCase();
-
-    // Check for error patterns first - don't show as completed, return null to keep interactive UI
-    if (resultLower.includes('error') || resultLower.includes('missing') || resultLower.includes('invalid')) {
-      return null;
-    }
-
-    // Check for denial patterns
-    if (resultLower.includes('denied') || resultLower.includes('continue planning') || resultLower.includes('cancelled')) {
-      return { type: 'denied' as const };
-    }
-
-    // Check for approval patterns
-    // Note: We can't reliably distinguish user-initiated approval from SDK timeout
-    // based solely on the tool result text. Both produce similar messages.
-    // TODO: To detect timeouts, we'd need to check if there's an exit_plan_mode_response
-    // message in the transcript (which we persist when user responds via IPC).
-    // For now, treat all approvals the same - the agent proceeded either way.
-    if (resultLower.includes('approved') || resultLower.includes('exited planning')) {
-      return { type: 'approved' as const };
-    }
-
-    // Unknown result - don't default to approved, return null to keep interactive
-    return null;
-  }, [isCompleted, toolResult]);
+  const completedState = useMemo(() => completedPlanResult(toolResult), [toolResult]);
 
   // Determine display result (local takes precedence while waiting for tool to complete)
   const displayResult = localResult || (completedState ? {
@@ -445,4 +433,175 @@ export const ExitPlanModeWidget: React.FC<CustomToolWidgetProps> = ({
       </div>
     </div>
   );
+};
+
+// ============================================================
+// Under a host that is the authority on the decision
+// ============================================================
+
+type DecisionAuthorityHost = InteractiveWidgetHost & { decisionStatusAtom: NonNullable<InteractiveWidgetHost['decisionStatusAtom']> };
+
+const PLAN_ICON = (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+    <path d="M8 1a7 7 0 100 14A7 7 0 008 1zm0 12.5a5.5 5.5 0 110-11 5.5 5.5 0 010 11z"/>
+    <path d="M8 4a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 018 4zm0 6a1 1 0 100 2 1 1 0 000-2z"/>
+  </svg>
+);
+
+const HOST_PLAN_BUTTON = 'w-full px-4 py-2 rounded-md text-[13px] font-medium cursor-pointer border border-nim transition-colors duration-150 hover:bg-nim-hover active:opacity-80 bg-nim-tertiary text-nim text-left';
+
+const HOST_PLAN_RESULT = {
+  approved: { title: 'Exited Planning Mode', badge: 'Approved', badgeTone: 'text-nim-success bg-[color-mix(in_srgb,var(--nim-success)_12%,transparent)]' },
+  deferred: { title: 'Plan Handed Off', badge: 'Deferred to new session', badgeTone: 'text-nim-primary bg-[color-mix(in_srgb,var(--nim-primary)_12%,transparent)]' },
+  denied: { title: 'Continued Planning', badge: 'Denied', badgeTone: 'text-nim-muted bg-nim-tertiary' },
+} as const;
+
+/** The plan file's path as text: the file is on the host, so it does not open here. */
+const HostPlanPath: React.FC<{ path: string; label: string }> = ({ path, label }) => (
+  <span data-testid="exit-plan-mode-plan-path" className="select-text font-mono text-[13px] text-nim">{label}{path}</span>
+);
+
+/**
+ * A plan card whose host decides its state (a session on a remote host). It
+ * holds no answer state of its own: what it shows is the host's status for
+ * this card, and a click goes straight to the host, which holds the card at
+ * once if it sends anything. There is no "start a new session" choice.
+ */
+const HostExitPlanModeWidget: React.FC<CustomToolWidgetProps & { host: DecisionAuthorityHost }> = ({ message, host }) => {
+  const toolCall = message.toolCall;
+  const requestId = toolCall?.providerToolCallId ?? '';
+  const statusAtom = useMemo(() => host.decisionStatusAtom(requestId), [host, requestId]);
+  const status: WidgetDecisionStatus = useAtomValue(statusAtom);
+  const [showFeedbackInput, setShowFeedbackInput] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const feedbackInputRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (showFeedbackInput) feedbackInputRef.current?.focus();
+  }, [showFeedbackInput]);
+
+  if (!toolCall || !requestId) return null;
+  const planFilePath = (toolCall.arguments as ExitPlanModeArgs | undefined)?.planFilePath || '';
+  const open = status.phase === 'open';
+  const sendFeedback = () => {
+    if (open && feedback.trim()) void host.exitPlanModeDeny(requestId, feedback.trim());
+  };
+
+  switch (status.phase) {
+    case 'transcript': {
+      // Never a plan approval on the host, and the transcript has the call's
+      // own result: read as a local session's card reads a completed call, with
+      // the plan path as text (the file is on the host). What it cannot
+      // classify it does not draw, as the local card does not.
+      const kind = completedPlanResult(typeof toolCall.result === 'string' ? toolCall.result : '')?.type;
+      if (!kind) return null;
+      const view = HOST_PLAN_RESULT[kind];
+      return (
+        <div data-testid="exit-plan-mode-widget" data-state={kind} className={`exit-plan-mode-widget rounded-lg border overflow-hidden opacity-85 bg-nim-secondary ${kind === 'approved' ? 'border-nim-success' : 'border-nim'}`}>
+          <div className="flex items-center gap-2 py-3 px-4 bg-nim-tertiary">
+            <span className="text-sm font-semibold text-nim flex-1">{view.title}</span>
+            <span data-testid={`exit-plan-mode-${kind}`} className={`text-xs font-medium py-1 px-2 rounded-full ${view.badgeTone}`}>{view.badge}</span>
+          </div>
+          {planFilePath && <div className="px-4 py-2 text-[13px] text-nim-muted"><HostPlanPath path={planFilePath} label="Plan: " /></div>}
+        </div>
+      );
+    }
+    case 'held':
+      return (
+        <div data-testid="exit-plan-mode-widget" data-state="held" className="exit-plan-mode-widget rounded-lg bg-nim-secondary border border-nim overflow-hidden">
+          <div className="flex items-center gap-2 py-3 px-4 bg-nim-tertiary">
+            <span className="text-sm font-semibold text-nim flex-1">{status.title}</span>
+          </div>
+          <div data-testid="exit-plan-mode-held" role="status" className="px-4 py-2 text-[13px] text-nim-muted">{status.text}</div>
+          {planFilePath && <div className="px-4 pb-2 text-[13px] text-nim-muted"><HostPlanPath path={planFilePath} label="Plan: " /></div>}
+        </div>
+      );
+    case 'answered': {
+      // The host writes "Plan approved" or "Plan denied: <feedback>"; the feedback is the person's words, never read for meaning.
+      const result = typeof toolCall.result === 'string' ? toolCall.result : '';
+      const approved = /^Plan approved/.test(result);
+      const state = approved ? 'approved' : 'denied';
+      return (
+        <div data-testid="exit-plan-mode-widget" data-state={state} className={`exit-plan-mode-widget rounded-lg border overflow-hidden opacity-85 bg-nim-secondary ${approved ? 'border-nim-success' : 'border-nim'}`}>
+          <div className="flex items-center gap-2 py-3 px-4 bg-nim-tertiary">
+            <span className="text-sm font-semibold text-nim flex-1">{approved ? 'Exited Planning Mode' : 'Continued Planning'}</span>
+            <span data-testid={`exit-plan-mode-${state}`} className={`text-xs font-medium py-1 px-2 rounded-full ${approved ? 'text-nim-success bg-[color-mix(in_srgb,var(--nim-success)_12%,transparent)]' : 'text-nim-muted bg-nim-tertiary'}`}>
+              {approved ? 'Approved' : 'Denied'}
+            </span>
+          </div>
+          {planFilePath && <div className="px-4 py-2 text-[13px] text-nim-muted"><HostPlanPath path={planFilePath} label="Plan: " /></div>}
+        </div>
+      );
+    }
+    case 'open':
+      return (
+        <div data-testid="exit-plan-mode-widget" data-state="pending" className="exit-plan-mode-widget rounded-lg bg-nim-secondary border border-nim-primary overflow-hidden">
+          <div className="flex items-center gap-2 py-3 px-4 border-b border-nim bg-nim-tertiary">
+            <div className="w-5 h-5 text-nim-primary shrink-0">{PLAN_ICON}</div>
+            <span className="text-sm font-semibold text-nim flex-1">Ready to exit planning mode?</span>
+          </div>
+          <div className="p-4">
+            {planFilePath && (
+              <div className="mb-3 p-2 bg-nim-tertiary rounded-md text-[13px]">
+                <span className="text-nim-muted">Plan file: </span><HostPlanPath path={planFilePath} label="" />
+              </div>
+            )}
+            <div className="mb-3 text-[13px] text-nim">Would you like to proceed?</div>
+            {status.note && (
+              <div data-testid="exit-plan-mode-notice" role="status" className="exit-plan-mode-notice mb-3 text-[13px] text-nim-muted">{status.note}</div>
+            )}
+            <div className="flex flex-col gap-2">
+              <button data-testid="exit-plan-mode-approve" className={HOST_PLAN_BUTTON} onClick={() => { if (open) void host.exitPlanModeApprove(requestId); }}>
+                <span className="text-nim-muted mr-2">1.</span>
+                Yes, proceed in this same session
+              </button>
+              {!showFeedbackInput ? (
+                <button data-testid="exit-plan-mode-deny" className={HOST_PLAN_BUTTON} onClick={() => setShowFeedbackInput(true)}>
+                  <span className="text-nim-muted mr-2">2.</span>
+                  Type here to say what to change
+                </button>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  <textarea
+                    ref={feedbackInputRef}
+                    data-testid="exit-plan-mode-feedback-input"
+                    value={feedback}
+                    onChange={(e) => setFeedback(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendFeedback(); }
+                      else if (e.key === 'Escape') { setShowFeedbackInput(false); setFeedback(''); }
+                    }}
+                    placeholder="Say what to change in the plan..."
+                    className="w-full px-3 py-2 rounded-md text-[13px] border border-nim bg-nim-tertiary text-nim placeholder:text-nim-muted resize-none focus:outline-none focus:border-nim-focus"
+                    rows={3}
+                  />
+                  <div className="flex gap-2 justify-end">
+                    <button className="px-3 py-1 rounded-md text-[12px] cursor-pointer border border-nim transition-colors duration-150 hover:bg-nim-hover bg-nim-tertiary text-nim-muted" onClick={() => { setShowFeedbackInput(false); setFeedback(''); }}>
+                      Cancel
+                    </button>
+                    <button data-testid="exit-plan-mode-send-feedback" className="px-3 py-1 rounded-md text-[12px] cursor-pointer border-none transition-colors duration-150 hover:opacity-90 bg-nim-primary text-nim-on-primary disabled:opacity-50 disabled:cursor-not-allowed" onClick={sendFeedback} disabled={!feedback.trim()}>
+                      Send Feedback
+                    </button>
+                  </div>
+                </div>
+              )}
+              <button data-testid="exit-plan-mode-cancel" className={HOST_PLAN_BUTTON} onClick={() => { if (open) void host.exitPlanModeCancel(requestId); }}>
+                <span className="text-nim-muted mr-2">3.</span>
+                Stop for now
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+  }
+};
+
+/**
+ * The plan card. A host that is the authority on its decisions (it has
+ * `decisionStatusAtom`) gets the card above; every other host (desktop local,
+ * mobile, none yet) gets the card as it always was.
+ */
+export const ExitPlanModeWidget: React.FC<CustomToolWidgetProps> = (props) => {
+  const host = useAtomValue(interactiveWidgetHostAtom(props.sessionId));
+  if (host?.decisionStatusAtom) return <HostExitPlanModeWidget {...props} host={host as DecisionAuthorityHost} />;
+  return <LocalExitPlanModeWidget {...props} />;
 };

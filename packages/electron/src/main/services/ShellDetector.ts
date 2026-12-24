@@ -167,6 +167,19 @@ export class ShellDetector {
     };
   }
 
+  /**
+   * PowerShell on Windows regardless of the user's terminal preference:
+   * `pwsh` when installed, else Windows PowerShell. Only for terminals whose
+   * pre-typed text is PowerShell syntax (the Antigravity CLI install).
+   */
+  static getWindowsPowerShell(): ShellInfo | null {
+    if (process.platform !== 'win32') return null;
+    const shells = this.detectWindowsShells();
+    return shells.find(shell => shell.provider === 'pwsh')
+      ?? shells.find(shell => shell.provider === 'powershell')
+      ?? null;
+  }
+
   private static detectWindowsShells(): ShellInfo[] {
     const shells: ShellInfo[] = [];
     const seen = new Set<string>();

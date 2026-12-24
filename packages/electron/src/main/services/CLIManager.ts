@@ -45,12 +45,6 @@ interface InstallationStatus {
   claudeDesktopVersion?: string; // Version installed by Claude Desktop (if any)
 }
 
-export interface ClaudeForWindowsInstallation {
-  isPlatformWindows: boolean;
-  gitVersion?: string;
-  claudeCodeVersion?: string;
-}
-
 interface NodeInstallProgress {
   percent: number;
   status: string;
@@ -67,7 +61,8 @@ type CLITool =
   | 'opencode'
   | 'copilot-cli'
   | 'grok-build'
-  | 'cursor-agent';
+  | 'cursor-agent'
+  | 'antigravity-gemini-agent';
 
 /**
  * How a CLI gets onto the machine.
@@ -81,7 +76,24 @@ type CLITool =
  */
 type CLIInstallStrategy =
   | { kind: 'npm'; package: string }
-  | { kind: 'script'; command: string; docsUrl: string };
+  | {
+      kind: 'script';
+      command: string;
+      docsUrl: string;
+      /** Replaces `command` on Windows, where the vendor ships a PowerShell script. */
+      windowsCommand?: string;
+    };
+
+/** The strategy as the current platform sees it: `command` is the one to run here. */
+export function resolveInstallStrategy(
+  strategy: CLIInstallStrategy | undefined,
+  platform: NodeJS.Platform = process.platform
+): CLIInstallStrategy | null {
+  if (!strategy) return null;
+  if (strategy.kind !== 'script') return strategy;
+  const { windowsCommand, ...rest } = strategy;
+  return platform === 'win32' && windowsCommand ? { ...rest, command: windowsCommand } : rest;
+}
 
 const CLI_INSTALL_STRATEGIES: Record<CLITool, CLIInstallStrategy> = {
   'claude-code': { kind: 'npm', package: '@anthropic-ai/claude-agent-sdk' },  // renamed from claude-code
@@ -97,6 +109,13 @@ const CLI_INSTALL_STRATEGIES: Record<CLITool, CLIInstallStrategy> = {
     kind: 'script',
     command: 'curl -fsSL https://cursor.com/install | bash',
     docsUrl: 'https://cursor.com/docs/cli/using',
+  },
+  // Google's Antigravity CLI Quickstart (CLI tab).
+  'antigravity-gemini-agent': {
+    kind: 'script',
+    command: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+    windowsCommand: 'irm https://antigravity.google/cli/install.ps1 | iex',
+    docsUrl: 'https://antigravity.google/docs/getting-started?tab=cli',
   },
 };
 
@@ -117,6 +136,7 @@ const CLI_COMMANDS: Record<CLITool, string> = {
   'copilot-cli': 'copilot',
   'grok-build': 'grok',
   'cursor-agent': 'cursor-agent',  // NOT `agent`: both vendors symlink that name
+  'antigravity-gemini-agent': 'agy',
 };
 
 /**
@@ -130,6 +150,7 @@ const CLI_COMMANDS: Record<CLITool, string> = {
 const CLI_EXTRA_INSTALL_LOCATIONS: Partial<Record<CLITool, readonly string[]>> = {
   'grok-build': ['.grok/bin/grok', '.local/bin/grok'],
   'cursor-agent': ['.local/bin/cursor-agent'],
+  'antigravity-gemini-agent': ['.local/bin/agy', '.agy/bin/agy', 'AppData/Local/agy/bin/agy.exe'],
 };
 
 export class CLIManager {
@@ -148,7 +169,7 @@ export class CLIManager {
     // Lets a settings panel render the vendor's install command for a tool
     // Nimbalyst cannot install itself, instead of offering a button that fails.
     safeHandle('cli:getInstallStrategy', async (_event, tool: CLITool) => {
-      return CLI_INSTALL_STRATEGIES[tool] ?? null;
+      return resolveInstallStrategy(CLI_INSTALL_STRATEGIES[tool]);
     });
 
     safeHandle('cli:install', async (_event, tool: CLITool, options: InstallOptions) => {
@@ -169,10 +190,6 @@ export class CLIManager {
 
     safeHandle('cli:installNodeJs', async () => {
       return this.installNodeJs();
-    });
-
-    safeHandle('cli:checkClaudeCodeWindowsInstallation', async (): Promise<ClaudeForWindowsInstallation> => {
-      return this.checkClaudeCodeWindowsInstallation();
     });
   }
 
@@ -303,81 +320,6 @@ export class CLIManager {
     } catch (e) {
       return { gitInstalled: false };
     }
-  }
-
-  async checkClaudeCodeWindowsInstallation(): Promise<ClaudeForWindowsInstallation> {
-    console.log('[CLIManager] Checking Claude for Windows installation...');
-    if (process.platform !== 'win32') {
-      return { isPlatformWindows: false };
-    }
-    const {gitVersion} = await this.checkGitInstallation();
-    const enhancedPath = this.getEnhancedPath();
-
-    // Check for Claude executable in common locations and on the enhanced PATH.
-    // Windows npm installs typically expose `claude.cmd`, not `claude.exe`.
-    const directExecutableCandidates = [
-      path.join(os.homedir(), '.local', 'bin', 'claude.exe'),
-      path.join(os.homedir(), '.local', 'bin', 'claude.cmd'),
-      path.join(process.env.APPDATA || '', 'npm', 'claude.cmd'),
-      path.join(os.homedir(), 'AppData', 'Roaming', 'npm', 'claude.cmd'),
-      findExecutableInWindowsPath(['claude.cmd', 'claude.exe'], enhancedPath) || undefined,
-      'claude',
-    ].filter((candidate): candidate is string => Boolean(candidate));
-
-    for (const claudePath of [...new Set(directExecutableCandidates)]) {
-      try {
-        const command = claudePath === 'claude' ? 'claude --version' : `"${claudePath}" --version`;
-        const claudeCodeVersion = execSync(command, {
-          encoding: 'utf8',
-          env: { ...process.env, PATH: enhancedPath },
-          stdio: ['pipe', 'pipe', 'pipe'],
-          windowsHide: true,
-        }).trim();
-        return { isPlatformWindows: true, gitVersion, claudeCodeVersion };
-      } catch (e) {
-        // continue searching
-      }
-    }
-
-    // Check for npm global installation (both old and new package names)
-    // npm global on Windows is typically at %APPDATA%\npm\node_modules\
-    const npmGlobalPaths = [
-      path.join(process.env.APPDATA || '', 'npm', 'node_modules', '@anthropic-ai', 'claude-agent-sdk'),
-      path.join(process.env.APPDATA || '', 'npm', 'node_modules', '@anthropic-ai', 'claude-code'),
-      path.join(os.homedir(), 'AppData', 'Roaming', 'npm', 'node_modules', '@anthropic-ai', 'claude-agent-sdk'),
-      path.join(os.homedir(), 'AppData', 'Roaming', 'npm', 'node_modules', '@anthropic-ai', 'claude-code'),
-    ];
-
-    // Also try to get the dynamic npm root
-    try {
-      const globalNpmRoot = execSync('npm root -g', {
-        encoding: 'utf8',
-        env: { ...process.env, PATH: enhancedPath },
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-      }).trim();
-      if (globalNpmRoot) {
-        npmGlobalPaths.unshift(path.join(globalNpmRoot, '@anthropic-ai', 'claude-agent-sdk'));
-        npmGlobalPaths.unshift(path.join(globalNpmRoot, '@anthropic-ai', 'claude-code'));
-      }
-    } catch (e) {
-      // Ignore error, will use fallback paths
-    }
-
-    for (const packagePath of npmGlobalPaths) {
-      try {
-        const packageJsonPath = path.join(packagePath, 'package.json');
-        await fs.access(packageJsonPath, fsSync.constants.R_OK);
-        // Found it, get version from package.json
-        const packageJson = JSON.parse(await fs.readFile(packageJsonPath, 'utf-8'));
-        const claudeCodeVersion = packageJson.version || 'unknown';
-        return { isPlatformWindows: true, gitVersion, claudeCodeVersion };
-      } catch (e) {
-        // continue searching
-      }
-    }
-
-    return { isPlatformWindows: true, gitVersion };
   }
 
   private getCodexExecutableCandidates(enhancedPath: string): string[] {

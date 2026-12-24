@@ -18,6 +18,7 @@ import type { TrackerRecord } from '@nimbalyst/runtime/core/TrackerRecord';
 import { globalRegistry } from '@nimbalyst/runtime/plugins/TrackerPlugin/models';
 import { isLocalWikiRecord } from '../../services/localWikiTrackerRecords';
 import { saveLocalWikiItemFields } from '../../services/localWikiTrackerWrites';
+import { errorNotificationService } from '../../services/ErrorNotificationService';
 
 const FILE_BACKED_SOURCES = new Set(['frontmatter', 'import', 'inline']);
 
@@ -81,18 +82,18 @@ export async function saveTrackerFields(
 
   try {
     if (routed.fileUpdates) {
-      await window.electronAPI.documentService.updateTrackerItemInFile({
+      assertTrackerWriteSucceeded(await window.electronAPI.documentService.updateTrackerItemInFile({
         itemId: routed.itemId,
         updates: routed.fileUpdates,
-      });
+      }));
     }
     if (routed.storeUpdates) {
-      await window.electronAPI.documentService.updateTrackerItem({
+      assertTrackerWriteSucceeded(await window.electronAPI.documentService.updateTrackerItem({
         itemId: routed.itemId,
         updates: routed.storeUpdates,
         sharing: routed.sharing,
         draftByDefault: routed.draftByDefault,
-      });
+      }));
     }
 
     window.electronAPI
@@ -100,7 +101,26 @@ export async function saveTrackerFields(
       .catch(() => {});
   } catch (error) {
     console.error('[trackerFieldSave] Failed to save field:', error);
+    showTrackerSaveError(error);
   }
+}
+
+/**
+ * Main reports a refused tracker write as `{ success: false, error }` rather
+ * than rejecting, so an unchecked result made a refused drag or field edit look
+ * like it did nothing at all (NIM-8001). Throw so the caller's catch reports it.
+ */
+export function assertTrackerWriteSucceeded(
+  result: { success: boolean; error?: string } | null | undefined,
+): void {
+  if (result?.success === false) {
+    throw new Error(result.error || 'The change was not saved.');
+  }
+}
+
+/** Tell the user a tracker write did not save, with the reason main gave. */
+export function showTrackerSaveError(error: unknown, title = 'Could not save the tracker item'): void {
+  errorNotificationService.showError(title, error instanceof Error ? error.message : String(error));
 }
 
 export interface TrackerBatchSaveEntry {
@@ -149,8 +169,19 @@ export async function saveTrackerFieldsBatch(
         draftByDefault: entry.draftByDefault,
       })),
     });
+    // A batch main rejected outright (validation) has no per-item results;
+    // counting nothing as failed reported every item saved when none was. A
+    // partial failure is `success: false` WITH results, counted per item below.
+    if (!result.results) assertTrackerWriteSucceeded(result);
 
-    const failed = (result.results ?? []).filter(item => !item.success).length;
+    const failures = (result.results ?? []).filter(item => !item.success);
+    const failed = failures.length;
+    if (failed > 0) {
+      showTrackerSaveError(
+        failures[0].error || 'The change was not saved.',
+        `Could not save ${failed} of ${routed.length} tracker items`,
+      );
+    }
 
     window.electronAPI
       .invoke('document-service:tracker-item-reindex-relationships', {
@@ -161,6 +192,7 @@ export async function saveTrackerFieldsBatch(
     return { written: wikiWritten + routed.length - failed, failed: wikiFailed + failed };
   } catch (error) {
     console.error('[trackerFieldSave] Failed to save a batch of fields:', error);
+    showTrackerSaveError(error, `Could not save ${routed.length} tracker items`);
     return { written: wikiWritten, failed: wikiFailed + routed.length };
   }
 }

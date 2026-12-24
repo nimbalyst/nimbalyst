@@ -8,6 +8,9 @@ import com.nimbalyst.app.crypto.CryptoManager
 import com.nimbalyst.app.sync.WebSocketFactory
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -76,6 +79,56 @@ class DocumentSyncManagerTest {
         reconnectDelayMs = 60_000L,
         clock = { 1_000L },
     ).also { if (signedIn) it.applyAccount(account) }
+
+    // Review P3: an answer's save that has started finishes when the screen
+    // that launched it closes, and nothing is sent back to the closed screen.
+    @Test
+    fun anAnswerSaveThatHasStartedFinishesWhenTheScreenCloses() = runTest {
+        val manager = manager()
+        seed(manager, "a")
+        val screen = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
+        var replied: Boolean? = null
+        screen.launch { replied = saveAnswer(manager, project, "a.md", "# Answered") {} }
+        // The save is waiting for the manager's dispatcher when the sheet closes.
+        screen.cancel()
+        runCurrent()
+        assertEquals("# Answered", manager.documentContent(project, "a.md"))
+        assertNull("the closed screen gets no reply", replied)
+    }
+
+    @Test
+    fun aFailedAnswerSaveIsNotAcknowledgedAsSaved() = runTest {
+        val manager = manager()
+        seed(manager, "a")
+        manager.applyAccount(null)
+        runCurrent()
+        var failure: String? = null
+        assertEquals(false, saveAnswer(manager, project, "a.md", "# Answered") { failure = it })
+        assertNotNull(failure)
+    }
+
+    // The Overview entry reads the orchestration folder only, by path range.
+    @Test
+    fun theOrchestrationFolderIsQueriedWithoutTheRestOfTheProject() = runTest {
+        val manager = manager()
+        listOf(
+            "nimbalyst-local/orchestration/a.md",
+            "nimbalyst-local/orchestration/sub/b.md",
+            "nimbalyst-local/orchestration.md",
+            "nimbalyst-local/orchestration0/c.md",
+            "nimbalyst-local/orchestrationx/d.md",
+            "notes/e.md",
+        ).forEachIndexed { i, path ->
+            dao.upsert(SyncedDocument(project, "s$i", path, path, createdAt = 0, updatedAt = 0))
+        }
+        dao.upsert(SyncedDocument("other", "o", "nimbalyst-local/orchestration/z.md", "z", createdAt = 0, updatedAt = 0))
+        var seen: List<String> = emptyList()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            manager.observeDocumentsUnder(project, RunSheetOverview.DIRECTORY).collect { list -> seen = list.map { it.relativePath } }
+        }
+        runCurrent()
+        assertEquals(listOf("nimbalyst-local/orchestration/a.md", "nimbalyst-local/orchestration/sub/b.md"), seen)
+    }
 
     @Test
     fun anEditorOpenedOnAColdStartWaitsForTheAccountInsteadOfSettlingOnMissing() = runTest {

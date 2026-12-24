@@ -320,6 +320,27 @@ it("retains the prior credential and cleans encrypted temporary files after publ
 });
 
 
+it('undoes only credentials added by a move and keeps shared and unrelated destination entries', () => {
+  const source = { workspacePath: '/source' };
+  const destination = { workspacePath: '/destination' };
+  const store = vault();
+  store.set('anthropic', 'dummy-other', destination);
+  expect(store.moveWorkspace('/source', '/destination')).toBeUndefined();
+  store.set('openai', 'dummy-shared', source);
+  store.set('openai', 'dummy-shared', destination);
+  store.set('gemini', 'dummy-new', source);
+  const undo = store.moveWorkspace('/source', '/destination');
+  expect(store.get('gemini', destination)).toBe('dummy-new');
+  expect(undo).toBeTypeOf('function');
+  undo?.();
+  expect(store.get('openai', source)).toBe('dummy-shared');
+  expect(store.get('gemini', source)).toBe('dummy-new');
+  expect(store.get('anthropic', source)).toBeUndefined();
+  expect(store.get('anthropic', destination)).toBe('dummy-other');
+  expect(store.get('openai', destination)).toBe('dummy-shared');
+  expect(store.get('gemini', destination)).toBeUndefined();
+});
+
 it('moves project credentials without plaintext and refuses to overwrite another project key', () => {
   vault().set('openai', 'dummy-project', {workspacePath: '/old'});
   vault().moveWorkspace('/old', '/new');

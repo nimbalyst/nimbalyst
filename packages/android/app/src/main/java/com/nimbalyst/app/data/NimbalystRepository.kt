@@ -14,6 +14,8 @@ class NimbalystRepository(
 
     fun observeSessionsForProject(projectId: String) = database.sessionDao().observeSessionsForProject(projectId)
 
+    fun observeSpawnEdges(projectId: String) = database.sessionDao().observeSpawnEdges(projectId)
+
     fun observeSession(sessionId: String) = database.sessionDao().observeSession(sessionId)
 
     fun observeMessagesForSession(sessionId: String) = database.messageDao().observeMessagesForSession(sessionId)

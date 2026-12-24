@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import path from 'node:path';
+
+vi.mock('../SettingsService', () => ({ getSettingsService: () => ({ get: () => 'automatic' }) }));
 
 // FIX A regression guard: get_session_result (via buildSessionResultData) must
 // hand the meta-agent the child's FULL final response, not a 500-char stub. The
@@ -51,6 +54,9 @@ vi.mock('../SyncManager', () => ({ getSyncProvider: () => ({ pushChange: vi.fn()
 vi.mock('../../utils/ipcRegistry', () => ({ safeHandle: vi.fn() }));
 vi.mock('../../utils/store', () => ({ getDefaultAIModel: () => null }));
 vi.mock('../../utils/timestampUtils', () => ({ toMillis: (v: unknown) => v }));
+// MetaAgentService reads the model catalog only for list_models and spawn-by-name;
+// loaded for real it pulls in every provider behind the mocked `ai/server/types`.
+vi.mock('../ai/agentModelCatalog', () => ({ listModelsForAgent: vi.fn(), loadAgentModelCatalog: vi.fn() }));
 vi.mock('../WorktreeStore', () => ({ createWorktreeStore: vi.fn() }));
 vi.mock('../GitWorktreeService', () => ({ GitWorktreeService: class {} }));
 vi.mock('../../database/PGLiteDatabaseWorker', () => ({
@@ -187,7 +193,7 @@ describe('MetaAgentService buildSessionResultData editedFiles dedupe (#1244)', (
     const service = MetaAgentService.getInstance();
     const data = await (service as any).buildSessionResultData('child-4', '/ws', PREFETCHED);
 
-    expect(data.editedFiles).toEqual(['src/a.ts', 'src/b.ts']);
+    expect(data.editedFiles).toEqual([path.join('src', 'a.ts'), path.join('src', 'b.ts')]);
   });
 
   it('collapses distinct absolute paths that resolve to the same workspace-relative path', async () => {
@@ -201,6 +207,6 @@ describe('MetaAgentService buildSessionResultData editedFiles dedupe (#1244)', (
     const service = MetaAgentService.getInstance();
     const data = await (service as any).buildSessionResultData('child-5', '/ws', PREFETCHED);
 
-    expect(data.editedFiles).toEqual(['src/a.ts']);
+    expect(data.editedFiles).toEqual([path.join('src', 'a.ts')]);
   });
 });

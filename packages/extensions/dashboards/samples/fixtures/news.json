@@ -1,0 +1,43 @@
+{
+  "sourceTime": "2026-12-18T14:10:00Z",
+  "complete": true,
+  "rows": [
+    {
+      "kind": "source",
+      "target": "brief:ai-sdk"
+    },
+    {
+      "kind": "item",
+      "id": "agent-sdk-0.2.142",
+      "date": "2026-12-17",
+      "title": "Agent SDK 0.2.142 release notes",
+      "source": "Provider changelog",
+      "url": "https://github.com/example-org/agent-sdk/releases",
+      "primary": true,
+      "affects": "Claude provider",
+      "relevance": "Changes background task notifications. Check how completed tasks are detected."
+    },
+    {
+      "kind": "item",
+      "id": "mcp-apps-host-calls",
+      "date": "2026-12-16",
+      "title": "MCP Apps draft: host-initiated tool calls",
+      "source": "Specification repository",
+      "url": "https://example.org/spec/mcp-apps",
+      "primary": true,
+      "affects": "MCP Apps",
+      "relevance": "Relevant to mounting a server's app in an editor."
+    },
+    {
+      "kind": "item",
+      "id": "codex-cli-0.160",
+      "date": "2026-12-15",
+      "title": "Codex CLI 0.160 plugin manifest changes",
+      "source": "Release notes",
+      "url": "https://github.com/example-org/codex/releases",
+      "primary": true,
+      "affects": "Plugin install",
+      "relevance": "Plugin loading may affect the wiki plugin install path."
+    }
+  ]
+}

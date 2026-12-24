@@ -12,6 +12,8 @@
  * assertion that turns that into a failure here.
  */
 import { describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import Database from 'better-sqlite3';
 import type { Database as SqliteDatabase } from 'better-sqlite3';
@@ -53,6 +55,22 @@ describe('derived migration list', () => {
       /packages[/\\]electron[/\\]src[/\\]main[/\\]database[/\\]sqlite[/\\]schemas$/,
     );
   });
+
+  it('prefers the published package\'s own copy, even inside a checkout', () => {
+    // packages/node/package-dist/dist/chunks: the last in-repo candidate also exists from there.
+    const packages = mkdtempSync(path.join(os.tmpdir(), 'nimbalyst-schemas-'));
+    try {
+      const chunks = path.join(packages, 'package-dist/dist/chunks');
+      const own = path.join(packages, 'package-dist/schemas');
+      const inRepo = path.join(packages, 'electron/src/main/database/sqlite/schemas');
+      for (const dir of [chunks, own, inRepo]) mkdirSync(dir, { recursive: true });
+      expect(resolveSchemaDir(undefined, chunks)).toBe(own);
+      rmSync(own, { recursive: true });
+      expect(resolveSchemaDir(undefined, chunks)).toBe(inRepo);
+    } finally {
+      rmSync(packages, { recursive: true, force: true });
+    }
+  });
 });
 
 /** Trigger and FTS table definitions as stored in the schema. */
@@ -79,7 +97,7 @@ describe('headless runner repairs the message FTS mirror (#2110)', () => {
       expect(mirrorDiff(db).missingDocs).toEqual([ids[0]]);
       const rows = baseSnapshot(db);
 
-      expect(runMigrations(db, schemaDir).applied).toEqual([57]);
+      expect(runMigrations(db, schemaDir).applied).toContain(57); // the ledger is rewound to before 57, so later migrations reapply too
 
       expect(baseSnapshot(db)).toEqual(rows);
       expect(mirrorDiff(db)).toEqual(CLEAN_DIFF);
@@ -113,7 +131,7 @@ describe('headless runner repairs the message FTS mirror (#2110)', () => {
     expect(mirrorDiff(db)).toEqual(damage);
 
     db.exec('DROP TRIGGER inject_fail');
-    expect(runMigrations(db, schemaDir).applied).toEqual([57]);
+    expect(runMigrations(db, schemaDir).applied).toContain(57); // the ledger is rewound to before 57, so later migrations reapply too
     expect(mirrorDiff(db)).toEqual(CLEAN_DIFF);
     db.close();
   });

@@ -10,6 +10,7 @@ import * as path from 'path';
 import { RecentItem, SessionState, SessionWindow } from '../types';
 import type { UpdateInstallAttempt } from '../services/updateInstallAttempt';
 import { logger } from './logger';
+import type { PersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 import { type EffortDefaults, type EffortLevel, type ThinkingMode, collectModelEffortDefaults, parseEffortLevel, parseThinkingMode, resolveDefaultEffortForModel } from '@nimbalyst/runtime/ai/server/effortLevels';
 import {
   clampIslandPanelSize,
@@ -32,6 +33,8 @@ import { planWorkstreamStatePrune } from './workstreamStatePrune';
 import type { WorktreeDefaultBaseSetting } from '../services/worktreeBaseBranch';
 import type { OpenCodeModelCatalogCache } from '@nimbalyst/runtime/ai/server';
 import { replaceDeprecatedModel } from '@nimbalyst/runtime/ai/retiredProviders';
+import type { ProjectSyncMode } from '../../shared/sync/projectSyncMode';
+import { invalidateExtensionManifestCache } from '../extensions/extensionManifestCache';
 
 // Theme can be a built-in theme or an extension theme ID (format: "extensionId:themeId")
 export type AppTheme = 'dark' | 'light' | 'system' | 'auto' | 'crystal-dark' | string;
@@ -143,13 +146,24 @@ export const DEFAULT_DATABASE_MAINTENANCE: DatabaseMaintenanceSettings = {
 export type TrayStripStyle = FleetStatusStyle;
 
 interface AppStoreSchema {
+  /** User-selected central project and its delegation targets; local to this install. */
+  projectOrchestration?: { project: string | null; targets: string[] };
   mobileSettingsVersion?: number;
   /** When OpenCode text began syncing as one row per part; see services/sync/openCodeTextCoalescing.ts. */
   openCodeTextCoalescingSince?: number;
   /** Sessions with OpenCode text still unsent, and the row time it starts after. */
   openCodeHeldText?: Record<string, number>;
   /** Withheld transcripts still owed to personal sync; see services/sync/transcriptBackfill.ts. */
-  transcriptBackfill?: { projects?: string[]; sessions?: string[] };
+  transcriptBackfill?: { projects?: string[]; sessions?: string[]; resend?: string[]; resendAll?: number };
+  // Per personal member id: when this desktop first saw another device on that account,
+  // when the catch-up after that succeeded, or that it was presumed open because it was
+  // already syncing when this version first ran. Until seen (or presumed) no session data
+  // is uploaded (services/sync/otherDeviceGate.ts). Development builds stored the older
+  // `Record<memberId, number>` shape; the gate still reads it.
+  personalSyncOtherDeviceSeen?: {
+    accounts: Record<string, { seenAt?: number; reconciledAt?: number; presumed?: true }>;
+    pendingPresumption?: { orgs: string[] };
+  } | Record<string, number>;
   theme: AppTheme;
   themeIsDark?: boolean; // Whether the current theme is dark (used for extension themes)
   // The active theme's resolved --nim-bg, reported by the renderer once it has
@@ -169,6 +183,8 @@ interface AppStoreSchema {
   loggerConfig?: unknown;
   // Community popup tracking
   launchCount?: number;
+  // `agent_readiness_reported` fires once per install.
+  agentReadinessReported?: boolean;
   discordInvitationDismissed?: boolean;
   communityPopupDismissed?: boolean;
   completedSessionCount?: number;
@@ -308,6 +324,8 @@ interface AppStoreSchema {
     enabled: boolean;
     serverUrl: string; // e.g., 'ws://localhost:8790' or 'wss://sync.nimbalyst.com'
     enabledProjects?: string[]; // List of workspace paths enabled for sync
+    projectMode?: ProjectSyncMode; // See SessionSyncConfig.projectMode
+    excludedProjects?: string[];
     // Dev-only: override environment (defaults to 'production' even in dev builds)
     environment?: 'development' | 'production';
   };
@@ -573,6 +591,20 @@ export interface AgentPermissions {
    * bypassing every operation. Undefined/false = literal allow-all.
    */
   allowAllUsesClassifier?: boolean;
+  /**
+   * Who set this record. 'default': Nimbalyst applied Agent-verified to a
+   * never-configured folder on open (agents without their own checker then
+   * ask for one click before their first turn). 'user' or absent: an explicit
+   * choice, which behaves exactly as it always has on every agent.
+   */
+  trustSource?: 'default' | 'user';
+  /**
+   * The "Agent-verified was applied" notice for a default-sourced record was
+   * dismissed or the first message was sent. Stored with the record so it
+   * survives remounts, reloads and other windows, and goes away with the
+   * record when the user makes a choice.
+   */
+  defaultNoticeHandled?: boolean;
 }
 
 export interface AgenticCodingWindowState {
@@ -643,6 +675,8 @@ export interface WorkspaceState {
   extensionConfiguration?: Record<string, Record<string, unknown>>;
   // Agent permissions for this project (allowed/denied patterns, trust status)
   agentPermissions?: AgentPermissions;
+  // Legacy peer grants, retained on disk but ignored by central project orchestration.
+  agentInboundProjects?: string[];
   // Worktree session mode preferences (per agentic session)
   agentWorktreeSessionModes?: Record<string, 'agent' | 'files'>;
   // Diff tree view settings (file gutter grouping)
@@ -1051,6 +1085,7 @@ function createDefaultWorkspaceState(workspacePath: string): WorkspaceState {
     aiProviderOverrides: undefined,
     extensionConfiguration: undefined,
     agentPermissions: undefined,
+    agentInboundProjects: undefined,
     agentWorktreeSessionModes: undefined,
     diffTreeGroupByDirectory: undefined,
     fileGutterCollapsed: undefined,
@@ -1463,7 +1498,7 @@ export function getWorkspaceState(workspacePath: string): WorkspaceState {
  * resolution paid for all of it on every lookup. Only for fields that
  * normalizeWorkspaceState passes through unchanged; attachedFolders is sanitized.
  */
-export function getWorkspaceStateField<K extends 'localOrgBinding'>(
+export function getWorkspaceStateField<K extends 'localOrgBinding' | 'agentInboundProjects'>(
   workspacePath: string,
   field: K,
 ): WorkspaceState[K] {
@@ -1921,18 +1956,12 @@ export function getLaunchCount(): number {
   return getAppStore().get('launchCount', 0);
 }
 
-export function isClaudeCodeWindowsWarningDismissed(): boolean {
-  return getAppStore().get('claudeCodeWindowsWarningDismissed', false);
+export function hasReportedAgentReadiness(): boolean {
+  return getAppStore().get('agentReadinessReported', false) === true;
 }
 
-export function dismissClaudeCodeWindowsWarning(): void {
-  getAppStore().set('claudeCodeWindowsWarningDismissed', true);
-}
-
-export function shouldShowClaudeCodeWindowsWarning(): boolean {
-  const isWindows = process.platform === 'win32';
-  const dismissed = isClaudeCodeWindowsWarningDismissed();
-  return isWindows && !dismissed;
+export function markAgentReadinessReported(): void {
+  getAppStore().set('agentReadinessReported', true);
 }
 
 export function isRosettaWarningDismissed(): boolean {
@@ -2387,6 +2416,12 @@ export interface SessionSyncConfig {
   enabled: boolean;
   serverUrl: string;
   enabledProjects?: string[];
+  // Which projects personal sync covers (shared/sync/projectSyncMode.ts). Missing
+  // means 'selected': only enabledProjects, as before the mode existed. 'all':
+  // every project on this computer except excludedProjects. Main-owned: only
+  // sync:set-project-mode, the mobile setup pre-select and the settings tool change them.
+  projectMode?: ProjectSyncMode;
+  excludedProjects?: string[];
   docSyncEnabledProjects?: string[]; // workspace paths enabled for document sync (alpha only)
   // Dev-only: override environment (defaults to 'production' even in dev builds)
   environment?: 'development' | 'production';
@@ -2396,10 +2431,12 @@ export interface SessionSyncConfig {
   // Set when sync is enabled or pairing happens. Survives logout/re-login so that
   // login order doesn't affect which index room sessions sync to.
   personalOrgId?: string;
-  personalUserId?: string;
+  personalUserId?: PersonalMemberId;
   personalSyncProfiles?: Record<string, {
     enabledProjects: string[];
     docSyncEnabledProjects: string[];
+    projectMode?: ProjectSyncMode;
+    excludedProjects?: string[];
     preventSleepMode?: 'off' | 'always' | 'pluggedIn';
   }>;
   // DEPRECATED: migrated to preventSleepMode
@@ -2493,7 +2530,7 @@ export function getExtensionSettings(): Record<string, ExtensionSettings> {
 }
 
 export function setExtensionSettings(settings: Record<string, ExtensionSettings>): void {
-  getAppStore().set('extensionSettings', settings);
+  setAppSetting('extensionSettings', settings);
 }
 
 /**
@@ -2766,6 +2803,15 @@ export function setSettingsAgentToolsDisabled(disabled: boolean): void {
   getAppStore().set('settingsAgentToolsDisabled', disabled);
 }
 
+export function getStoredProjectOrchestration(): { project: string | null; targets: string[] } {
+  const stored = getAppStore().get('projectOrchestration');
+  return { project: stored?.project ?? null, targets: stored?.targets ?? [] };
+}
+
+export function saveProjectOrchestration(config: { project: string | null; targets: string[] }): void {
+  getAppStore().set('projectOrchestration', config);
+}
+
 // Per-project agent tracker-tools opt-out. The `nimbalyst-trackers` MCP server
 // is on by default; flipping this off makes McpConfigService omit it for this
 // workspace so the agent gets no tracker_* tools. Default true (undefined).
@@ -2866,6 +2912,24 @@ export function getAgentPermissions(workspacePath: string): AgentPermissions | u
   return permissions;
 }
 
+const workspaceTrustListeners = new Set<() => void>();
+
+/**
+ * Run after every write of a project's agent permissions (trust granted, revoked or
+ * changed mode), from any path. Listeners re-check trust themselves with the
+ * worktree-aware check; errors are isolated.
+ */
+export function onWorkspaceTrustChanged(listener: () => void): () => void {
+  workspaceTrustListeners.add(listener);
+  return () => { workspaceTrustListeners.delete(listener); };
+}
+
+function notifyWorkspaceTrustChanged(): void {
+  for (const listener of workspaceTrustListeners) {
+    try { listener(); } catch (error) { console.error('[store] workspace trust listener failed:', error); }
+  }
+}
+
 export function saveAgentPermissions(workspacePath: string, permissions: AgentPermissions): void {
   updateWorkspaceState(workspacePath, (state) => {
     state.agentPermissions = {
@@ -2875,8 +2939,15 @@ export function saveAgentPermissions(workspacePath: string, permissions: AgentPe
       ...(permissions.allowAllUsesClassifier !== undefined && {
         allowAllUsesClassifier: permissions.allowAllUsesClassifier,
       }),
+      ...(permissions.trustSource !== undefined && {
+        trustSource: permissions.trustSource,
+      }),
+      ...(permissions.trustSource === 'default' && permissions.defaultNoticeHandled === true && {
+        defaultNoticeHandled: true,
+      }),
     };
   });
+  notifyWorkspaceTrustChanged();
 }
 
 export function isWorkspaceTrusted(workspacePath: string): boolean {
@@ -2900,6 +2971,7 @@ export function setWorkspaceTrusted(
       ...(classifier !== undefined && { allowAllUsesClassifier: classifier }),
     };
   });
+  notifyWorkspaceTrustChanged();
 }
 
 // Walkthrough Guide System State Management
@@ -3089,8 +3161,25 @@ export function getAppSetting<T>(key: string): T | undefined {
  * Set a generic app setting by key.
  * Used by extension storage to persist global data.
  */
+const extensionSettingsListeners = new Set<() => void>();
+
+/**
+ * Run after every write of extension settings (enable/disable from Settings or the
+ * settings MCP tool). Listeners read current state themselves; errors are isolated.
+ */
+export function onExtensionSettingsChanged(listener: () => void): () => void {
+  extensionSettingsListeners.add(listener);
+  return () => { extensionSettingsListeners.delete(listener); };
+}
+
 export function setAppSetting<T>(key: string, value: T): void {
   getAppStore().set(key as keyof AppStoreSchema, value as any);
+  if (key === 'extensionSettings') {
+    invalidateExtensionManifestCache();
+    for (const listener of extensionSettingsListeners) {
+      try { listener(); } catch (error) { console.error('[store] extension settings listener failed:', error); }
+    }
+  }
 }
 
 /**
@@ -3486,8 +3575,12 @@ export function runMigrations(currentVersion: string): void {
   logger.store.info('[Migrations] Running migrations from', lastKnownVersion || '(unknown/<=0.52.10)', 'to', currentVersion);
 
   // Migration: Auto-switch users from claude-code:opus to claude-code:opus-1m (1M context)
-  // Only runs once — on first upgrade to a version with this migration.
-  // New users get opus-1m by default; this migrates existing users who had opus selected.
+  // Only runs once — on first upgrade from a version at or below 0.56.7.
+  // Historical: it applies only to installs that stored `opus` before then.
+  // Brand-new users now start on plain `claude-code:opus` (nothing is stored
+  // until they pick a model). A fresh install also has no lastKnownVersion and
+  // so passes the check below, but it has no stored default to rewrite; once
+  // lastKnownVersion is written, the migration never runs again.
   if (isUpgradingFromOldVersion || versionLessThanOrEqual(lastKnownVersion, '0.56.7')) {
     const currentDefault = getAppStore().get('defaultAIModel');
     if (currentDefault === 'claude-code:opus') {

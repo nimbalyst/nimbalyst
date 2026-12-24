@@ -2,7 +2,7 @@
   "id": "com.nimbalyst.planning",
   "name": "Planning",
   "version": "1.0.4",
-  "description": "Structured planning and tracking with YAML frontmatter",
+  "description": "Plans, tracking, and multi-session orchestration with a run sheet and the Progress pane.",
   "author": "Nimbalyst",
   "apiVersion": "1.0.0",
   "marketplace": {
@@ -11,12 +11,13 @@
     "tags": ["planning", "tracker", "implementation", "frontmatter", "workflow"],
     "icon": "checklist",
     "featured": false,
-    "tagline": "Structured plan, implement, and tracker workflows for AI sessions",
-    "longDescription": "Planning adds the structured workflows behind Nimbalyst's design, implementation, and tracker commands. Use it to create plan documents, execute them with progress tracking, and manage bugs, tasks, and decisions with consistent YAML-backed structure.",
+    "tagline": "Plan, implement, track, and orchestrate work across AI sessions",
+    "longDescription": "Planning adds the structured workflows behind Nimbalyst's design, implementation, and tracker commands. Use it to create plan documents, execute them with progress tracking, and manage bugs, tasks, and decisions with consistent YAML-backed structure. When agents work together, use the Progress pane to follow outcomes, answer questions and change priorities in a shared checklist.",
     "highlights": [
       "Structured design and implementation workflows",
       "Tracker commands for bugs, tasks, ideas, and decisions",
       "Progress-aware plan execution in AI sessions",
+      "Multi-session orchestration with a run sheet and the Progress pane",
       "Markdown and YAML frontmatter that stay git-friendly"
     ]
   },
@@ -28,7 +29,7 @@
     "claudePlugin": {
       "path": "claude-plugin",
       "displayName": "Planning Tools",
-      "description": "Structured planning and tracking with YAML frontmatter",
+      "description": "Plans, tracking, and multi-session orchestration with a run sheet and the Progress pane.",
       "enabledByDefault": true,
       "commands": [
         {

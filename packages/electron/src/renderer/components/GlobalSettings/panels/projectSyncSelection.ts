@@ -1,3 +1,8 @@
+import {
+  isProjectSyncOn,
+  type ProjectSyncMode,
+} from '../../../../shared/sync/projectSyncMode';
+
 /**
  * Project sync selection for the Mobile App panel.
  *
@@ -77,8 +82,8 @@ export function applyProjectSyncChange(
     next: {
       enabledProjects,
       docSyncEnabledProjects,
-      // Sync as a whole is on exactly while at least one project is selected.
-      enabled: enabledProjects.length > 0,
+      // In selected mode, sync is on exactly while a project is selected.
+      enabled: isProjectSyncOn({ projectMode: 'selected', enabledProjects }),
     },
     syncToggles,
     docSyncTurnedOn: docSyncEnabledProjects.filter((path) => !beforeDocs.has(path)),
@@ -94,10 +99,14 @@ export async function persistProjectSyncSelection(
   invoke: (channel: string, ...args: unknown[]) => Promise<unknown>,
   next: ProjectSyncSelection,
 ): Promise<void> {
-  await invoke('sync:set-project-selection', {
+  const result = await invoke('sync:set-project-selection', {
     enabledProjects: next.enabledProjects,
     docSyncEnabledProjects: next.docSyncEnabledProjects,
-  });
+  }) as { success?: boolean; error?: string } | undefined;
+  // A resolved failure is a failure: the caller must reconcile with main.
+  if (result?.success === false) {
+    throw new Error(result.error ?? 'Could not save the project selection');
+  }
 }
 
 export type SelectionState = 'none' | 'some' | 'all';
@@ -109,4 +118,117 @@ export function selectionState(selected: string[], allPaths: string[]): Selectio
   const count = allPaths.filter((path) => chosen.has(path)).length;
   if (count === 0) return 'none';
   return count === allPaths.length ? 'all' : 'some';
+}
+
+// ---------------------------------------------------------------------------
+// All projects mode
+// ---------------------------------------------------------------------------
+
+export interface AllModeSelection {
+  excludedProjects: string[];
+  docSyncEnabledProjects: string[];
+}
+
+export interface AllModeChangeResult {
+  next: AllModeSelection;
+  /** Send `sync:set-project-mode` with the new exclusions. */
+  excludedChanged: boolean;
+  /** Send `sync:set-project-selection` with the new doc list. */
+  docsChanged: boolean;
+  docSyncTurnedOn: string[];
+}
+
+/**
+ * The same checkbox gestures as `applyProjectSyncChange`, under All projects:
+ * a project is on the phone unless excluded. Unchecking excludes it (and,
+ * as in selected mode, its docs go with it); docs on brings it back.
+ */
+export function applyAllModeChange(current: AllModeSelection, change: ProjectSyncChange): AllModeChangeResult {
+  let excludedProjects = current.excludedProjects;
+  let docSyncEnabledProjects = current.docSyncEnabledProjects;
+  if (change.axis === 'mobile') {
+    excludedProjects = withPaths(excludedProjects, change.projectPaths, !change.enabled);
+    if (!change.enabled) {
+      docSyncEnabledProjects = withPaths(docSyncEnabledProjects, change.projectPaths, false);
+    }
+  } else {
+    docSyncEnabledProjects = withPaths(docSyncEnabledProjects, change.projectPaths, change.enabled);
+    if (change.enabled) {
+      excludedProjects = withPaths(excludedProjects, change.projectPaths, false);
+    }
+  }
+  const beforeDocs = new Set(current.docSyncEnabledProjects);
+  return {
+    next: { excludedProjects, docSyncEnabledProjects },
+    excludedChanged: !sameMembers(current.excludedProjects, excludedProjects),
+    docsChanged: !sameMembers(current.docSyncEnabledProjects, docSyncEnabledProjects),
+    docSyncTurnedOn: docSyncEnabledProjects.filter((path) => !beforeDocs.has(path)),
+  };
+}
+
+function sameMembers(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  const set = new Set(a);
+  return b.every((path) => set.has(path));
+}
+
+/** Body of IPC `sync:set-project-mode`. Present lists replace the stored ones; absent lists are kept. */
+export interface SetProjectModeRequest {
+  mode: ProjectSyncMode;
+  excludedProjects?: string[];
+  enabledProjects?: string[];
+}
+
+/**
+ * What to send when the user picks the other mode.
+ *
+ * - To All: nothing but the mode. Exclusions made earlier stay; they are
+ *   shown unchecked in the list, so nothing private reappears on the phone
+ *   because the mode was toggled.
+ * - To Selected with nothing selected: an empty selection would turn sync
+ *   off, so the selection starts as what the phone shows now (known
+ *   projects minus exclusions).
+ */
+export function planProjectModeSwitch(input: {
+  to: ProjectSyncMode;
+  enabledProjects: readonly string[];
+  excludedProjects: readonly string[];
+  knownProjects: readonly string[];
+}): SetProjectModeRequest {
+  if (input.to === 'all') return { mode: 'all' };
+  if (input.enabledProjects.length > 0) return { mode: 'selected' };
+  const excluded = new Set(input.excludedProjects);
+  return { mode: 'selected', enabledProjects: input.knownProjects.filter((path) => !excluded.has(path)) };
+}
+
+/** Sends the mode change to main, which owns it; returns the config main saved. */
+export async function persistProjectMode<TConfig>(
+  invoke: (channel: string, ...args: unknown[]) => Promise<unknown>,
+  request: SetProjectModeRequest,
+): Promise<TConfig> {
+  const result = await invoke('sync:set-project-mode', request) as
+    { success?: boolean; error?: string; config?: TConfig | null } | undefined;
+  if (!result?.success || !result.config) {
+    throw new Error(result?.error ?? 'Could not change which projects sync to your phone');
+  }
+  return result.config;
+}
+
+/**
+ * The one-time "New: sync all projects." offer. Existing setups are never
+ * switched on their own; a selected-mode setup that is on sees the offer
+ * until the user acts on it or says "Not now". `hiddenProjectCount` is the
+ * known projects not selected: the phone cannot open their sessions, whether
+ * or not any are recent enough to be listed there.
+ */
+export function allProjectsOffer(input: {
+  mode: ProjectSyncMode;
+  syncOn: boolean;
+  dismissed: boolean;
+  knownProjects: readonly string[];
+  enabledProjects: readonly string[];
+}): { hiddenProjectCount: number } | null {
+  if (input.mode !== 'selected' || !input.syncOn || input.dismissed) return null;
+  const selected = new Set(input.enabledProjects);
+  return { hiddenProjectCount: input.knownProjects.filter((path) => !selected.has(path)).length };
 }

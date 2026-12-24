@@ -130,27 +130,31 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 interface AvailableModel {
   id: string;
   name?: string;
+  resolvedModelId?: string;
 }
 
 async function availableModels(): Promise<AvailableModel[]> {
   const response = await window.electronAPI.aiGetModels();
   if (!response?.success) throw new Error('The model list could not be loaded.');
-  const all = [...(response.models ?? []), ...Object.values(response.grouped ?? {}).flat()] as AvailableModel[];
+  const all = [...Object.values(response.grouped ?? {}).flat(), ...(response.models ?? [])] as AvailableModel[];
   return all.filter((model) => model && typeof model.id === 'string');
 }
 
 export async function resolveSessionFromButton(request: StartSessionRequest): Promise<ResolveSessionResult> {
   const hidden = countHiddenCharacters(`${request.label}\n${request.prompt}\n${request.model ?? ''}`);
   if (hidden > 0) return fail(`The button holds ${hidden} hidden characters and cannot be run.`);
-  const model = request.model ?? store.get(defaultAgentModelAtom);
-  if (!model) return fail('No model is set: name one in the button, or choose a default model in Settings.');
+  const selection = request.model ?? store.get(defaultAgentModelAtom);
+  if (!selection) return fail('No model is set: name one in the button, or choose a default model in Settings.');
   let match: AvailableModel | undefined;
   try {
-    match = (await availableModels()).find((candidate) => candidate.id === model);
+    match = (await availableModels()).find((candidate) => candidate.id === selection);
   } catch (error) {
     return fail(message(error));
   }
-  if (!match) return fail(`Model "${model}" is not available here. Enable its provider, or change the button's model.`);
+  if (!match) return fail(`Model "${selection}" is not available here. Enable its provider, or change the button's model.`);
+  // The review dialog commits to the version it shows, even if discovery
+  // completes again before the user confirms.
+  const model = match.resolvedModelId ?? selection;
   // A button without an effort runs at its model's default (pin, else last used).
   const requested = request.effort ?? resolveDefaultEffortForModel(model, store.get(effortDefaultsAtom)) ?? DEFAULT_EFFORT_LEVEL;
   const effort = clampEffortLevel(requested, model);

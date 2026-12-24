@@ -10,6 +10,9 @@
  * These map to CSS variables (--nim-*) used throughout the UI.
  */
 export type ThemeColorKey =
+  // Terminal typography
+  | 'terminal-font-family' | 'terminal-font-size' | 'terminal-font-weight'
+  | 'terminal-font-weight-bold' | 'terminal-line-height' | 'terminal-letter-spacing'
   // Background hierarchy
   | 'bg' | 'bg-secondary' | 'bg-tertiary' | 'bg-hover' | 'bg-selected' | 'bg-active'
   // Text variants
@@ -116,7 +119,7 @@ export interface ThemeManifest {
   /**
    * Theme color overrides.
    * Only include colors you want to override from the base theme.
-   * All color values must be valid hex codes or CSS color names.
+   * Terminal font settings use strings. Colors use hex codes or CSS color names.
    */
   colors: ThemeColors;
 

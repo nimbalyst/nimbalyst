@@ -7,6 +7,7 @@ import * as os from 'os';
 import https from 'https';
 import { spawn } from 'child_process';
 import { resolveClaudeConfigDir } from '@nimbalyst/runtime/ai/server/providers/claudeCode/claudeConfigDir';
+import { writeFileAtomicSync } from '../file/safeFileWrite';
 
 // Marketplace data cache
 let marketplaceCache: MarketplaceData | null = null;
@@ -239,18 +240,39 @@ function getInstalledPluginsJsonPath(): string {
   return path.join(getPluginsDirectory(), 'installed_plugins.json');
 }
 
-/**
- * Read the installed_plugins.json file
- */
+function registryLinkError(jsonPath: string): Error {
+  return new Error(`The link ${jsonPath} points to a missing file: ${fs.readlinkSync(jsonPath)}`);
+}
+
 async function readInstalledPluginsJson(): Promise<InstalledPluginsJson> {
   const jsonPath = getInstalledPluginsJsonPath();
+  let content: string;
   try {
-    const content = await fsPromises.readFile(jsonPath, 'utf-8');
-    return JSON.parse(content);
-  } catch {
-    // File doesn't exist or is invalid, return empty structure
-    return { version: INSTALLED_PLUGINS_VERSION, plugins: {} };
+    content = await fsPromises.readFile(jsonPath, 'utf-8');
+    // Another writer can briefly truncate the registry before refilling it.
+    for (let attempt = 0; attempt < 3 && !content.trim(); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      content = await fsPromises.readFile(jsonPath, 'utf-8');
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      const entry = fs.lstatSync(jsonPath, { throwIfNoEntry: false });
+      if (entry?.isSymbolicLink()) throw registryLinkError(jsonPath);
+      if (!entry) return { version: INSTALLED_PLUGINS_VERSION, plugins: {} };
+    }
+    throw err;
   }
+  if (!content.trim()) return { version: INSTALLED_PLUGINS_VERSION, plugins: {} };
+
+  // Reject unknown formats before install can reach either cleanup path.
+  const data: InstalledPluginsJson = JSON.parse(content);
+  if (!data || typeof data !== 'object' || data.version !== INSTALLED_PLUGINS_VERSION ||
+      !data.plugins || typeof data.plugins !== 'object' || Array.isArray(data.plugins) ||
+      Object.values(data.plugins).some(entries => !Array.isArray(entries) ||
+        entries.some(entry => !entry || typeof entry !== 'object' || Array.isArray(entry)))) {
+    throw new Error(`Unsupported installed plugins registry format in ${jsonPath}`);
+  }
+  return data;
 }
 
 /**
@@ -263,7 +285,18 @@ async function writeInstalledPluginsJson(data: InstalledPluginsJson): Promise<vo
   // Ensure plugins directory exists
   await fsPromises.mkdir(pluginsDir, { recursive: true });
 
-  await fsPromises.writeFile(jsonPath, JSON.stringify(data, null, 2), 'utf-8');
+  // The link can become dangling during the download. Resolve it here so a
+  // failure stops the write instead of the atomic rename replacing the link.
+  let target = jsonPath;
+  if (fs.lstatSync(jsonPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    try {
+      target = fs.realpathSync(jsonPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw registryLinkError(jsonPath);
+      throw err;
+    }
+  }
+  writeFileAtomicSync(target, JSON.stringify(data, null, 2));
 }
 
 /**
@@ -376,7 +409,8 @@ async function listInstalledPlugins(workspacePath?: string): Promise<InstalledPl
       }
     }
   } catch (err) {
-    logger.main.error('[ClaudePlugins] Failed to list installed plugins:', err);
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(`Could not read the installed plugins list at ${getInstalledPluginsJsonPath()}: ${detail}`);
   }
 
   return plugins;
@@ -566,11 +600,21 @@ async function installPlugin(pluginName: string, source: string): Promise<{ succ
   const version = '1.0.0'; // Default version
   const installPath = path.join(getPluginsDirectory(), 'cache', sourceName, pluginName, version);
 
+  // Read the registry before anything below can touch the install folder: the
+  // failure cleanup removes `installPath`, which may hold a real install the
+  // unreadable registry no longer shows.
+  let installedJson: InstalledPluginsJson;
+  try {
+    installedJson = await readInstalledPluginsJson();
+  } catch (err) {
+    logger.main.error('[ClaudePlugins] Could not read installed_plugins.json; not installing:', err);
+    return { success: false, error: `Could not read the installed plugins list: ${err instanceof Error ? err.message : String(err)}` };
+  }
+
   try {
     logger.main.info(`[ClaudePlugins] Installing plugin: ${pluginName} from ${source}`);
 
     // Check if already installed
-    const installedJson = await readInstalledPluginsJson();
     if (installedJson.plugins[pluginKey]?.some(e => e.scope === 'user')) {
       return { success: false, error: `Plugin ${pluginName} is already installed` };
     }
@@ -731,18 +775,18 @@ async function uninstallPlugin(target: UninstallTarget): Promise<{ success: bool
       };
     }
 
-    try {
-      await fsPromises.rm(installation.installPath, { recursive: true, force: true });
-    } catch (err) {
-      logger.main.warn(`[ClaudePlugins] Could not remove plugin directory: ${err}`);
-    }
-
     installedJson.plugins[matchingKey] = installations.filter(entry => entry !== installation);
     if (installedJson.plugins[matchingKey].length === 0) {
       delete installedJson.plugins[matchingKey];
     }
 
     await writeInstalledPluginsJson(installedJson);
+
+    try {
+      await fsPromises.rm(installation.installPath, { recursive: true, force: true });
+    } catch (err) {
+      logger.main.warn(`[ClaudePlugins] Could not remove plugin directory: ${err}`);
+    }
 
     logger.main.info(`[ClaudePlugins] Successfully uninstalled plugin: ${matchingKey}`);
     return { success: true };

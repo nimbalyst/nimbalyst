@@ -35,6 +35,7 @@ import './builtin/MentionExtension';
 import './builtin/MermaidExtension';
 import './builtin/PageBreakExtension';
 import './builtin/QuadrantExtension';
+import './builtin/RunSheetExtension';
 import './builtin/TabFocusExtension';
 import './builtin/TableMarkdownExtension';
 import './builtin/TabsExtension';

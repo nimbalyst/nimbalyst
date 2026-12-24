@@ -301,8 +301,8 @@ export const HelpContent: Record<string, HelpEntry> = {
     body: 'Choose which AI model to use. Different models have different capabilities and speeds.',
   },
   'model-picker-provider-claude-code': {
-    title: 'Claude Agent (Recommended)',
-    body: 'The in-app agent built on Claude Code with full Nimbalyst integration: it sees your active document and selection, renders the rich inline transcript, and tracks every file it edits. Runs on your Claude subscription when you sign in with your Claude plan, or on your Anthropic API key.',
+    title: 'Claude Agent',
+    body: 'Claude running as an agent inside Nimbalyst: it sees your active document and selection, renders the rich inline transcript, and tracks every file it edits. Runs on your Claude subscription when you sign in with your Claude plan, or on your Anthropic API key.',
   },
   'model-picker-provider-claude-code-cli': {
     title: 'Claude Code CLI (Terminal Mode)',
@@ -411,16 +411,12 @@ export const HelpContent: Record<string, HelpEntry> = {
   },
 
   // ============================================================================
-  // Project Manager
+  // Start page (a window with no project)
   // ============================================================================
 
-  'project-manager-open': {
-    title: 'Open Project',
-    body: 'Open a project folder from your computer.',
-  },
-  'project-manager-recent': {
-    title: 'Recent Projects',
-    body: 'Your recently opened projects for quick access.',
+  'start-page-tutorial-link': {
+    title: 'Take the tutorial',
+    body: 'Opens a small sample project to explore. Your own folders stay on the start page under Recent projects.',
   },
 };
 

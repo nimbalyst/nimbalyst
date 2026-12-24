@@ -21,12 +21,13 @@ import { CodexACPRawParser } from './parsers/CodexACPRawParser';
 import { CopilotRawParser } from './parsers/CopilotRawParser';
 import { OpenCodeRawParser } from './parsers/OpenCodeRawParser';
 import { VoiceRawParser } from './parsers/VoiceRawParser';
+import { parseRawMessage } from './parsers/interactivePromptRows';
 import type { IRawMessageParser, ParseContext } from './parsers/IRawMessageParser';
 import { HeadlessAgentRawParser } from './parsers/HeadlessAgentRawParser';
 import { GeminiAntigravityRawParser } from './parsers/GeminiAntigravityRawParser';
 import type { RawMessage } from './TranscriptTransformer';
 import type { TranscriptEvent } from './types';
-import { processDescriptor, selectRawParser, stampPromptSource } from './processDescriptor';
+import { processDescriptor, selectRawParser, stampDescriptorSources } from './processDescriptor';
 
 function createParser(provider: string): IRawMessageParser {
   const kind = selectRawParser(provider);
@@ -68,21 +69,22 @@ export async function rawMessagesToCanonicalEvents(
     sessionId,
     hasToolCall: (id: string) => toolEventIds.has(id),
     hasSubagent: (id: string) => subagentEventIds.has(id),
-    findByProviderToolCallId: (id: string) =>
-      store.findByProviderToolCallId(id, sessionId),
+    findByProviderToolCallId: (id, order) =>
+      store.findByProviderToolCallId(id, sessionId, order),
     findActiveToolCallByRawProviderId: (rawId: string) =>
       store.findActiveToolCallByRawProviderId(rawId, sessionId),
   };
 
   for (const msg of rawMessages) {
     try {
-      const descriptors = await parser.parseMessage(msg, context);
+      const descriptors = await parseRawMessage(parser, msg, context);
+      stampDescriptorSources(descriptors, msg);
       for (const desc of descriptors) {
         await processDescriptor(
           writer,
           store,
           msg.sessionId,
-          stampPromptSource(desc, msg),
+          desc,
           toolEventIds,
           subagentEventIds,
         );

@@ -47,6 +47,22 @@ const LARGE_ATTACHMENT_CHAR_THRESHOLD = 10000;
 /** Rolling cap on captured subprocess stderr. */
 const MAX_STDERR_LINES = 50;
 
+export async function loadClaudeQueryEnvironment() {
+  let settingsEnv: Record<string, string> = {};
+  let shellEnv: Record<string, string> = {};
+  try {
+    settingsEnv = await ClaudeCodeDeps.claudeSettingsEnvLoader?.() ?? {};
+  } catch (error) {
+    console.warn('[CLAUDE-CODE] Failed to load settings env vars:', error);
+  }
+  try {
+    shellEnv = ClaudeCodeDeps.shellEnvironmentLoader?.() ?? {};
+  } catch (error) {
+    console.warn('[CLAUDE-CODE] Failed to load shell environment:', error);
+  }
+  return { settingsEnv, shellEnv };
+}
+
 type SessionMode = 'planning' | 'agent' | 'auto';
 
 type TrustStatus = {
@@ -283,26 +299,7 @@ export async function buildTurnQuery(
 
   // Load env vars from ~/.claude/settings.json early so they're available for both
   // system prompt building (agent teams flag) and SDK environment setup
-  let settingsEnv: Record<string, string> = {};
-  if (ClaudeCodeDeps.claudeSettingsEnvLoader) {
-    try {
-      settingsEnv = await ClaudeCodeDeps.claudeSettingsEnvLoader();
-    } catch (error) {
-      console.warn('[CLAUDE-CODE] Failed to load settings env vars:', error);
-    }
-  }
-
-  // Load shell environment vars (AWS credentials, NODE_EXTRA_CA_CERTS, etc.)
-  // These fill in env vars that are missing from Electron's minimal environment
-  // when launched from Dock/Finder instead of terminal
-  let shellEnv: Record<string, string> = {};
-  if (ClaudeCodeDeps.shellEnvironmentLoader) {
-    try {
-      shellEnv = ClaudeCodeDeps.shellEnvironmentLoader() || {};
-    } catch (error) {
-      console.warn('[CLAUDE-CODE] Failed to load shell environment:', error);
-    }
-  }
+  const { settingsEnv, shellEnv } = await loadClaudeQueryEnvironment();
 
   // Build system prompt (no longer contains document context)
   const enableAgentTeams = settingsEnv.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS === '1';

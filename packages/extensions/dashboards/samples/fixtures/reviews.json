@@ -1,0 +1,2791 @@
+{
+  "sourceTime": "2026-12-18T16:41:00Z",
+  "complete": false,
+  "rows": [
+    {
+      "kind": "source",
+      "target": "github.com/example/demo"
+    },
+    {
+      "kind": "window",
+      "start": "2026-11-18T16:41:00Z",
+      "days": 30
+    },
+    {
+      "kind": "total",
+      "metric": "open_issues",
+      "value": 412,
+      "complete": true
+    },
+    {
+      "kind": "total",
+      "metric": "open_prs",
+      "value": 27,
+      "complete": true
+    },
+    {
+      "kind": "total",
+      "metric": "draft_prs",
+      "value": 3,
+      "complete": true
+    },
+    {
+      "kind": "total",
+      "metric": "awaiting_review",
+      "value": 5,
+      "complete": true
+    },
+    {
+      "kind": "total",
+      "metric": "approved_unmerged",
+      "value": 1,
+      "complete": true
+    },
+    {
+      "kind": "total",
+      "metric": "unanswered_reports",
+      "value": 4,
+      "complete": false
+    },
+    {
+      "kind": "pr",
+      "number": 2041,
+      "title": "Windows: worktree paths use backslashes in git status",
+      "url": "https://github.com/example/demo/pull/2041",
+      "author": "sample-contributor-a",
+      "createdAt": "2026-12-13T07:41:00Z",
+      "waitingOn": "maintainer",
+      "reviewState": "awaiting_review",
+      "waitingSince": "2026-12-14T13:41:00Z",
+      "waitingHours": 99,
+      "lastContributorUpdate": "2026-12-14T13:41:00Z",
+      "lastMaintainerReply": "2026-12-13T19:41:00Z",
+      "checksPassed": 14,
+      "checksFailed": 0,
+      "checksPending": 0,
+      "checksSkipped": 1,
+      "additions": 84,
+      "deletions": 12,
+      "changedFiles": 3,
+      "labels": "platform:windows",
+      "urgent": false
+    },
+    {
+      "kind": "pr",
+      "number": 2033,
+      "title": "Tracker: keyboard reorder for board columns",
+      "url": "https://github.com/example/demo/pull/2033",
+      "author": "sample-contributor-b",
+      "createdAt": "2026-12-14T09:41:00Z",
+      "waitingOn": "maintainer",
+      "reviewState": "awaiting_review",
+      "waitingSince": "2026-12-15T15:41:00Z",
+      "waitingHours": 73,
+      "lastContributorUpdate": "2026-12-15T15:41:00Z",
+      "lastMaintainerReply": null,
+      "checksPassed": 13,
+      "checksFailed": 1,
+      "checksPending": 0,
+      "checksSkipped": 1,
+      "additions": 210,
+      "deletions": 40,
+      "changedFiles": 7,
+      "labels": "",
+      "urgent": false
+    },
+    {
+      "kind": "pr",
+      "number": 2046,
+      "title": "Docs: fix the custom editor example",
+      "url": "https://github.com/example/demo/pull/2046",
+      "author": "sample-contributor-c",
+      "createdAt": "2026-12-16T03:41:00Z",
+      "waitingOn": "maintainer",
+      "reviewState": "awaiting_review",
+      "waitingSince": "2026-12-17T09:41:00Z",
+      "waitingHours": 31,
+      "lastContributorUpdate": "2026-12-17T09:41:00Z",
+      "lastMaintainerReply": null,
+      "checksPassed": 15,
+      "checksFailed": 0,
+      "checksPending": 0,
+      "checksSkipped": 0,
+      "additions": 18,
+      "deletions": 9,
+      "changedFiles": 1,
+      "labels": "docs",
+      "urgent": false
+    },
+    {
+      "kind": "pr",
+      "number": 2039,
+      "title": "Diagrams: preserve frame names on import",
+      "url": "https://github.com/example/demo/pull/2039",
+      "author": "sample-contributor-d",
+      "createdAt": "2026-12-16T12:41:00Z",
+      "waitingOn": "maintainer",
+      "reviewState": "awaiting_review",
+      "waitingSince": "2026-12-17T18:41:00Z",
+      "waitingHours": 22,
+      "lastContributorUpdate": "2026-12-17T18:41:00Z",
+      "lastMaintainerReply": "2026-12-14T12:41:00Z",
+      "checksPassed": 15,
+      "checksFailed": 0,
+      "checksPending": 0,
+      "checksSkipped": 0,
+      "additions": 40,
+      "deletions": 3,
+      "changedFiles": 2,
+      "labels": "",
+      "urgent": false
+    },
+    {
+      "kind": "pr",
+      "number": 2052,
+      "title": "<img src=x onerror=alert(1)> Render titles as text",
+      "url": "https://github.com/example/demo/pull/2052",
+      "author": "sample-contributor-e",
+      "createdAt": "2026-12-17T05:41:00Z",
+      "waitingOn": "maintainer",
+      "reviewState": "awaiting_review",
+      "waitingSince": "2026-12-18T11:41:00Z",
+      "waitingHours": 5,
+      "lastContributorUpdate": "2026-12-18T11:41:00Z",
+      "lastMaintainerReply": null,
+      "checksPassed": 9,
+      "checksFailed": 0,
+      "checksPending": 6,
+      "checksSkipped": 0,
+      "additions": 12,
+      "deletions": 2,
+      "changedFiles": 1,
+      "labels": "security",
+      "urgent": false
+    },
+    {
+      "kind": "pr",
+      "number": 2047,
+      "title": "Settings: remember the last opened tab",
+      "url": "https://github.com/example/demo/pull/2047",
+      "author": "sample-contributor-g",
+      "createdAt": "2026-12-16T08:41:00Z",
+      "waitingOn": "maintainer",
+      "reviewState": "approved",
+      "waitingSince": "2026-12-17T14:41:00Z",
+      "waitingHours": 26,
+      "lastContributorUpdate": "2026-12-17T14:41:00Z",
+      "lastMaintainerReply": "2026-12-17T14:41:00Z",
+      "checksPassed": 15,
+      "checksFailed": 0,
+      "checksPending": 0,
+      "checksSkipped": 0,
+      "additions": 30,
+      "deletions": 4,
+      "changedFiles": 2,
+      "labels": "",
+      "urgent": false
+    },
+    {
+      "kind": "pr",
+      "number": 2044,
+      "title": "Speed up file tree refresh for large folders",
+      "url": "https://github.com/example/demo/pull/2044",
+      "author": "sample-contributor-f",
+      "createdAt": "2026-12-15T18:41:00Z",
+      "waitingOn": "contributor",
+      "reviewState": "changes_requested",
+      "waitingSince": "2026-12-17T00:41:00Z",
+      "waitingHours": 40,
+      "lastContributorUpdate": "2026-12-16T04:41:00Z",
+      "lastMaintainerReply": "2026-12-17T00:41:00Z",
+      "checksPassed": 15,
+      "checksFailed": 0,
+      "checksPending": 0,
+      "checksSkipped": 0,
+      "additions": 120,
+      "deletions": 30,
+      "changedFiles": 4,
+      "labels": "",
+      "urgent": false
+    },
+    {
+      "kind": "issue",
+      "number": 2057,
+      "title": "Agent sessions stop responding after an SDK update",
+      "url": "https://github.com/example/demo/issues/2057",
+      "author": "sample-reporter-a",
+      "createdAt": "2026-12-17T21:41:00Z",
+      "lastUpdate": "2026-12-18T07:41:00Z",
+      "firstMaintainerReply": null,
+      "waitingOn": "maintainer",
+      "waitingSince": "2026-12-17T21:41:00Z",
+      "waitingHours": 19,
+      "labels": "bug, priority:high",
+      "reactions": 6,
+      "isBug": true,
+      "urgent": true
+    },
+    {
+      "kind": "issue",
+      "number": 2049,
+      "title": "Markdown table paste loses column alignment",
+      "url": "https://github.com/example/demo/issues/2049",
+      "author": "sample-reporter-b",
+      "createdAt": "2026-12-16T10:41:00Z",
+      "lastUpdate": "2026-12-16T10:41:00Z",
+      "firstMaintainerReply": null,
+      "waitingOn": "maintainer",
+      "waitingSince": "2026-12-16T10:41:00Z",
+      "waitingHours": 54,
+      "labels": "bug",
+      "reactions": 2,
+      "isBug": true,
+      "urgent": false
+    },
+    {
+      "kind": "issue",
+      "number": 2060,
+      "title": "Feature: per-project default model",
+      "url": "https://github.com/example/demo/issues/2060",
+      "author": "sample-reporter-c",
+      "createdAt": "2026-12-18T07:41:00Z",
+      "lastUpdate": "2026-12-18T07:41:00Z",
+      "firstMaintainerReply": null,
+      "waitingOn": "maintainer",
+      "waitingSince": "2026-12-18T07:41:00Z",
+      "waitingHours": 9,
+      "labels": "enhancement",
+      "reactions": 0,
+      "isBug": false,
+      "urgent": false
+    },
+    {
+      "kind": "issue",
+      "number": 2063,
+      "title": "Labels with \"quotes\" & <b>tags</b> break the filter",
+      "url": "https://github.com/example/demo/issues/2063",
+      "author": "sample-reporter-d",
+      "createdAt": "2026-12-18T13:41:00Z",
+      "lastUpdate": "2026-12-18T13:41:00Z",
+      "firstMaintainerReply": null,
+      "waitingOn": "maintainer",
+      "waitingSince": "2026-12-18T13:41:00Z",
+      "waitingHours": 3,
+      "labels": "bug, \"odd\" <label>",
+      "reactions": 0,
+      "isBug": true,
+      "urgent": false
+    },
+    {
+      "kind": "issue",
+      "number": 2058,
+      "title": "Crash on launch with a custom theme",
+      "url": "https://github.com/example/demo/issues/2058",
+      "author": "sample-reporter-e",
+      "createdAt": "2026-12-16T14:41:00Z",
+      "lastUpdate": "2026-12-17T10:41:00Z",
+      "firstMaintainerReply": "2026-12-17T10:41:00Z",
+      "waitingOn": "reporter",
+      "waitingSince": "2026-12-17T10:41:00Z",
+      "waitingHours": 30,
+      "labels": "bug",
+      "reactions": 0,
+      "isBug": true,
+      "urgent": false
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1800,
+      "at": "2026-11-19T14:46:54.054Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1801,
+      "at": "2026-11-18T23:37:30.098Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1802,
+      "at": "2026-11-18T21:44:11.599Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1803,
+      "at": "2026-11-19T10:11:17.625Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1804,
+      "at": "2026-11-19T00:35:12.583Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1805,
+      "at": "2026-11-19T10:43:57.380Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1806,
+      "at": "2026-11-19T10:48:18.466Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1807,
+      "at": "2026-11-19T05:42:42.263Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1808,
+      "at": "2026-11-19T09:06:42.056Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1809,
+      "at": "2026-11-19T07:56:43.021Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1810,
+      "at": "2026-11-18T22:29:29.212Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1811,
+      "at": "2026-11-19T01:39:53.596Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1812,
+      "at": "2026-11-19T09:40:22.676Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 1813,
+      "at": "2026-11-18T17:58:35.863Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1814,
+      "at": "2026-11-20T03:54:46.185Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1815,
+      "at": "2026-11-20T14:49:15.517Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1816,
+      "at": "2026-11-20T12:03:40.136Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1817,
+      "at": "2026-11-19T19:37:53.073Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1818,
+      "at": "2026-11-20T04:59:47.992Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1819,
+      "at": "2026-11-20T14:50:21.735Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1820,
+      "at": "2026-11-20T09:12:26.524Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1821,
+      "at": "2026-11-20T08:08:00.365Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1822,
+      "at": "2026-11-20T14:34:16.411Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1823,
+      "at": "2026-11-20T14:29:00.071Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1824,
+      "at": "2026-11-20T01:37:02.038Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1825,
+      "at": "2026-11-20T00:43:57.374Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1826,
+      "at": "2026-11-20T12:46:31.570Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1827,
+      "at": "2026-11-20T00:39:26.537Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1828,
+      "at": "2026-11-19T23:49:36.059Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 1829,
+      "at": "2026-11-19T23:45:37.061Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1830,
+      "at": "2026-11-21T06:03:36.828Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1831,
+      "at": "2026-11-21T10:11:09.118Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1832,
+      "at": "2026-11-21T13:45:06.413Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1833,
+      "at": "2026-11-20T18:05:25.010Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1834,
+      "at": "2026-11-20T23:14:49.608Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1835,
+      "at": "2026-11-21T06:08:18.434Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1836,
+      "at": "2026-11-21T04:53:40.422Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1837,
+      "at": "2026-11-21T02:47:52.677Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1838,
+      "at": "2026-11-20T21:18:50.871Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1839,
+      "at": "2026-11-21T14:29:54.987Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1840,
+      "at": "2026-11-21T01:27:16.041Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1841,
+      "at": "2026-11-21T00:56:32.171Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1842,
+      "at": "2026-11-21T08:37:45.977Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1843,
+      "at": "2026-11-21T05:02:23.459Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1844,
+      "at": "2026-11-20T20:39:23.554Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1845,
+      "at": "2026-11-21T02:25:05.713Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 1846,
+      "at": "2026-11-21T01:25:49.059Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1847,
+      "at": "2026-11-22T00:39:54.190Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1848,
+      "at": "2026-11-22T05:26:35.446Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1849,
+      "at": "2026-11-22T07:25:13.379Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1850,
+      "at": "2026-11-22T14:26:21.149Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1851,
+      "at": "2026-11-22T13:23:44.197Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 1852,
+      "at": "2026-11-22T07:54:27.818Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1853,
+      "at": "2026-11-23T04:48:07.650Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1854,
+      "at": "2026-11-23T09:13:09.171Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1855,
+      "at": "2026-11-23T15:13:59.072Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1856,
+      "at": "2026-11-23T09:40:51.223Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1857,
+      "at": "2026-11-22T22:42:36.834Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1858,
+      "at": "2026-11-23T01:05:50.793Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 1859,
+      "at": "2026-11-23T02:04:39.709Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1860,
+      "at": "2026-11-24T13:44:40.979Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1861,
+      "at": "2026-11-23T19:20:56.785Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1862,
+      "at": "2026-11-24T12:20:37.766Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1863,
+      "at": "2026-11-23T18:32:55.865Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1864,
+      "at": "2026-11-24T02:26:47.859Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1865,
+      "at": "2026-11-23T20:22:08.586Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1866,
+      "at": "2026-11-23T18:33:09.176Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1867,
+      "at": "2026-11-24T16:35:32.125Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1868,
+      "at": "2026-11-23T21:57:48.474Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1869,
+      "at": "2026-11-23T20:08:43.443Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1870,
+      "at": "2026-11-24T03:39:14.022Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1871,
+      "at": "2026-11-24T06:54:47.935Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1872,
+      "at": "2026-11-23T19:59:25.494Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1873,
+      "at": "2026-11-24T14:48:29.647Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1874,
+      "at": "2026-11-24T13:54:46.450Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1875,
+      "at": "2026-11-24T14:03:25.634Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1876,
+      "at": "2026-11-24T14:28:10.663Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1877,
+      "at": "2026-11-24T10:57:01.444Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1878,
+      "at": "2026-11-23T23:17:36.424Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 1879,
+      "at": "2026-11-23T22:38:32.595Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1880,
+      "at": "2026-11-24T16:43:16.829Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1881,
+      "at": "2026-11-25T07:29:14.983Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1882,
+      "at": "2026-11-24T22:14:10.910Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1883,
+      "at": "2026-11-25T10:28:15.263Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1884,
+      "at": "2026-11-25T09:11:02.187Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1885,
+      "at": "2026-11-24T22:23:47.395Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1886,
+      "at": "2026-11-25T13:51:12.311Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1887,
+      "at": "2026-11-24T22:19:38.028Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1888,
+      "at": "2026-11-25T01:39:28.851Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1889,
+      "at": "2026-11-25T14:08:45.557Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1890,
+      "at": "2026-11-25T04:25:32.116Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 1891,
+      "at": "2026-11-25T14:35:42.407Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1892,
+      "at": "2026-11-26T14:48:50.911Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1893,
+      "at": "2026-11-25T17:11:14.158Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1894,
+      "at": "2026-11-26T14:17:04.565Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1895,
+      "at": "2026-11-25T21:11:54.780Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1896,
+      "at": "2026-11-26T15:55:58.889Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1897,
+      "at": "2026-11-26T06:15:00.286Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1898,
+      "at": "2026-11-26T08:59:18.054Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1899,
+      "at": "2026-11-25T23:04:25.845Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1900,
+      "at": "2026-11-25T21:41:51.952Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1901,
+      "at": "2026-11-26T06:13:45.093Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1902,
+      "at": "2026-11-25T17:56:22.644Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1903,
+      "at": "2026-11-26T11:08:58.190Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1904,
+      "at": "2026-11-26T09:49:16.283Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1905,
+      "at": "2026-11-26T04:38:23.376Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 1906,
+      "at": "2026-11-25T19:19:50.469Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1907,
+      "at": "2026-11-26T19:49:17.687Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1908,
+      "at": "2026-11-27T09:11:31.258Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1909,
+      "at": "2026-11-27T14:06:57.184Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1910,
+      "at": "2026-11-26T17:34:22.064Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1911,
+      "at": "2026-11-27T13:52:42.922Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1912,
+      "at": "2026-11-27T13:21:22.096Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1913,
+      "at": "2026-11-27T16:30:32.597Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1914,
+      "at": "2026-11-27T15:35:10.722Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1915,
+      "at": "2026-11-27T11:02:26.050Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1916,
+      "at": "2026-11-27T02:45:13.599Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1917,
+      "at": "2026-11-27T10:08:50.341Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1918,
+      "at": "2026-11-27T13:51:23.431Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1919,
+      "at": "2026-11-27T02:14:33.154Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1920,
+      "at": "2026-11-26T22:19:02.202Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1921,
+      "at": "2026-11-27T13:58:15.513Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1922,
+      "at": "2026-11-27T06:05:38.262Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 1923,
+      "at": "2026-11-27T07:35:58.547Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1924,
+      "at": "2026-11-28T00:43:25.954Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1925,
+      "at": "2026-11-28T10:05:17.209Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1926,
+      "at": "2026-11-28T02:49:45.802Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1927,
+      "at": "2026-11-27T21:27:01.309Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1928,
+      "at": "2026-11-28T00:09:52.132Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1929,
+      "at": "2026-11-28T16:20:05.635Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1930,
+      "at": "2026-11-28T16:32:34.320Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1931,
+      "at": "2026-11-28T07:51:40.004Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1932,
+      "at": "2026-11-28T13:36:57.323Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1933,
+      "at": "2026-11-27T21:28:20.134Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1934,
+      "at": "2026-11-28T08:10:06.611Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1935,
+      "at": "2026-11-27T19:55:57.684Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1936,
+      "at": "2026-11-28T04:37:19.244Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1937,
+      "at": "2026-11-28T06:03:37.044Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1938,
+      "at": "2026-11-28T11:11:49.093Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1939,
+      "at": "2026-11-28T15:22:54.145Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1940,
+      "at": "2026-11-28T04:15:11.036Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1941,
+      "at": "2026-11-27T21:10:29.845Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1942,
+      "at": "2026-11-27T20:40:11.142Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1943,
+      "at": "2026-11-28T08:35:09.686Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 1944,
+      "at": "2026-11-28T06:09:35.534Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1945,
+      "at": "2026-11-29T10:51:17.463Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1946,
+      "at": "2026-11-29T01:22:55.956Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1947,
+      "at": "2026-11-29T10:42:15.959Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1948,
+      "at": "2026-11-28T23:51:19.456Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1949,
+      "at": "2026-11-28T21:32:58.132Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 1950,
+      "at": "2026-11-28T23:39:54.168Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1951,
+      "at": "2026-11-30T08:30:47.033Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1952,
+      "at": "2026-11-30T02:59:00.365Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1953,
+      "at": "2026-11-30T11:13:56.979Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1954,
+      "at": "2026-11-30T14:39:14.581Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 1955,
+      "at": "2026-11-30T09:01:30.133Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1956,
+      "at": "2026-11-30T17:17:18.439Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1957,
+      "at": "2026-12-01T10:58:15.088Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1958,
+      "at": "2026-12-01T07:06:30.086Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1959,
+      "at": "2026-12-01T10:03:36.839Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1960,
+      "at": "2026-12-01T14:14:24.426Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1961,
+      "at": "2026-11-30T17:34:18.223Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1962,
+      "at": "2026-11-30T19:56:46.946Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1963,
+      "at": "2026-11-30T18:36:35.381Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1964,
+      "at": "2026-11-30T19:16:51.397Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1965,
+      "at": "2026-11-30T18:43:10.708Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1966,
+      "at": "2026-12-01T07:12:15.653Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1967,
+      "at": "2026-12-01T15:22:52.654Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1968,
+      "at": "2026-11-30T21:17:29.774Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1969,
+      "at": "2026-11-30T21:32:11.619Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 1970,
+      "at": "2026-11-30T22:31:17.589Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1971,
+      "at": "2026-12-02T16:32:17.819Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1972,
+      "at": "2026-12-02T02:49:32.822Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1973,
+      "at": "2026-12-02T08:51:12.298Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1974,
+      "at": "2026-12-02T11:16:03.307Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1975,
+      "at": "2026-12-02T02:12:30.711Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1976,
+      "at": "2026-12-02T02:40:40.180Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1977,
+      "at": "2026-12-01T18:09:05.838Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1978,
+      "at": "2026-12-02T12:03:59.936Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1979,
+      "at": "2026-12-02T16:04:05.135Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1980,
+      "at": "2026-12-01T20:20:30.129Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1981,
+      "at": "2026-12-02T14:53:46.439Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1982,
+      "at": "2026-12-01T19:36:54.968Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1983,
+      "at": "2026-12-01T21:43:34.963Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 1984,
+      "at": "2026-12-01T20:46:33.691Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1985,
+      "at": "2026-12-02T23:13:43.221Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1986,
+      "at": "2026-12-03T08:12:01.869Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1987,
+      "at": "2026-12-03T06:01:47.594Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 1988,
+      "at": "2026-12-03T04:13:06.665Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1989,
+      "at": "2026-12-02T18:29:19.989Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1990,
+      "at": "2026-12-03T02:36:19.305Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1991,
+      "at": "2026-12-03T00:13:48.701Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1992,
+      "at": "2026-12-02T16:46:59.881Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1993,
+      "at": "2026-12-02T16:49:51.619Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1994,
+      "at": "2026-12-03T02:36:23.299Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1995,
+      "at": "2026-12-02T18:52:32.201Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1996,
+      "at": "2026-12-02T22:18:18.605Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 1997,
+      "at": "2026-12-03T14:51:39.303Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1998,
+      "at": "2026-12-03T11:01:03.887Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 1999,
+      "at": "2026-12-03T03:10:02.385Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2000,
+      "at": "2026-12-03T13:12:06.743Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 2001,
+      "at": "2026-12-03T11:54:22.569Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2002,
+      "at": "2026-12-04T06:24:54.906Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2003,
+      "at": "2026-12-04T01:02:10.135Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2004,
+      "at": "2026-12-04T02:27:05.046Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2005,
+      "at": "2026-12-04T04:36:37.796Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2006,
+      "at": "2026-12-04T04:33:33.104Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2007,
+      "at": "2026-12-04T06:18:05.570Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2008,
+      "at": "2026-12-04T10:00:20.294Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2009,
+      "at": "2026-12-04T08:38:46.167Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2010,
+      "at": "2026-12-04T10:10:43.448Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2011,
+      "at": "2026-12-04T13:54:41.075Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2012,
+      "at": "2026-12-04T12:58:03.798Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2013,
+      "at": "2026-12-04T16:24:04.390Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2014,
+      "at": "2026-12-04T03:11:48.448Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2015,
+      "at": "2026-12-04T04:22:21.674Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2016,
+      "at": "2026-12-04T15:39:23.697Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2017,
+      "at": "2026-12-04T01:16:11.527Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2018,
+      "at": "2026-12-03T18:35:04.053Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2019,
+      "at": "2026-12-04T00:54:35.056Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 2020,
+      "at": "2026-12-04T09:41:04.008Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2021,
+      "at": "2026-12-05T15:36:27.946Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2022,
+      "at": "2026-12-05T11:34:17.304Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2023,
+      "at": "2026-12-04T21:39:10.913Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2024,
+      "at": "2026-12-04T22:23:57.246Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2025,
+      "at": "2026-12-05T11:50:48.932Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2026,
+      "at": "2026-12-04T19:10:55.817Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2027,
+      "at": "2026-12-05T14:39:24.297Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2028,
+      "at": "2026-12-05T11:53:15.603Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2029,
+      "at": "2026-12-05T07:55:40.791Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2030,
+      "at": "2026-12-05T05:32:39.558Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2031,
+      "at": "2026-12-05T03:18:57.107Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2032,
+      "at": "2026-12-05T13:36:45.217Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2033,
+      "at": "2026-12-05T06:12:16.782Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2034,
+      "at": "2026-12-05T13:39:07.652Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2035,
+      "at": "2026-12-04T23:10:38.361Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2036,
+      "at": "2026-12-05T09:09:46.084Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2037,
+      "at": "2026-12-05T02:09:55.312Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2038,
+      "at": "2026-12-04T21:11:01.421Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 2039,
+      "at": "2026-12-04T22:14:16.862Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2040,
+      "at": "2026-12-06T12:24:45.858Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2041,
+      "at": "2026-12-06T00:47:42.772Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2042,
+      "at": "2026-12-06T09:04:19.357Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2043,
+      "at": "2026-12-06T13:44:25.581Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2044,
+      "at": "2026-12-06T00:04:02.231Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2045,
+      "at": "2026-12-05T16:42:53.773Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 2046,
+      "at": "2026-12-06T02:13:04.666Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2047,
+      "at": "2026-12-07T09:18:43.103Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2048,
+      "at": "2026-12-07T14:13:54.281Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2049,
+      "at": "2026-12-06T21:46:21.238Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2050,
+      "at": "2026-12-07T09:28:45.992Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 2051,
+      "at": "2026-12-06T19:29:14.444Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2052,
+      "at": "2026-12-07T17:03:56.744Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2053,
+      "at": "2026-12-08T12:10:08.099Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2054,
+      "at": "2026-12-08T06:52:52.851Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2055,
+      "at": "2026-12-08T10:42:37.046Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2056,
+      "at": "2026-12-07T19:45:24.522Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2057,
+      "at": "2026-12-08T00:38:02.036Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2058,
+      "at": "2026-12-08T09:50:20.321Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2059,
+      "at": "2026-12-08T15:36:16.435Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2060,
+      "at": "2026-12-08T06:47:59.966Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2061,
+      "at": "2026-12-08T11:20:32.195Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2062,
+      "at": "2026-12-08T09:32:35.054Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2063,
+      "at": "2026-12-08T10:17:28.090Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2064,
+      "at": "2026-12-08T07:01:28.717Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2065,
+      "at": "2026-12-07T19:05:22.338Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2066,
+      "at": "2026-12-08T07:24:06.507Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 2067,
+      "at": "2026-12-08T06:37:50.655Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2068,
+      "at": "2026-12-08T22:02:10.587Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2069,
+      "at": "2026-12-09T07:33:49.488Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2070,
+      "at": "2026-12-09T07:47:27.804Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2071,
+      "at": "2026-12-09T12:11:28.541Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2072,
+      "at": "2026-12-08T22:25:50.892Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2073,
+      "at": "2026-12-08T17:56:58.224Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2074,
+      "at": "2026-12-09T09:15:35.512Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2075,
+      "at": "2026-12-09T02:26:40.859Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2076,
+      "at": "2026-12-09T11:41:26.310Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2077,
+      "at": "2026-12-09T08:30:54.105Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2078,
+      "at": "2026-12-09T11:59:43.570Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2079,
+      "at": "2026-12-08T19:11:42.104Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2080,
+      "at": "2026-12-09T14:45:02.046Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2081,
+      "at": "2026-12-09T12:26:03.416Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2082,
+      "at": "2026-12-09T02:52:54.300Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 2083,
+      "at": "2026-12-09T11:39:28.420Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2084,
+      "at": "2026-12-10T14:28:16.303Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2085,
+      "at": "2026-12-10T13:16:45.513Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2086,
+      "at": "2026-12-09T21:14:58.566Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2087,
+      "at": "2026-12-10T09:57:22.885Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2088,
+      "at": "2026-12-09T20:23:36.221Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2089,
+      "at": "2026-12-09T19:41:20.941Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2090,
+      "at": "2026-12-10T15:27:03.330Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2091,
+      "at": "2026-12-10T15:35:53.346Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2092,
+      "at": "2026-12-09T18:02:18.934Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2093,
+      "at": "2026-12-09T22:58:14.264Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2094,
+      "at": "2026-12-10T15:15:39.178Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2095,
+      "at": "2026-12-10T13:33:26.751Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2096,
+      "at": "2026-12-09T23:19:56.189Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2097,
+      "at": "2026-12-09T21:26:29.016Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2098,
+      "at": "2026-12-09T17:23:52.772Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 2099,
+      "at": "2026-12-10T06:06:33.731Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2100,
+      "at": "2026-12-11T00:26:16.555Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2101,
+      "at": "2026-12-11T04:13:33.566Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2102,
+      "at": "2026-12-10T22:07:31.548Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2103,
+      "at": "2026-12-10T18:00:10.249Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2104,
+      "at": "2026-12-10T18:55:39.298Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2105,
+      "at": "2026-12-11T07:47:15.750Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2106,
+      "at": "2026-12-11T03:54:50.738Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2107,
+      "at": "2026-12-11T10:09:29.557Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2108,
+      "at": "2026-12-11T04:56:31.499Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2109,
+      "at": "2026-12-11T09:29:33.353Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 2110,
+      "at": "2026-12-11T07:24:15.454Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2111,
+      "at": "2026-12-12T11:10:42.347Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2112,
+      "at": "2026-12-12T15:46:18.740Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2113,
+      "at": "2026-12-12T09:45:35.773Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2114,
+      "at": "2026-12-12T07:09:50.978Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2115,
+      "at": "2026-12-12T11:56:54.268Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2116,
+      "at": "2026-12-11T20:47:30.173Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2117,
+      "at": "2026-12-11T18:15:13.381Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2118,
+      "at": "2026-12-12T10:07:16.597Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2119,
+      "at": "2026-12-12T08:12:16.649Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2120,
+      "at": "2026-12-12T03:01:52.422Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2121,
+      "at": "2026-12-12T01:58:12.612Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2122,
+      "at": "2026-12-12T04:32:59.969Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2123,
+      "at": "2026-12-11T19:36:33.666Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2124,
+      "at": "2026-12-11T18:16:32.304Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2125,
+      "at": "2026-12-11T18:34:58.972Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2126,
+      "at": "2026-12-12T01:11:04.449Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2127,
+      "at": "2026-12-11T21:29:11.514Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2128,
+      "at": "2026-12-12T08:02:29.036Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 2129,
+      "at": "2026-12-11T17:56:08.415Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2130,
+      "at": "2026-12-13T12:44:30.955Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2131,
+      "at": "2026-12-13T13:33:01.499Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2132,
+      "at": "2026-12-13T11:07:08.268Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2133,
+      "at": "2026-12-13T02:20:21.044Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 2134,
+      "at": "2026-12-13T11:48:19.376Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2135,
+      "at": "2026-12-14T16:31:25.296Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2136,
+      "at": "2026-12-13T21:36:54.194Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2137,
+      "at": "2026-12-14T02:56:41.349Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2138,
+      "at": "2026-12-13T17:28:49.406Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2139,
+      "at": "2026-12-14T10:48:40.113Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 2140,
+      "at": "2026-12-13T22:39:43.442Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2141,
+      "at": "2026-12-15T12:12:25.492Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2142,
+      "at": "2026-12-15T00:18:49.201Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2143,
+      "at": "2026-12-15T03:42:17.576Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2144,
+      "at": "2026-12-14T23:51:23.114Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2145,
+      "at": "2026-12-14T22:45:43.415Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2146,
+      "at": "2026-12-15T13:50:24.167Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2147,
+      "at": "2026-12-15T13:33:51.023Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2148,
+      "at": "2026-12-15T08:57:36.434Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2149,
+      "at": "2026-12-15T04:38:48.226Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2150,
+      "at": "2026-12-15T13:29:03.871Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2151,
+      "at": "2026-12-15T12:11:51.783Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2152,
+      "at": "2026-12-15T10:56:23.891Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2153,
+      "at": "2026-12-15T15:58:18.337Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2154,
+      "at": "2026-12-15T09:16:31.436Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2155,
+      "at": "2026-12-14T23:31:58.530Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2156,
+      "at": "2026-12-15T09:46:25.746Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2157,
+      "at": "2026-12-15T00:28:01.339Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2158,
+      "at": "2026-12-15T13:25:09.162Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2159,
+      "at": "2026-12-15T12:58:17.525Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 2160,
+      "at": "2026-12-15T12:16:02.168Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2161,
+      "at": "2026-12-16T11:46:51.044Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2162,
+      "at": "2026-12-16T12:34:30.381Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2163,
+      "at": "2026-12-15T17:42:16.803Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2164,
+      "at": "2026-12-15T22:14:49.231Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2165,
+      "at": "2026-12-15T21:22:32.510Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2166,
+      "at": "2026-12-15T17:14:38.129Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2167,
+      "at": "2026-12-16T06:32:39.955Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2168,
+      "at": "2026-12-16T07:44:07.525Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2169,
+      "at": "2026-12-16T13:09:57.726Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2170,
+      "at": "2026-12-16T13:27:15.883Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2171,
+      "at": "2026-12-16T12:12:19.783Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2172,
+      "at": "2026-12-15T21:39:43.424Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2173,
+      "at": "2026-12-16T06:10:57.543Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2174,
+      "at": "2026-12-16T03:42:59.150Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2175,
+      "at": "2026-12-16T01:56:55.726Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2176,
+      "at": "2026-12-16T10:42:33.908Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2177,
+      "at": "2026-12-16T05:06:21.054Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 2178,
+      "at": "2026-12-16T04:40:32.984Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2179,
+      "at": "2026-12-17T09:33:47.220Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2180,
+      "at": "2026-12-17T11:12:11.463Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2181,
+      "at": "2026-12-16T23:49:14.603Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2182,
+      "at": "2026-12-16T22:47:35.135Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2183,
+      "at": "2026-12-17T07:25:09.875Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2184,
+      "at": "2026-12-17T15:12:01.718Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2185,
+      "at": "2026-12-17T06:19:25.737Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2186,
+      "at": "2026-12-17T00:16:25.986Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2187,
+      "at": "2026-12-17T07:05:22.483Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2188,
+      "at": "2026-12-17T06:26:59.762Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2189,
+      "at": "2026-12-17T07:56:36.618Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2190,
+      "at": "2026-12-16T20:33:32.974Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2191,
+      "at": "2026-12-16T21:41:34.237Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 2192,
+      "at": "2026-12-17T00:41:11.826Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2193,
+      "at": "2026-12-18T13:40:26.683Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2194,
+      "at": "2026-12-18T08:08:30.242Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2195,
+      "at": "2026-12-18T02:01:32.344Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2196,
+      "at": "2026-12-18T01:01:08.401Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2197,
+      "at": "2026-12-18T02:14:22.311Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2198,
+      "at": "2026-12-17T19:41:52.845Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2199,
+      "at": "2026-12-17T20:23:56.413Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_opened",
+      "number": 2200,
+      "at": "2026-12-17T17:57:27.965Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2201,
+      "at": "2026-12-18T01:42:14.367Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2202,
+      "at": "2026-12-17T18:52:39.398Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2203,
+      "at": "2026-12-18T07:54:16.957Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2204,
+      "at": "2026-12-18T02:22:11.822Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2205,
+      "at": "2026-12-18T03:39:47.470Z"
+    },
+    {
+      "kind": "event",
+      "type": "issue_closed",
+      "number": 2206,
+      "at": "2026-12-17T19:04:19.595Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2207,
+      "at": "2026-12-17T23:15:49.975Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2208,
+      "at": "2026-12-17T23:57:53.131Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_opened",
+      "number": 2209,
+      "at": "2026-12-17T19:35:58.383Z"
+    },
+    {
+      "kind": "event",
+      "type": "pr_merged",
+      "number": 2210,
+      "at": "2026-12-18T03:10:50.423Z"
+    },
+    {
+      "kind": "coverage",
+      "series": "issue_opened",
+      "start": "2026-11-18T16:41:00Z",
+      "complete": true,
+      "count": 187
+    },
+    {
+      "kind": "coverage",
+      "series": "issue_closed",
+      "start": "2026-11-18T16:41:00Z",
+      "complete": true,
+      "count": 139
+    },
+    {
+      "kind": "coverage",
+      "series": "pr_opened",
+      "start": "2026-11-18T16:41:00Z",
+      "complete": true,
+      "count": 55
+    },
+    {
+      "kind": "coverage",
+      "series": "pr_merged",
+      "start": "2026-11-18T16:41:00Z",
+      "complete": true,
+      "count": 30
+    }
+  ]
+}

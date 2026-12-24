@@ -31,7 +31,9 @@ export const ACTIVE_FILE_TAB_SELECTOR = '.file-tabs-container .tab.active .tab-t
  * Permission mode for testing. Use with launchElectronApp's permissionMode option.
  * - 'ask': Smart Permissions mode (requires manual approval for each tool)
  * - 'allow-all': Always Allow mode (no permission prompts) - DEFAULT
- * - 'none': Don't auto-configure (shows trust toast) - use this to test the trust toast
+ * - 'none': Don't auto-configure. A fresh folder then gets the automatic
+ *   Agent-verified default and the bottom trust notice (or the "needs a click"
+ *   notice if it has its own .mcp.json / .claude settings) - use this to test the notice
  */
 export type TestPermissionMode = 'ask' | 'allow-all' | 'none';
 
@@ -256,9 +258,42 @@ async function closeSpawnedElectron(
   });
 }
 
+/**
+ * Persist `activeMode: 'files'` for the workspace in the test userData's
+ * `workspace-settings.json`, before launch.
+ *
+ * A project that has never saved a window mode now opens in Agent mode (the
+ * first-run rework). Nearly every spec was written against the old default,
+ * Files mode, and starts by waiting for the file tree. Seeding the saved mode
+ * keeps those specs on the start they were written for without each one having
+ * to switch modes. Specs that test the real default pass
+ * `initialMode: 'product-default'` (or launch with no workspace).
+ *
+ * Key format mirrors `workspaceKey` in src/main/utils/store.ts. Only used on a
+ * freshly cleared userData dir, so it never overwrites state a relaunch spec
+ * depends on.
+ */
+async function seedWorkspaceFilesMode(userDataDir: string, workspace: string): Promise<void> {
+  const normalized = path.normalize(workspace).replace(/\/+$/, '');
+  const key = `ws:${Buffer.from(normalized).toString('base64url')}`;
+  const file = path.join(userDataDir, 'workspace-settings.json');
+  let existing: Record<string, unknown> = {};
+  try {
+    existing = JSON.parse(await fs.readFile(file, 'utf8'));
+  } catch {
+    // No file yet
+  }
+  const entry = (existing[key] && typeof existing[key] === 'object') ? existing[key] as Record<string, unknown> : {};
+  existing[key] = { ...entry, activeMode: 'files' };
+  await fs.mkdir(userDataDir, { recursive: true });
+  await fs.writeFile(file, JSON.stringify(existing, null, 2), 'utf8');
+}
+
 export async function launchElectronApp(options?: {
   /** Independently built main entry for isolated feature tests. */
   mainPath?: string;
+  /** Additional Chromium switches for this test process. */
+  chromiumArgs?: readonly string[];
   workspace?: string;
   env?: Record<string, string>;
   /** Permission mode. Defaults to 'allow-all' to skip trust toast. Use 'none' to show the toast. */
@@ -267,6 +302,13 @@ export async function launchElectronApp(options?: {
   preserveTestDatabase?: boolean;
   /** Video recording config. Defaults to e2e_test_output/videos. Pass false to disable. */
   recordVideo?: { dir: string } | false;
+  /**
+   * Which mode the `workspace` opens in. 'files' (default) seeds a saved Files
+   * mode, the start most specs were written for. 'product-default' leaves the
+   * project unconfigured so it opens the way a new user's does (Agent mode).
+   * Ignored with `preserveTestDatabase`, which keeps the earlier launch's state.
+   */
+  initialMode?: 'files' | 'product-default';
 }): Promise<ElectronApplication> {
   // NIMBALYST_E2E_MAIN_PATH runs a spec against a main bundle built elsewhere, leaving `out/` to the dev app.
   const electronMain = options?.mainPath ?? process.env.NIMBALYST_E2E_MAIN_PATH ?? path.resolve(__dirname, '../out/main/index.js');
@@ -285,8 +327,11 @@ export async function launchElectronApp(options?: {
     preserveTestDatabase: options?.preserveTestDatabase,
     userDataDir: options?.env?.NIMBALYST_USER_DATA_DIR,
   });
+  if (options?.workspace && !options.preserveTestDatabase && (options.initialMode ?? 'files') === 'files') {
+    await seedWorkspaceFilesMode(options.env?.NIMBALYST_USER_DATA_DIR ?? TEST_USER_DATA_DIR, options.workspace);
+  }
   const devServerUrl = await findDevServerUrl();
-  const args = buildElectronArgs(electronMain, options?.workspace);
+  const args = [...(options?.chromiumArgs ?? []), ...buildElectronArgs(electronMain, options?.workspace)];
   const testEnv = buildTestEnv(devServerUrl, {
     env: options?.env,
     permissionMode: options?.permissionMode,
@@ -321,6 +366,9 @@ export async function launchElectronAppViaCdp(options?: {
     preserveTestDatabase: options?.preserveTestDatabase,
     userDataDir: options?.env?.NIMBALYST_USER_DATA_DIR,
   });
+  if (options?.workspace && !options.preserveTestDatabase) {
+    await seedWorkspaceFilesMode(options.env?.NIMBALYST_USER_DATA_DIR ?? TEST_USER_DATA_DIR, options.workspace);
+  }
   const devServerUrl = await findDevServerUrl();
   const args = buildElectronArgs(electronMain, options?.workspace);
   const testEnv = buildTestEnv(devServerUrl, {
@@ -391,37 +439,38 @@ export async function setupPageWithLogging(page: Page): Promise<void> {
   });
 }
 
-export async function waitForAppReady(page: Page): Promise<void> {
+export async function waitForAppReady(page: Page, timeout = TEST_TIMEOUTS.SIDEBAR_LOAD): Promise<void> {
   await page.waitForLoadState('domcontentloaded');
-  await page.waitForSelector('.workspace-sidebar', { timeout: TEST_TIMEOUTS.SIDEBAR_LOAD });
+  await page.waitForSelector('.workspace-sidebar', { timeout });
 }
 
 /**
- * Dismiss the project trust toast if it appears.
- * Clicks "Allow Edits" (the recommended option) to trust the project.
- * Safe to call even if the toast doesn't appear - will just return after timeout.
+ * Clear the bottom project trust notice if it appears.
+ *
+ * The notice never blocks input. When it offers a confirm button ("Use
+ * Agent-verified" / "Allow", for folders that need a click) this clicks it, so
+ * the project is trusted as the user's choice. The "default applied" notice has
+ * no confirm button (the default is already in effect), so it is dismissed.
+ * Safe to call when no notice appears - it returns after the timeout.
  *
  * @param page The Playwright page
- * @param timeout How long to wait for the toast (default 2000ms)
+ * @param timeout How long to wait for the notice (default 2000ms)
  */
 export async function dismissProjectTrustToast(page: Page, timeout = 2000): Promise<void> {
   try {
-    // Wait for the trust toast to appear - new UI has a heading with "Trust" in it
-    const toast = page.getByRole('heading', { name: /^Trust .+\?$/ });
-    await toast.waitFor({ state: 'visible', timeout });
+    const notice = page.getByTestId('project-trust-notice');
+    await notice.waitFor({ state: 'visible', timeout });
 
-    // Click the "Allow Edits" button (recommended option in new UI)
-    const allowEditsBtn = page.getByRole('button', { name: /Allow Edits/ });
-    await allowEditsBtn.click();
+    const confirm = notice.getByTestId('project-trust-notice-confirm');
+    if (await confirm.isVisible().catch(() => false)) {
+      await confirm.click();
+    } else {
+      await notice.getByTestId('project-trust-notice-dismiss').click();
+    }
 
-    // Click Save to confirm
-    const saveButton = page.getByRole('button', { name: 'Save' });
-    await saveButton.click();
-
-    // Wait for the toast to disappear
-    await toast.waitFor({ state: 'hidden', timeout: 2000 });
+    await notice.waitFor({ state: 'hidden', timeout: 2000 });
   } catch {
-    // Toast didn't appear or was already dismissed - that's fine
+    // Notice didn't appear or was already gone - that's fine
   }
 }
 

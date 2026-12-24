@@ -289,6 +289,12 @@ export interface SyncProvider {
      * failed and worth another try. Not called if the pass never ran.
      */
     onTranscriptSynced?: (sessionId: string, outcome: PushChangeOutcome) => void;
+    /**
+     * Only the "transcript not synced" mark changed. Sent as one plaintext
+     * column per row (`indexTranscriptSyncBatch`) when the server supports it,
+     * never touching the encrypted blob; otherwise published as before.
+     */
+    markOnly?: boolean;
   }): void | Promise<IndexPublishOutcome>;
 
   /** Sync projects to the ProjectsIndex (tells mobile which projects exist and are enabled) */

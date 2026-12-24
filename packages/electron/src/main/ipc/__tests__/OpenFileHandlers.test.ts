@@ -98,6 +98,25 @@ it("scopes tokens to senders, reconciles on focus/wake, and releases crash/navig
   expect(second.send).not.toHaveBeenCalled();
 });
 
+it("observes missing external candidates without treating them as deleted editor tabs", async () => {
+  registerOpenFileHandlers();
+  const sender = Object.assign(new EventEmitter(), {
+    id: 3,
+    send: vi.fn(),
+    isDestroyed: () => false,
+  });
+  const file = "/outside/missing-candidate.md";
+  markDeleted.mockClear();
+  handlers.get("file:register-open")!({ sender }, "candidate", file, "observe");
+  await openFileReconciler.reconcile(true);
+  await openFileReconciler.reconcile(true);
+  expect(sender.send).toHaveBeenCalledTimes(1);
+  expect(markDeleted).not.toHaveBeenCalled();
+  expect(sender.send).toHaveBeenCalledWith("file-changed-on-disk", { path: file });
+  handlers.get("file:unregister-open")!({ sender }, "candidate");
+  expect(openFileReconciler.getStats().registrations).toBe(0);
+});
+
 it("rejects virtual paths instead of registering them as disk files", () => {
   registerOpenFileHandlers();
   const sender = Object.assign(new EventEmitter(), {

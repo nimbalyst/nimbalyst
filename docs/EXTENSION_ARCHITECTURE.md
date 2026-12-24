@@ -65,6 +65,16 @@ host.setEditorContextItems(null);
 
 Structured `data` is opt-in and must be JSON-serializable. The host strips it unless `includeData` is true, and safely omits cyclic, non-JSON, or payloads larger than 32 KiB. Descriptions should therefore remain sufficient on their own.
 
+### Dashboard files
+
+The desktop file registry reserves `*.dashboard.html` (any case) for `com.nimbalyst.dashboards`. With the extension disabled, a file opens as source. The general `nim-preview://` file route returns 403 for dashboard files. See `isDashboardFilePath` in `@nimbalyst/runtime/utils/dashboardFiles`.
+
+The extension calls `host.mountDashboardView` for the current file. The [dashboard shell](../packages/electron/src/main/protocols/dashboardShell.ts) in the main process reads and hashes the file, inserts a fixed bootstrap and serves the result once to an opaque-origin frame with `sandbox="allow-scripts"`. The host restricts resources with a content security policy and blocks navigation and requests attributed to the frame.
+
+The page can read and subscribe to named snapshots through `window.nimbalystDashboard`. The [host toolbar](../packages/electron/src/renderer/components/Dashboard/DashboardAccessBar.tsx) handles file selection, field review, one-time or recurring access and disconnection. The [main process](../packages/electron/src/main/dashboards/dashboardViewAccess.ts) checks the approval and projects rows onto the approved fields. Refresh rereads a local report. Collectors run independently and the page cannot start them.
+
+Local wiki dashboards retain their project files and keep children under `<name>.dashboard/`. New Team and Personal copies use the `dashboard` document type and open as editable source on desktop. Dashboard embeds and the web wiki show placeholders. Sharing the HTML leaves local grants and report snapshots behind. Older shares carrying only generic HTML metadata retain their HTML viewer.
+
 ## AI Tool Document Access
 
 AI tools do not automatically get editor access just because a tool call has a
@@ -80,6 +90,26 @@ This keeps disk-first extensions such as OpenSCAD and replicad out of the
 hidden-editor lifecycle while preserving useful editor-writing tools like
 Excalidraw diagram edits. New extension tools should always set
 `ExtensionAITool.access`; `readOnly` is a deprecated compatibility flag.
+
+## AI Tool Transcript Widgets
+
+Add a React component as `transcriptWidget` on a tool in the renderer module's `aiTools` export. Desktop transcripts render it for that tool's exact advertised MCP name. The host removes its registration when the extension is disabled or reloaded. A widget render error falls back to the ordinary tool card. OpenCode, mobile, web, and exported transcripts use the ordinary card. A user MCP server configured with the same `nimbalyst-<short>` key replaces the extension server for that session.
+
+On unload, the host awaits the renderer extension's `deactivate()` hook for at most 5 seconds before disposing its subscriptions and other resources.
+
+The extension SDK exports `ExtensionToolWidgetProps` and `ExtensionToolWidgetHost`. Widgets receive tool arguments and the available result text, plus session and workspace context. `isLive` identifies the current call in its execution window. Inherited calls use the ordinary history card. The `status` union can gain new values.
+
+`host.openFile(path)` and `host.sendMessage(text)` also work on finished cards. `sendMessage` queues text in the session that rendered the card and returns its `queuedPromptId`. Widget messages follow the same delivery order and timing as composer prompts. The queue, transcript and model identify the extension widget as the sender. Main validates ownership against the persisted tool call, so a retained host can send even after the card unmounts. The extension must still be enabled.
+
+Set `interactive: true` on a renderer tool with a transcript widget to present the successful handler result in `toolCall.presented` and await input. The handler has 30 seconds to run. The wait has no host deadline by default. Use `interactive: { timeoutMs }` to cancel automatically after a positive integer number of milliseconds. The widget receives `host.submit` and `host.cancel` while the desktop host accepts responses for that session and provider call. A submitted value must be plain JSON and fit in 64 KiB of UTF-8. Invalid input rejects the submit promise and leaves the wait open. The first accepted answer is returned to the model. Cancellation returns `{ cancelled: true, reason? }` as a successful tool result and uses `"timeout"` for an expired deadline. Handler failures return tool errors.
+
+The host persists presented data and the response in the desktop transcript. A renderer reload can recover a live call. The transcript offers Cancel when the widget is unavailable or out of view. An app restart records a cancelled response for an orphaned call. Claude Code, the Claude Code CLI, Codex, and Gemini proxy sessions support these waits. Claude and Codex need the call identity from the provider's MCP metadata. OpenCode uses the default card because its MCP servers are shared by every session in the workspace. The long client timeout applies to sessions that start after the renderer registers the extension tools.
+
+Transcript rows can unmount when scrolled out of view. Use the call's arguments and result to reconstruct the widget after remounting. See the [extension SDK AI tools reference](../packages/extension-sdk-docs/api-reference.md#ai-tools).
+
+### Agent right-panel modes
+
+Extensions can declare `contributions.agentPanels` and export matching React components from the renderer module's `agentPanels` record. Each contribution appears in the Agent right-panel switcher and the window menu while its extension is enabled. The component receives the session beside the panel, the project path, and a `host.sendMessage` function that queues an attributed message for that session. See the [extension SDK Agent right-panel reference](../packages/extension-sdk-docs/api-reference.md#agent-right-panel-modes).
 
 ## Which Project a Call Acts On
 

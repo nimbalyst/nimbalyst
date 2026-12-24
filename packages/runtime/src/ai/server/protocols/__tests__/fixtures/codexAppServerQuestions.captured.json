@@ -1,0 +1,195 @@
+{
+  "codex-0.177.1-async-question-sleeping": {
+    "note": "Captured 2026-12-21 from codex-cli 0.177.1 app-server, model gpt-6-astra, default collaboration mode, default features. Prompt asked one question with options Red and Blue. Codex sent no server request: it completed an agentMessage with delivery \"async\" and questions, then started sleep items and kept the turn open.",
+    "frames": [
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "agentMessage",
+            "id": "call_ead77fdcc6e64e06b60b8b6e4582d2a9",
+            "text": "Red or blue?\n- Red\n- Blue",
+            "phase": "final_answer",
+            "memoryCitation": null,
+            "delivery": "async",
+            "questions": [
+              {
+                "title": "Red or blue?",
+                "options": [
+                  "Red",
+                  "Blue"
+                ]
+              }
+            ],
+            "startedAtMs": 1797832855020,
+            "completedAtMs": 1797832855020
+          },
+          "threadId": "01a29730-3b83-7991-859f-12d58657a6db",
+          "turnId": "01a29730-3bed-7502-9ec4-13d4301f7a61",
+          "contentTokenCount": null,
+          "completedAtMs": 1797832855020
+        },
+        "emittedAtMs": 1797832855022
+      },
+      {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "sleep",
+            "id": "call_9d83b9708bc642d2ac0fb962c22fda9b",
+            "durationMs": 60000,
+            "startedAtMs": 1797832856608,
+            "completedAtMs": null
+          },
+          "threadId": "01a29730-3b83-7991-859f-12d58657a6db",
+          "turnId": "01a29730-3bed-7502-9ec4-13d4301f7a61",
+          "startedAtMs": 1797832856608
+        },
+        "emittedAtMs": 1797832856608
+      }
+    ]
+  },
+  "codex-0.177.1-async-question-turn-ends": {
+    "note": "Captured 2026-12-21, same version, with features.sleep_tool=false, features.defer_async_user_messaging=false and features.default_mode_request_user_input=true. Still no item/tool/requestUserInput; the async question was followed by turn/completed with no answer.",
+    "frames": [
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "agentMessage",
+            "id": "call_d83c9f728d55470bb38913493de82598",
+            "text": "Red or blue?\n- Red\n- Blue",
+            "phase": "final_answer",
+            "memoryCitation": null,
+            "delivery": "async",
+            "questions": [
+              {
+                "title": "Red or blue?",
+                "options": [
+                  "Red",
+                  "Blue"
+                ]
+              }
+            ],
+            "startedAtMs": 1797833247460,
+            "completedAtMs": 1797833247460
+          },
+          "threadId": "01a29736-3869-7f23-8bf5-bab0a878c966",
+          "turnId": "01a29736-38cd-7a02-aa5e-230c16d5c3ac",
+          "contentTokenCount": null,
+          "completedAtMs": 1797833247460
+        },
+        "emittedAtMs": 1797833247461
+      },
+      {
+        "method": "turn/completed",
+        "params": {
+          "threadId": "01a29736-3869-7f23-8bf5-bab0a878c966",
+          "turn": {
+            "id": "01a29736-38cd-7a02-aa5e-230c16d5c3ac",
+            "clientTurnId": null,
+            "rootTurnId": "01a29736-38cd-7a02-aa5e-230c16d5c3ac",
+            "items": [
+              {
+                "type": "agentMessage",
+                "id": "call_d83c9f728d55470bb38913493de82598",
+                "text": "Red or blue?\n- Red\n- Blue",
+                "phase": "final_answer",
+                "memoryCitation": null,
+                "delivery": "async",
+                "questions": [
+                  {
+                    "title": "Red or blue?",
+                    "options": [
+                      "Red",
+                      "Blue"
+                    ]
+                  }
+                ],
+                "startedAtMs": 1797833247460,
+                "completedAtMs": 1797833247460
+              }
+            ],
+            "itemsView": "summary",
+            "status": "completed",
+            "error": null,
+            "startedAt": 1797833242,
+            "completedAt": 1797833380,
+            "durationMs": 137848
+          }
+        },
+        "emittedAtMs": 1797833380687
+      }
+    ]
+  },
+  "codex-0.177.1-steered-answer": {
+    "note": "Captured 2026-12-21 through nimbalyst-node host: after the host answered the async question with turn/steer (expectedTurnId = the asking turn), Codex recorded the answer as a userMessage item in the same turn and the turn completed with the answer.",
+    "frames": [
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "userMessage",
+            "id": "01a29741-c9af-7fe3-b992-10123db4d17c",
+            "clientId": null,
+            "content": [
+              {
+                "type": "text",
+                "text": "Blue",
+                "text_elements": []
+              }
+            ],
+            "startedAtMs": 1797834000816,
+            "completedAtMs": 1797834000816
+          },
+          "threadId": "01a29741-a5b7-79a3-b45c-b1f418e4d7ef",
+          "turnId": "01a29741-a627-7dc1-90ac-9348e264fd1b",
+          "contentTokenCount": null,
+          "completedAtMs": 1797834000816
+        }
+      }
+    ]
+  },
+  "codex-0.177.1-request-user-input-schema": {
+    "note": "NOT observed live: three tries on 0.177.1 never produced item/tool/requestUserInput. Shapes from `codex app-server generate-ts` of the installed 0.177.1 binary (ToolRequestUserInputParams, ToolRequestUserInputResponse, ServerRequestResolvedNotification).",
+    "frames": [
+      {
+        "id": 7,
+        "method": "item/tool/requestUserInput",
+        "params": {
+          "threadId": "thread-1",
+          "turnId": "turn-1",
+          "itemId": "call-1",
+          "questions": [
+            {
+              "id": "color",
+              "header": "Color",
+              "question": "Red or blue?",
+              "isOther": false,
+              "isSecret": false,
+              "options": [
+                {
+                  "label": "Red",
+                  "description": "Warm"
+                },
+                {
+                  "label": "Blue",
+                  "description": "Cool"
+                }
+              ]
+            }
+          ],
+          "isBlocking": true,
+          "autoResolutionMs": null
+        }
+      },
+      {
+        "method": "serverRequest/resolved",
+        "params": {
+          "threadId": "thread-1",
+          "requestId": 7
+        }
+      }
+    ]
+  }
+}

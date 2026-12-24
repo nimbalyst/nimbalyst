@@ -1,5 +1,6 @@
+// @vitest-environment node
 import { describe, it, expect } from 'vitest';
-import { McpConfigService, McpConfigServiceDeps } from '../McpConfigService';
+import { INTERACTIVE_TOOL_TIMEOUT_SEC, McpConfigService, McpConfigServiceDeps } from '../McpConfigService';
 import {
   MCP_FIRST_PARTY_TOPOLOGY,
   MCP_CORE,
@@ -152,6 +153,8 @@ describe('getMcpServersConfig consolidated topology', () => {
     // 300s idle default and aborted.
     expect(config[MCP_CORE].tool_timeout_sec).toBeGreaterThan(60);
     expect(config[MCP_CORE].timeout).toBe(config[MCP_CORE].tool_timeout_sec * 1000);
+    // The host server blocks too: workspace_set_trust on another project.
+    expect(config[MCP_HOST]).toMatchObject({ tool_timeout_sec: INTERACTIVE_TOOL_TIMEOUT_SEC, timeout: INTERACTIVE_TOOL_TIMEOUT_SEC * 1000 });
   });
 
   it('registers each active extension as its own deferred nimbalyst-<ext> server', async () => {
@@ -177,6 +180,20 @@ describe('getMcpServersConfig consolidated topology', () => {
       workspacePath: '/test/workspace',
     });
     expect(config['nimbalyst-excalidraw']).toBeUndefined();
+  });
+
+  it('sets the long client timeout only on extension servers with interactive tools', async () => {
+    const config = await new McpConfigService({
+      ...baseDeps(),
+      extensionMcpServerNamesLoader: () => ['slides', { shortName: 'forms', interactive: true }],
+    }).getMcpServersConfig({ sessionId: 'session123', workspacePath: '/test/workspace' });
+
+    expect(config['nimbalyst-slides'].timeout).toBeUndefined();
+    expect(config['nimbalyst-slides'].tool_timeout_sec).toBeUndefined();
+    expect(config['nimbalyst-forms']).toMatchObject({
+      tool_timeout_sec: INTERACTIVE_TOOL_TIMEOUT_SEC,
+      timeout: INTERACTIVE_TOOL_TIMEOUT_SEC * 1000,
+    });
   });
 
   it('does not register the retired legacy nimbalyst-mcp monolith', async () => {
@@ -298,7 +315,7 @@ describe('getMcpServersConfig consolidated topology', () => {
 
   it('proxies only enabled first-party tools and preserves the workspace, bearer and external servers', async () => {
     const config = await new McpConfigService({
-      ...baseDeps(), mcpAuthToken: 'fixture-token', trackersAgentToolsDisabledLoader: () => true,
+      ...baseDeps(), mintMcpToken: () => 'fixture-token', trackersAgentToolsDisabledLoader: () => true,
       mcpConfigLoader: async () => ({ external: { type: 'http', url: 'http://fixture/mcp' } }),
     }).getMcpServersConfig({
       sessionId: 'origin', workspacePath: '/test/a & b', internalTransport: 'http',

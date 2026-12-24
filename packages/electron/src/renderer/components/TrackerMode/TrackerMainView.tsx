@@ -68,6 +68,7 @@ import {
 } from '../../store/atoms/trackers';
 import { activeTeamOrgIdAtom, buildTrackerDeepLink, buildTrackerDocumentDeepLink } from '../../store/atoms/collabDocuments';
 import { errorNotificationService } from '../../services/ErrorNotificationService';
+import { assertTrackerWriteSucceeded, showTrackerSaveError } from './trackerFieldSave';
 import {
   buildTrackerCreatePayload,
   formatTrackerValidationErrors,
@@ -863,12 +864,10 @@ export const TrackerMainView: React.FC<TrackerMainViewProps> = ({
   const handleArchiveItem = useCallback(async (itemId: string, archive: boolean) => {
     if (refuseLocalWikiArchive([store.get(trackerItemsMapAtom).get(itemId)]).length > 0) return;
     try {
-      const result = await window.electronAPI.documentService.archiveTrackerItem({ itemId, archive });
-      if (!result.success) {
-        console.error('[TrackerMainView] Failed to archive item:', result.error);
-      }
+      assertTrackerWriteSucceeded(await window.electronAPI.documentService.archiveTrackerItem({ itemId, archive }));
     } catch (error) {
       console.error('[TrackerMainView] Failed to archive item:', error);
+      showTrackerSaveError(error, archive ? 'Could not archive item' : 'Could not restore item');
     }
   }, []);
 
@@ -973,13 +972,20 @@ export const TrackerMainView: React.FC<TrackerMainViewProps> = ({
   const handleArchiveItems = useCallback(async (itemIds: string[], archive: boolean) => {
     const items = store.get(trackerItemsMapAtom);
     const refused = new Set(refuseLocalWikiArchive(itemIds.map((itemId) => items.get(itemId))).map((record) => record.id));
+    let failed = 0;
+    let firstError: unknown = null;
     for (const itemId of itemIds) {
       if (refused.has(itemId)) continue;
       try {
-        await window.electronAPI.documentService.archiveTrackerItem({ itemId, archive });
+        assertTrackerWriteSucceeded(await window.electronAPI.documentService.archiveTrackerItem({ itemId, archive }));
       } catch (error) {
         console.error('[TrackerMainView] Failed to archive item:', error);
+        failed += 1;
+        firstError ??= error;
       }
+    }
+    if (failed > 0) {
+      showTrackerSaveError(firstError, `Could not ${archive ? 'archive' : 'restore'} ${failed} of ${itemIds.length - refused.size} items`);
     }
   }, []);
 

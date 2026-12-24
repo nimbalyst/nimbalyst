@@ -205,6 +205,14 @@ If you need to create a release without the `/release` command:
 
 Publishing uses npm Trusted Publishing (OIDC) from the `npm-publish` environment; there is no npm token. The trusted-publisher config on npmjs.com must list this workflow and the `npm-publish` environment for both `@nimbalyst/cli` and `@nimbalyst/wiki-web`, or the publish step fails to authenticate. A package's very first version may have to be published by hand before its trusted-publisher config can be set.
 
+## Agent host
+
+`@nimbalyst/agent-host` (command `nimbalyst-node`, the machine side of Settings > Remote hosts) is published by the manual `.github/workflows/publish-node.yml` workflow, at the version in `packages/node/package.json`, independently of the desktop app. `/publish-npm host` runs the steps. The published package is a separate build of the private `packages/node` workspace; its README says how to build and check it. Trusted Publishing works as described above, with this workflow named in the package's own trusted-publisher config, and its first version has to be published by hand.
+
+Settings > Remote hosts can install the host on a machine itself ("Set up this host"). It runs that machine's `npm install` of `@nimbalyst/agent-host` at the version in `packages/node/package.json`, so a desktop release must not go out before that version is on npm: until then Set up ends in npm's not-found error for everyone. Check with `npm view @nimbalyst/agent-host version` before tagging a desktop release that changed `packages/node/package.json`.
+
+Setup keeps a format number on the remote machine (`FORMAT` in `packages/electron/src/main/services/remoteHosts/hostSetupHelper.ts`). A desktop that finds a higher number than its own refuses to set up, update, uninstall or start the host there and tells the person to update Nimbalyst; it still connects to a host that is running. Raising the number therefore locks every older desktop out of those actions on that machine, so raise it only when the comment at the constant says to, and say so in the release notes.
+
 ## Troubleshooting
 
 ### Release Notes Not Appearing in GitHub Release

@@ -1913,11 +1913,13 @@ const SessionsPane: React.FC<SessionsPaneProps> = memo(({
   // File mention typeahead search (debounced) — only when in typeahead mode AND active
   useEffect(() => {
     if (!isOpen || !isActive || !isFileSearchMode) return;
+    const controller = new AbortController();
     if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
     searchDebounceRef.current = setTimeout(() => {
-      searchFileMention({ workspacePath, query: fileSearchQuery });
+      searchFileMention({ workspacePath, query: fileSearchQuery, signal: controller.signal });
     }, 150);
     return () => {
+      controller.abort();
       if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
     };
   }, [isOpen, isActive, isFileSearchMode, fileSearchQuery, workspacePath, searchFileMention]);

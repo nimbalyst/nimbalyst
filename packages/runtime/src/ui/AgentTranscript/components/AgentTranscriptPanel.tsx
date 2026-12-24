@@ -43,6 +43,7 @@ interface AgentTranscriptPanelProps {
   sessionData: SessionData;
   todos?: Todo[];
   isProcessing?: boolean; // Whether the session is currently processing a request
+  ownsExtensionToolTurn?: boolean;
   /** When true, session is waiting for user input — suppresses the "Thinking..." indicator */
   hasPendingInteractivePrompt?: boolean;
   /** Prompts main is waiting on; see RichTranscriptView (#2126). */
@@ -155,6 +156,7 @@ const AgentTranscriptPanelComponent = React.forwardRef<
   sessionData,
   todos = [],
   isProcessing,
+  ownsExtensionToolTurn,
   hasPendingInteractivePrompt,
   pendingQuestionPrompts,
   apiRetry,
@@ -303,6 +305,7 @@ const AgentTranscriptPanelComponent = React.forwardRef<
           sessionId={sessionId}
           sessionStatus={sessionData.metadata?.sessionStatus as string}
           isProcessing={isProcessing}
+          ownsExtensionToolTurn={ownsExtensionToolTurn}
           hasPendingInteractivePrompt={hasPendingInteractivePrompt}
           pendingQuestionPrompts={pendingQuestionPrompts}
           apiRetry={apiRetry}
@@ -464,6 +467,7 @@ export const AgentTranscriptPanel = React.memo(
       });
       return false;
     }
+    if (prevProps.ownsExtensionToolTurn !== nextProps.ownsExtensionToolTurn) return false;
     if (prevProps.hasPendingInteractivePrompt !== nextProps.hasPendingInteractivePrompt) {
       logPanelMemoDiff(nextProps.sessionId, 'hasPendingInteractivePrompt', {
         prev: prevProps.hasPendingInteractivePrompt,

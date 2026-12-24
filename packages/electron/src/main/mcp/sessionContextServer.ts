@@ -29,6 +29,7 @@ import {
 } from "../services/pageCitations/listCitableInputs";
 import { handleListCitableInputs } from "../services/pageCitations/listCitableInputsHandler";
 import { applySessionArchivePin } from "./sessionBoardArchivePin";
+import { applySessionBoardBatch, formatSessionBoardBatchResults } from "./sessionBoardBatch";
 
 // ─── Utilities ──────────────────────────────────────────────────────
 
@@ -865,6 +866,50 @@ export const SESSION_CONTEXT_TOOL_SCHEMAS = [
       required: ["sessionId"],
     },
   },
+  {
+    name: "update_session_boards",
+    description:
+      "Batch form of update_session_board: change phase, tags, archive or pin state for many sessions in one call (up to 500). Each entry is applied independently; the result lists ok or the error per session, so one bad entry does not fail the rest. Prefer this over repeated update_session_board calls when updating more than a few sessions.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        updates: {
+          type: "array",
+          maxItems: 500,
+          items: {
+            type: "object",
+            properties: {
+              sessionId: { type: "string", description: "ID of the session to update." },
+              phase: {
+                type: ["string", "null"],
+                enum: ["backlog", "planning", "implementing", "validating", "complete", null],
+                description: "Phase to set. null removes the session from the board. Omit to leave unchanged.",
+              },
+              tags: {
+                type: "array",
+                items: { type: "string" },
+                description: "Replaces the whole tag list. Cannot be combined with addTags/removeTags.",
+              },
+              addTags: {
+                type: "array",
+                items: { type: "string" },
+                description: "Tags to add, keeping existing ones.",
+              },
+              removeTags: {
+                type: "array",
+                items: { type: "string" },
+                description: "Tags to remove, keeping the rest.",
+              },
+              archived: { type: "boolean", description: "true archives (and stops its children); false unarchives." },
+              pinned: { type: "boolean", description: "true pins; false unpins." },
+            },
+            required: ["sessionId"],
+          },
+        },
+      },
+      required: ["updates"],
+    },
+  },
   LIST_CITABLE_INPUTS_TOOL_SCHEMA,
 ];
 
@@ -1005,6 +1050,38 @@ export async function dispatchSessionContextTool(
       case LIST_CITABLE_INPUTS_TOOL_NAME: {
         const result = await handleListCitableInputs(args, aiSessionId, workspaceId);
         return { content: [{ type: "text", text: result }], isError: false };
+      }
+
+      case "update_session_boards": {
+        const { BrowserWindow } = await import("electron");
+        const { ProviderFactory } = await import("@nimbalyst/runtime/ai/server");
+        try {
+          const results = await applySessionBoardBatch({
+            getSession: (id) => AISessionsRepository.get(id),
+            getMany: (ids) => AISessionsRepository.getMany(ids) as any,
+            updateMetadata: (id, update) => AISessionsRepository.updateMetadata(id, update as any),
+            updateBoardMetadata: (id, metadata) => AISessionsRepository.updateMetadata(id, { metadata }),
+            readSubtreeIds: async (id, workspacePath) =>
+              (await readSessionSubtree(database, id, workspacePath)).map((row: { id: string }) => row.id),
+            destroyProvider: (id) => ProviderFactory.destroyProvider(id),
+            broadcast: (id, update) => {
+              BrowserWindow.getAllWindows().forEach((window) => {
+                if (!window.isDestroyed()) {
+                  window.webContents.send("sessions:session-updated", id, update);
+                }
+              });
+            },
+          }, { updates: args?.updates, callerSessionId: aiSessionId, workspaceId });
+          return {
+            content: [{ type: "text", text: formatSessionBoardBatchResults(results) }],
+            isError: results.every((r) => !r.ok),
+          };
+        } catch (error) {
+          return {
+            content: [{ type: "text", text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
+            isError: true,
+          };
+        }
       }
 
       case "update_session_board": {

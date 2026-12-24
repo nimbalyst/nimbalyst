@@ -35,6 +35,10 @@ struct ScreenshotHostView: View {
                 }
             case "pairing":
                 PairingView()
+            case "run-sheet-worker":
+                NavigationStack {
+                    SessionDetailView(session: (try? appState.databaseManager?.session(byId: "fixture-worker")) ?? Session(id: "fixture-worker", projectId: AppState.runSheetFixtureProjectId))
+                }
             case "document":
                 NavigationStack {
                     DocumentEditorView(document: demoDocument)

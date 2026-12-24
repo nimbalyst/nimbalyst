@@ -26,6 +26,7 @@ import {
 import {
   openFileFromTree,
   switchToAgentMode,
+  switchToFilesMode,
   dismissAPIKeyDialog,
   closeTabByFileName,
   PLAYWRIGHT_TEST_SELECTORS,
@@ -152,10 +153,9 @@ test('should save file with Cmd+S', async () => {
 // ========================================================================
 
 test('Agent Mode button should switch to agent mode', async () => {
-  // Start in files mode
-  const filesButton = page.locator(PLAYWRIGHT_TEST_SELECTORS.filesModeButton);
-  await filesButton.click();
-  await page.waitForTimeout(300);
+  // Start in files mode. switchToFilesMode does not click when Files mode is
+  // already showing: re-clicking the active mode collapses its sidebar.
+  await switchToFilesMode(page);
 
   const fileTree = page.locator('.workspace-sidebar');
   await expect(fileTree).toBeVisible({ timeout: TEST_TIMEOUTS.FILE_TREE_LOAD });
@@ -211,7 +211,9 @@ test('Cmd+N should create new session in agent mode', async () => {
   const initialSessionButtons = await page.getByRole('button', { name: /^Session:/ }).count();
 
   await electronApp.evaluate(({ BrowserWindow }) => {
-    const focusedWindow = BrowserWindow.getFocusedWindow();
+    // Fall back to the only window: the test window is not focused when the
+    // desktop has another app in front, and getFocusedWindow() is then null.
+    const focusedWindow = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
     if (focusedWindow) {
       focusedWindow.webContents.send('agent-new-session');
     }
@@ -232,7 +234,9 @@ test('Cmd+N should open new file dialog in files mode', async () => {
   await expect(page.locator('text="agent-mode-test.md"')).toBeVisible({ timeout: TEST_TIMEOUTS.DEFAULT_WAIT });
 
   await electronApp.evaluate(({ BrowserWindow }) => {
-    const focusedWindow = BrowserWindow.getFocusedWindow();
+    // Fall back to the only window: the test window is not focused when the
+    // desktop has another app in front, and getFocusedWindow() is then null.
+    const focusedWindow = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
     if (focusedWindow) {
       focusedWindow.webContents.send('file-new-in-workspace');
     }
@@ -252,10 +256,9 @@ test('Cmd+N should open new file dialog in files mode', async () => {
 // ========================================================================
 
 test('should preserve each file content independently when switching tabs', async () => {
-  // Make sure we're in files mode
-  const filesButton = page.locator(PLAYWRIGHT_TEST_SELECTORS.filesModeButton);
-  await filesButton.click();
-  await page.waitForTimeout(300);
+  // Make sure we're in files mode (without re-clicking the active mode, which
+  // collapses the file tree)
+  await switchToFilesMode(page);
 
   const editor = page.locator(ACTIVE_EDITOR_SELECTOR);
 

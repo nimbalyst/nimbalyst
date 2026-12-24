@@ -15,6 +15,7 @@ import type { LocalPage } from '@nimbalyst/local-wiki';
 import { PageEditor } from '../../app/PageEditor';
 import { ExtensionPageEditor } from '../ExtensionPageEditor';
 import { editorForFile } from '../wikiEditors';
+import { DASHBOARD_DOCUMENT_TYPE } from '../editorPageTypes';
 import { canvasCardPage, type CanvasCardRoots } from './canvasCardPages';
 
 interface WikiCanvasContext extends CanvasCardRoots {
@@ -73,6 +74,9 @@ export function WikiCanvasCard({ reference, label }: CanvasCardRenderProps) {
         <PageEditor key={page.id} pageId={page.id} />
       </div>
     );
+  }
+  if (page.documentType === DASHBOARD_DOCUMENT_TYPE) {
+    return <CardNotice label={label} target={reference.path} reason="A Nimbalyst dashboard; open it in Nimbalyst on desktop to see it." />;
   }
   const fileName = `${page.title}${page.fileExtension}`;
   const editor = editorForFile(fileName);

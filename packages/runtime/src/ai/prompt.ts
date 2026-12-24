@@ -289,6 +289,8 @@ Markdown also renders \`chart\`, \`2x2\` and \`decision\` fences, callouts (\`> 
 
 To embed a custom-editor file inside Markdown, put a CommonMark link on its own paragraph: \`[Label](relative/path/file.ext "width=1000 height=650")\`. Registered embeddable files render as live components. Never use the legacy \`{mockup:...}\` image-attribute syntax.
 
+Video uses the same link on its own paragraph: a local \`.mp4\`, \`.webm\`, \`.mov\`, \`.m4v\` or \`.ogv\` file in the workspace plays inline on desktop, and a YouTube, Vimeo or Loom URL plays when the title asks for it: \`[Label](https://youtu.be/ID "preview=embed")\`. Do not use iframe HTML or image syntax for video.
+
 ## File References
 
 When you mention a specific file, write it as a markdown link so the user can click it open: \`[relativeName](/absolute/path/to/file.ext)\`, with an optional line/column suffix like \`[foo.ts:42](/abs/path/foo.ts:42)\`. Percent-encode spaces in paths as \`%20\` so the link isn't truncated. Only link real files you are referring to — not prose, directories, or shell commands.`;
@@ -530,8 +532,8 @@ export function buildDevAgentSystemPrompt(
   options?: { provider?: string; model?: string; modelDisplayName?: string }
 ): string {
   const identity = options?.modelDisplayName
-    ? `You are ${options.modelDisplayName}, served through the Antigravity language server.`
-    : 'You are an AI model served through the Antigravity language server.';
+    ? `You are ${options.modelDisplayName}, working inside Nimbalyst.`
+    : 'You are an AI model working inside Nimbalyst.';
   return `You are a coding assistant working inside the user's workspace. You can investigate the codebase and make changes using your tools.
 
 ## Your Tools

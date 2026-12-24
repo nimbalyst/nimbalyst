@@ -97,6 +97,27 @@ describe('AccountInspectorPopover', () => {
     expect(onManageOrganization).not.toHaveBeenCalled();
   });
 
+  // The gutter supplies the handler only for a user who belongs to an
+  // organization. Someone who has never used organizations opens their profile
+  // to reach settings, not to be offered one.
+  it('offers no organization row when the user belongs to no organization', () => {
+    render(
+      <AccountInspectorPopover
+        accounts={[]}
+        projectOrg={null}
+        anchorEl={anchor()}
+        onClose={vi.fn()}
+        onOpenAccount={vi.fn()}
+        onManageOrganization={vi.fn()}
+        onOpenApplicationSettings={vi.fn()}
+        onOpenProjectSettings={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId('account-inspector-add-to-organization-row')).toBeNull();
+    expect(screen.queryByTestId('account-inspector-organization-row')).toBeNull();
+  });
+
   // An unresolved lookup used to render as "No organization -- Set up", which
   // offered org creation to a user who had just finished it.
   it('does not offer org setup while the organization lookup is still running', () => {

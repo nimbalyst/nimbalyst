@@ -186,3 +186,87 @@ describe('extension awareness bridge across a reconnect (NIM-3006)', () => {
     expect(sockets[1].sentOfType('docAwareness')).toHaveLength(sentAtDestroy);
   });
 });
+
+describe('reconnectNow with a real, late close event', () => {
+  /** Browsers fire `close` after `close()` returns, not inside it. */
+  class LateCloseWebSocket extends RecordingWebSocket {
+    override close(): void {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      setTimeout(() => this.dispatchClose(), 0);
+    }
+
+    private dispatchClose(): void {
+      (this as unknown as { dispatch(type: string, event: SocketEvent): void })
+        .dispatch('close', new CloseEvent('close', { code: 1006 }));
+    }
+  }
+
+  function setup(): { provider: DocumentSyncProvider; sockets: LateCloseWebSocket[] } {
+    const sockets: LateCloseWebSocket[] = [];
+    const provider = new DocumentSyncProvider({
+      serverUrl: 'ws://example.test',
+      getJwt: async () => asTeamJwt('token'),
+      orgId: 'org-1',
+      teamMemberId: asTeamMemberId('member-rowan'),
+      documentId: 'doc-1',
+      createWebSocket: () => {
+        const socket = new LateCloseWebSocket();
+        sockets.push(socket);
+        return socket as unknown as WebSocket;
+      },
+    });
+    return { provider, sockets };
+  }
+
+  async function sync(socket: LateCloseWebSocket): Promise<void> {
+    socket.open();
+    socket.deliver({ ...EMPTY_SYNC_RESPONSE });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('reaches connected again after replacing a healthy socket', async () => {
+    const { provider, sockets } = setup();
+    try {
+      await provider.connect();
+      await sync(sockets[0]);
+      expect(provider.getStatus()).toBe('connected');
+
+      // After sleep and wake the app forces a fresh socket over a live one.
+      provider.reconnectNow();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets).toHaveLength(2);
+
+      await sync(sockets[1]);
+      expect(provider.getStatus()).toBe('connected');
+    } finally {
+      provider.destroy();
+    }
+  });
+
+  it('sends an update that was waiting for its ack on the old socket again on the new one', async () => {
+    const { provider, sockets } = setup();
+    try {
+      await provider.connect();
+      await sync(sockets[0]);
+      provider.getYDoc().getText('body').insert(0, 'hello');
+      await vi.advanceTimersByTimeAsync(0);
+      const [sentOnOld] = sockets[0].sentOfType('docUpdate');
+      expect(sentOnOld).toBeDefined();
+
+      // No ack arrives before the forced reconnect.
+      provider.reconnectNow();
+      await vi.advanceTimersByTimeAsync(0);
+      await sync(sockets[1]);
+
+      const sentOnNew = sockets[1].sentOfType('docUpdate');
+      expect(sentOnNew).toHaveLength(1);
+      expect(sentOnNew[0].encryptedUpdate).toBe(sentOnOld.encryptedUpdate);
+    } finally {
+      provider.destroy();
+    }
+  });
+});

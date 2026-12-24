@@ -92,6 +92,14 @@ export class ExtensionPlatformServiceImpl implements ExtensionPlatformService {
     return ExtensionPlatformServiceImpl.instance;
   }
 
+  getBackendTranscriptToolCatalog(workspacePath: string): Promise<{ workspacePath: string; names: string[] }> {
+    return window.electronAPI.invoke('extensions:backend-transcript-tool-catalog', workspacePath);
+  }
+
+  subscribeToTranscriptToolCatalog(listener: (change: 'ownership' | 'catalog', workspacePath: string) => void): () => void {
+    return window.electronAPI.on('extensions:transcript-tool-catalog-changed', listener);
+  }
+
   /**
    * Initialize the import map for extension loading.
    *
@@ -326,6 +334,7 @@ ${exportNames.map((name) => `export const ${name} = __mod?.${name};`).join('\n')
           hostComponents: module.hostComponents || module.default?.hostComponents || {},
           slashCommandHandlers: module.slashCommandHandlers || module.default?.slashCommandHandlers || {},
           panels: module.panels || module.default?.panels || {},
+          agentPanels: module.agentPanels || module.default?.agentPanels || {},
           settingsPanel: module.settingsPanel || module.default?.settingsPanel || {},
         };
 
