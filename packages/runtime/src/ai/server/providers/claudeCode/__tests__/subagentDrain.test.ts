@@ -70,6 +70,43 @@ describe('resumed Claude agents', () => {
     expect(notifications.map(n => n.summary)).toEqual(['b']);
   });
 
+  it.each([
+    ['worker_restart', 'stopped'],
+    ['unfinished_at_resume', 'failed'],
+    ['unfinished_at_resume', 'stopped'],
+  ])('treats a %s close (%s) as history: it neither blocks, ends nor wakes for a run', (reason, status) => {
+    const { tasks, send, start, finish, notifications } = stream();
+    const orphan = () => send('task_notification', undefined, { status, reason, summary: 'orphan' });
+    orphan();
+    start('b');
+    orphan();
+    expect(tasks.get('agent')).toMatchObject({ status: 'running', runId: 'b' });
+    finish('b');
+    orphan();
+    expect(hasRunningTasks(tasks.values())).toBe(false);
+    expect(notifications.map(n => n.summary)).toEqual(['b']);
+  });
+
+  it.each([
+    ['no run', undefined],
+    ['an ended run', 'a'],
+  ])('keeps events that beat the start of a run, after %s', (_name, earlier) => {
+    const { tasks, send, start, finish, notifications } = stream();
+    if (earlier) {
+      start(earlier);
+      finish(earlier);
+    } else {
+      send('task_notification', undefined, { status: 'stopped', reason: 'worker_restart', summary: 'orphan' });
+    }
+    send('task_updated', 'b', { patch: { is_backgrounded: true } });
+    send('task_progress', 'a', { usage: { tool_uses: 8 } });
+    expect(tasks.get('agent')).toMatchObject({ status: 'running', runId: 'b', toolCount: 0 });
+    finish('b');
+    start('b');
+    expect(hasRunningTasks(tasks.values())).toBe(false);
+    expect(notifications.map(n => n.summary)).toEqual([...(earlier ? [earlier] : []), 'b']);
+  });
+
   it('does not mistake a reordered end for a restart, or revive a legacy duplicate', () => {
     const { tasks, start, finish, notifications } = stream();
     start('a');

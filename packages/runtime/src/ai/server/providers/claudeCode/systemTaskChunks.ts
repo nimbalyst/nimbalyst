@@ -153,9 +153,12 @@ export function persistedTasks(tasks: Iterable<TrackedSystemTask>): Array<Omit<T
  * | task_notification, result recorded      | unchanged, not recorded again                       | n/a                                        |
  *
  * In every row the shell leaves `acknowledged` only into a tracked entry, which
- * stays running until a terminal event. A resumed agent can reuse its task_id:
- * a newer run_id starts in the Unknown column. A start without a run_id
- * cannot revive an ended task.
+ * stays running until a terminal event. A resumed agent reuses its task_id with
+ * a new run_id, and run ids sort in the order the runs opened. An older run's
+ * event is ignored; a newer run's start or notification uses the Unknown column,
+ * and any other event of it opens a running entry. Without a run_id nothing can
+ * revive an ended task, and a resumed process closing an orphan (`reason`) only
+ * records that it ended.
  *
  * Every carrier of background evidence goes through recordBackgroundEvidence,
  * which releases a held result exactly once (`terminalNotified`). A result held
@@ -216,21 +219,34 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
   const log = params.log ?? (() => {});
   let prior = tasks.get(chunk.task_id);
   const runId = typeof chunk.run_id === 'string' && chunk.run_id ? chunk.run_id : undefined;
-  // A resumed agent keeps task_id. The SDK orders its runs by plain string
-  // comparison. A replayed worker_restart can name the previous orphan
-  // without a run_id. It must not stop a registered run.
-  if (prior?.runId && runId && runId < prior.runId) return false;
-  if (prior?.runId && !runId && chunk.reason === 'worker_restart') return false;
-  if (prior && runId) {
-    // After an unregistered stop, a registered agent's result may beat
-    // its start. Even a second stop must be held under the new run_id.
-    const replacesHeldStop = subtype === 'task_notification' && !prior.taskType && !!prior.pendingTerminalNotification;
-    const newerRun = prior.runId ? runId > prior.runId
-      : prior.status === 'stopped' && (chunk.task_type === 'local_agent' || replacesHeldStop);
-    if (newerRun) {
-      if (subtype !== 'task_started' && subtype !== 'task_notification') return false;
+  // A resumed process closing a task it never registered. It describes an
+  // earlier process, so it cannot end a registered run or be worth a wake.
+  const isOrphanClose = subtype === 'task_notification' && !runId
+    && (chunk.reason === 'worker_restart' || chunk.reason === 'unfinished_at_resume');
+  if (isOrphanClose && prior && (prior.runId || prior.status !== 'running')) return false;
+  if (prior && runId && runId !== prior.runId) {
+    if (prior.runId && runId < prior.runId) return false;
+    if (!prior.runId && prior.status === 'running') {
+      // Tracked from its launch acknowledgement, before any event named the run.
+      prior.runId = runId;
+    } else if (subtype === 'task_started' || subtype === 'task_notification') {
       // Use the unseen-task path below without inheriting any terminal flags.
       prior = undefined;
+    } else {
+      // Any event proves the run opened. Track it now, so its evidence is kept
+      // and late events of the previous run are recognized as such.
+      prior = {
+        taskId: chunk.task_id,
+        runId,
+        description: prior.description,
+        taskType: prior.taskType,
+        status: 'running',
+        startedAt: Date.now(),
+        toolCount: 0,
+        tokenCount: 0,
+        durationMs: 0,
+      };
+      tasks.set(chunk.task_id, prior);
     }
   }
 
@@ -285,7 +301,7 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
       tokenCount: 0,
       durationMs: 0,
       summary: chunk.summary,
-      pendingTerminalNotification: {
+      ...(!isOrphanClose && { pendingTerminalNotification: {
         taskId: chunk.task_id,
         description: typeof chunk.description === 'string' ? chunk.description : '',
         status,
@@ -293,9 +309,9 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
         outputFile: chunk.output_file,
         killedByTeardown: false,
         elapsedMs: 0,
-      },
+      } }),
     });
-    log(`[CLAUDE-CODE] SUBAGENT_TASK notification for an unseen task: id=${chunk.task_id} status=${status}; result held`);
+    log(`[CLAUDE-CODE] SUBAGENT_TASK notification for an unseen task: id=${chunk.task_id} status=${status}${isOrphanClose ? '' : '; result held'}`);
     return true;
   }
 
