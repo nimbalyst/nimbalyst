@@ -23,7 +23,7 @@ vi.mock('../../file/safeFileWrite', async (importOriginal) => {
 
 const { handlers, dirs } = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => any>(),
-  dirs: { config: '', onClone: undefined as (() => void) | undefined },
+  dirs: { config: '', gitArgs: [] as string[][], onClone: undefined as ((args: string[]) => number | void) | undefined },
 }));
 
 vi.mock('../../utils/ipcRegistry', () => ({
@@ -36,14 +36,18 @@ vi.mock('@nimbalyst/runtime/ai/server/providers/claudeCode/claudeConfigDir', () 
   resolveClaudeConfigDir: () => dirs.config,
 }));
 // Every `git` call succeeds at once, so install reaches its registry write.
+// `onClone` gets the git command without its leading `-c key=value` options.
 vi.mock('child_process', async () => {
   const actual = await vi.importActual<typeof import('child_process')>('child_process');
   return {
     ...actual,
-    spawn: () => {
-      dirs.onClone?.();
+    spawn: (_command: string, args: string[]) => {
+      dirs.gitArgs.push(args);
+      let command = 0;
+      while (args[command] === '-c') command += 2;
+      const exitCode = dirs.onClone?.(args.slice(command)) ?? 0;
       const proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
-      queueMicrotask(() => proc.emit('close', 0));
+      queueMicrotask(() => proc.emit('close', exitCode));
       return proc;
     },
   };
@@ -189,6 +193,74 @@ describe('the installed-plugins registry on install', () => {
 
     const written = JSON.parse(fs.readFileSync(registryPath(), 'utf-8'));
     expect(Object.keys(written.plugins).sort()).toEqual(['keep@market', 'newplugin@acme-newplugin']);
+  });
+
+  it('keeps both records when two installs run at the same time', async () => {
+    const results = await Promise.all([install('alpha'), install('beta')]);
+
+    expect(results).toEqual([{ success: true }, { success: true }]);
+    const written = JSON.parse(fs.readFileSync(registryPath(), 'utf-8'));
+    expect(Object.keys(written.plugins).sort()).toEqual(['alpha@acme-alpha', 'beta@acme-beta']);
+  });
+
+  it('keeps an installed plugin when a second install of it would fail', async () => {
+    const folder = path.join(dirs.config, 'plugins', 'cache', 'acme-same', 'same', '1.0.0');
+    let clones = 0;
+    dirs.onClone = args => {
+      if (args[0] !== 'clone') return 0;
+      if (++clones > 1) return 1;
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, 'plugin.json'), '{}');
+      return 0;
+    };
+
+    const results = await Promise.all([install('same'), install('same')]);
+
+    expect(results[0]).toEqual({ success: true });
+    expect(results[1]).toMatchObject({ success: false, error: expect.stringContaining('already installed') });
+    expect(fs.existsSync(path.join(folder, 'plugin.json'))).toBe(true);
+  });
+
+  it('tells git to give up on a clone whose transfer has stalled', async () => {
+    dirs.gitArgs.length = 0;
+
+    await install('newplugin');
+
+    const clone = dirs.gitArgs.find(args => args.includes('clone'))!;
+    expect(clone.slice(0, clone.indexOf('clone'))).toEqual(
+      ['-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=60'],
+    );
+  });
+
+  it('waits for an uninstall to delete its folder before installing the plugin again', async () => {
+    const folder = path.join(dirs.config, 'plugins', 'cache', 'acme-same', 'same', '1.0.0');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(registryPath(), JSON.stringify({
+      version: 2, plugins: { 'same@acme-same': [{ scope: 'user', installPath: folder, version: '1.0.0' }] },
+    }));
+
+    const [removed, installed] = await Promise.all([
+      handlers.get('claude-plugin:uninstall')!({}, { name: 'same', source: 'acme-same' }),
+      install('same'),
+    ]);
+
+    expect(removed).toEqual({ success: true });
+    expect(installed).toEqual({ success: true });
+  });
+
+  it('keeps an uninstall that finishes while an install is still cloning', async () => {
+    const existing = { version: 2, plugins: { 'keep@market': [{ scope: 'user', installPath: path.join(dirs.config, 'k'), version: '1.0.0' }] } };
+    fs.writeFileSync(registryPath(), JSON.stringify(existing));
+
+    const [installed, removed] = await Promise.all([
+      install('newplugin'),
+      handlers.get('claude-plugin:uninstall')!({}, { name: 'keep', source: 'market' }),
+    ]);
+
+    expect(installed).toEqual({ success: true });
+    expect(removed).toEqual({ success: true });
+    const written = JSON.parse(fs.readFileSync(registryPath(), 'utf-8'));
+    expect(Object.keys(written.plugins)).toEqual(['newplugin@acme-newplugin']);
   });
 
   it('starts an empty registry when none exists yet', async () => {

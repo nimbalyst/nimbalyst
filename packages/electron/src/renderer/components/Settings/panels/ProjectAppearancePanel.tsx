@@ -5,6 +5,7 @@ import { generateWorkspaceAccentColor, initialsLength, projectIconForeground, pr
 import { ProjectIcon } from '../../ProjectIcon';
 import { getFileName } from '../../../utils/pathUtils';
 import './ProjectAppearancePanel.css';
+import { settingAnchor } from '../settingsControls';
 
 async function importThumbnail(file: File): Promise<string> {
   if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) throw new Error('Choose a PNG, JPEG, or WebP image.');
@@ -59,11 +60,14 @@ export function ProjectAppearancePanel({ workspacePath }: { workspacePath: strin
         <div><strong>{name}</strong><div className="project-appearance-path" title={workspacePath}>{workspacePath}</div></div>
       </div>
       <fieldset disabled={busy || !snapshot}>
+        <div {...settingAnchor('project-appearance.initials')}>
         <label htmlFor="project-initials">Initials</label>
         <input id="project-initials" data-testid="project-appearance-initials" type="text" maxLength={64}
           value={appearance.initials || ''} placeholder={projectInitials(name)} aria-invalid={invalidInitials}
           aria-describedby="project-initials-help" onChange={e => change({ initials: e.target.value || null })} />
         <p id="project-initials-help">Up to three characters or an emoji. Leave blank to use {projectInitials(name)}.</p>
+        </div>
+        <div {...settingAnchor('project-appearance.color')}>
         <label htmlFor="project-color">Color</label>
         <div className="project-appearance-controls">
           <input id="project-color" data-testid="project-appearance-color" type="color" value={appearance.color || generateWorkspaceAccentColor(workspacePath, 'hex')}
@@ -71,6 +75,8 @@ export function ProjectAppearancePanel({ workspacePath }: { workspacePath: strin
           <span>{appearance.color || 'Automatic'}</span>
           <button type="button" disabled={!appearance.color} onClick={() => change({ color: null })}>Use automatic color</button>
         </div>
+        </div>
+        <div {...settingAnchor('project-appearance.image')} className="project-appearance-image">
         <label htmlFor="project-image">Image</label>
         <input id="project-image" ref={fileInput} data-testid="project-appearance-file" type="file" accept="image/png,image/jpeg,image/webp"
           hidden onChange={async e => {
@@ -85,6 +91,7 @@ export function ProjectAppearancePanel({ workspacePath }: { workspacePath: strin
           {appearance.imageUrl && <button type="button" onClick={() => change({ image: null })}>Remove image</button>}
         </div>
         <p>PNG, JPEG, or WebP, up to 5 MB. Images replace the initials.</p>
+        </div>
         <div className="project-appearance-actions">
           <button type="button" className="project-appearance-save" data-testid="project-appearance-save"
             disabled={invalidInitials || !Object.keys(patch).length} onClick={() => persist(patch)}>Save changes</button>

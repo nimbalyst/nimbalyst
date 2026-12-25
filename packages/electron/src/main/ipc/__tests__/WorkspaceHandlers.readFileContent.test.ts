@@ -1,5 +1,8 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, truncate, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
 
 const { handlers, read } = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => any>(),
@@ -34,6 +37,7 @@ vi.mock('../../file/QuickOpenFileScanner', () => ({}));
 vi.mock('../../file/QuickOpenFileNameCache', () => ({}));
 
 import { registerWorkspaceHandlers } from '../WorkspaceHandlers';
+import { MAX_TEXT_FILE_BYTES } from '../../file/textFileGuard';
 
 describe('read-file-content for binary tab bookkeeping', () => {
   beforeEach(() => {
@@ -73,6 +77,63 @@ describe('read-file-content for binary tab bookkeeping', () => {
 
   it('does not turn a missing binary file into a successful empty read', async () => {
     expect(await load('/test/missing.mp4', { skipVideoContent: true })).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+  });
+});
+
+describe('binary and oversized files read as text', () => {
+  const dirPromise = mkdtemp(join(tmpdir(), 'read-file-content-binary-'));
+  afterAll(async () => rm(await dirPromise, { recursive: true, force: true }));
+  const file = async (name: string, content: string | Buffer) => {
+    const filePath = join(await dirPromise, name);
+    await writeFile(filePath, content);
+    return filePath;
+  };
+  const binary = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00, 0x00]);
+
+  beforeEach(() => {
+    read.mockReset().mockReturnValue(Buffer.from('file bytes'));
+    registerWorkspaceHandlers();
+  });
+  const load = (path: string, options?: object) =>
+    handlers.get('read-file-content')!({}, path, options);
+  const check = (path: string) => handlers.get('check-file-opens-in-editor')!({}, path);
+
+  it('refuses a text read of a binary file without reading it', async () => {
+    const bin = await file('tool.bin', binary);
+    for (const options of [undefined, { skipVideoContent: true }, { encoding: 'utf-8' }]) {
+      expect(await load(bin, options)).toEqual({
+        success: false,
+        error: 'Cannot open tool.bin. It is a binary file, which Nimbalyst cannot show as text.',
+      });
+    }
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('refuses a text read of a file over the size cap without reading it', async () => {
+    const huge = await file('huge.log', '');
+    await truncate(huge, MAX_TEXT_FILE_BYTES + 1);
+    expect(await load(huge)).toMatchObject({ success: false, error: expect.stringContaining('too large') });
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('still reads the same binary file when asked for its bytes', async () => {
+    const bin = await file('tool2.bin', binary);
+    expect(await load(bin, { binary: true })).toEqual({
+      success: true,
+      content: Buffer.from('file bytes').toString('base64'),
+      isBinary: true,
+    });
+  });
+
+  it('answers the open check: binary refused, text, images and missing paths allowed', async () => {
+    expect(await check(await file('tool3.bin', binary))).toEqual({
+      success: false,
+      error: 'Cannot open tool3.bin. It is a binary file, which Nimbalyst cannot show as text.',
+    });
+    expect(await check(await file('notes.md', '# Café\n'))).toEqual({ success: true });
+    expect(await check(await file('shot.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00])))).toEqual({ success: true });
+    expect(await check(join(await dirPromise, 'missing.bin'))).toEqual({ success: true });
     expect(read).not.toHaveBeenCalled();
   });
 });

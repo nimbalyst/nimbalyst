@@ -10,13 +10,8 @@ import {
 } from '../../store/atoms/dictation';
 import { DICTATION_SHORTCUT } from '../../dictation/dictationShortcut';
 import { SettingsToggle } from '../GlobalSettings/SettingsToggle';
-
-const ENGINE_OPTIONS: Array<{ value: DictationEngineSetting; label: string }> = [
-  { value: 'auto', label: 'Auto' },
-  { value: 'system', label: 'macOS dictation' },
-  { value: 'on-device', label: 'On-device (macOS)' },
-  { value: 'openai', label: 'OpenAI' },
-];
+import { settingAnchor } from './settingsControls';
+import { DICTATION_ENGINE_OPTIONS } from './settingsEdits';
 
 const LANGUAGE_OPTIONS: Array<{ value: string; label: string }> = [
   { value: '', label: 'System default' },
@@ -89,7 +84,7 @@ export function DictationPanel() {
 
       <SettingsToggle
         variant="enable"
-        name="Dictation"
+        settingId="dictation.enabled"
         description={
           settings.enabled
             ? `Click the microphone button, or hold ${shortcut} to talk. A quick tap keeps it listening until you tap again. Esc discards the unfinished phrase.`
@@ -102,7 +97,7 @@ export function DictationPanel() {
 
       {settings.enabled && (
         <div className="provider-panel-section mb-6 flex flex-col gap-4">
-          <div className="setting-item">
+          <div {...settingAnchor('dictation.engine')} className="setting-item">
             <label htmlFor="dictation-engine" className="setting-name text-sm font-medium text-[var(--nim-text)]">Speech engine</label>
             <select
               id="dictation-engine"
@@ -111,7 +106,7 @@ export function DictationPanel() {
               className="mt-2 block px-3 py-1.5 rounded border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] text-[var(--nim-text)]"
               data-testid="dictation-engine-select"
             >
-              {ENGINE_OPTIONS.map((o) => (
+              {DICTATION_ENGINE_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value}>{o.label}</option>
               ))}
             </select>
@@ -125,7 +120,7 @@ export function DictationPanel() {
             )}
           </div>
 
-          <div className="setting-item">
+          <div {...settingAnchor('dictation.language')} className="setting-item">
             <label htmlFor="dictation-language" className="setting-name text-sm font-medium text-[var(--nim-text)]">Language</label>
             <select
               id="dictation-language"

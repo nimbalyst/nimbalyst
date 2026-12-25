@@ -45,6 +45,7 @@ import {
   type HostJoinRequest,
   type HostListDevicesResult,
   type HostRemoveDeviceResult,
+  type HostRemovedDevice,
   type HostResolveJoinResult,
   type RelayDeviceAddedBy,
   type RelayRefusalReason,
@@ -64,6 +65,8 @@ export interface DeviceFile {
   /** The newest `addedAt` ever given, removed devices included, so none is given twice. */
   lastAddedAt: number;
   devices: HostDevice[];
+  /** Who was taken off the list and by whom, oldest first. Absent in a file from before there was a record. */
+  removed?: HostRemovedDevice[];
 }
 
 /** What a waiting device is told. One that is gone is told nothing. */
@@ -71,6 +74,8 @@ const RESULTS: Record<Exclude<HostJoinOutcome, 'gone'>, RelayResultStatus> = { a
 const HOW: readonly RelayDeviceAddedBy[] = ['ssh', 'code', 'approval', 'terminal'];
 /** Client keys whose wrong tokens are counted, and requests whose outcome is remembered. */
 const MAX_REMEMBERED = 256;
+/** Removals on record. */
+const MAX_REMOVED = 100;
 
 export function parseDeviceFile(json: unknown): DeviceFile | null {
   const file = json as Partial<DeviceFile> | null;
@@ -83,6 +88,8 @@ export function parseDeviceFile(json: unknown): DeviceFile | null {
   const isDevice = (one: Partial<HostDevice> | null) => isName(one)
     && (one!.kind === 'desktop' || one!.kind === 'mobile') && Number.isSafeInteger(one!.addedAt) && HOW.includes(one!.how!)
     && (one!.addedBy === undefined || isName(one!.addedBy));
+  const isRemoved = (one: Partial<HostRemovedDevice> | null) => isDevice(one) && Number.isSafeInteger(one!.removedAt) && (one!.removedBy === undefined || isName(one!.removedBy));
+  if (file.removed !== undefined && !(Array.isArray(file.removed) && file.removed.every(isRemoved))) return null;
   if (!file.devices.every(isDevice) || new Set(file.devices.map((one) => one.key)).size !== file.devices.length) return null;
   return file as DeviceFile;
 }
@@ -204,6 +211,7 @@ export function createAdmission(options: AdmissionOptions): Admission {
   let linkRequest: { requestId: string; peer: RelayClientPeer } | null = null;
 
   const devices = () => file.value?.devices ?? [];
+  const removals = () => file.value?.removed ?? [];
   const find = (key: string) => devices().find((one) => one.key === key);
   const listed = (key: Uint8Array) => find(encodeRelayPublicKey(key));
   const nameOf = (key: Uint8Array, name: string): HostDeviceName => ({ key: encodeRelayPublicKey(key), fingerprint: relayFingerprint(key), name: cleanDeviceName(name) });
@@ -228,11 +236,19 @@ export function createAdmission(options: AdmissionOptions): Admission {
     // Never twice the same, also when the wall clock went back.
     const addedAt = Math.max(wallClock(), (file.value?.lastAddedAt ?? 0) + 1);
     const device: HostDevice = { ...who, kind, addedAt, how, ...(addedBy ? { addedBy } : {}) };
-    file.write({ format: 1, lastAddedAt: addedAt, devices: [...devices(), device] });
+    file.write({ format: 1, lastAddedAt: addedAt, devices: [...devices(), device], removed: removals() });
     denied.delete(who.key);
     emit({ type: 'devicesChanged', reason: 'added', device });
     return { device, added: true };
   }
+
+  /** Off the list and into the record, in one write. `by` is absent for what is done on the host itself. */
+  function takeOff(gone: readonly HostDevice[], by: HostDeviceName | undefined): void {
+    const entries = gone.map((one): HostRemovedDevice => ({ ...one, removedAt: wallClock(), ...(by ? { removedBy: by } : {}) }));
+    file.write({ format: 1, lastAddedAt: file.value!.lastAddedAt, devices: devices().filter((one) => !gone.includes(one)), removed: [...removals(), ...entries].slice(-MAX_REMOVED) });
+  }
+
+  const tellRemoved = (device: HostDevice, by?: HostDeviceName) => emit({ type: 'devicesChanged', reason: 'removed', device, ...(by ? { by } : {}) });
 
   // -------------------------------------------------------------------------
   // Tokens
@@ -417,6 +433,7 @@ export function createAdmission(options: AdmissionOptions): Admission {
       devices: devices().map((one) => ({ ...one, connected: pipes.isConnected(one.key) })),
       requests: [...waiting].map(([requestId, one]) => requestOf(requestId, one)),
       invites: liveInvites().length,
+      removed: [...removals()],
     }),
 
     addDevice: (origin, { key, name, kind }) => change.run(() => {
@@ -468,17 +485,17 @@ export function createAdmission(options: AdmissionOptions): Admission {
     }),
 
     removeDevice: (origin, { key, addedAt }) => change.run(() => {
-      requireMember(origin);
+      const by = requireMember(origin);
       if (typeof key !== 'string' || typeof addedAt !== 'number') throw invalid('removeDevice needs the key and addedAt of an entry.');
       const device = find(key);
       if (!device || device.addedAt !== addedAt) return { result: { removed: false }, closePipes() {} };
       const closePipes = () => pipes.closeKey(decodeRelayPublicKey(key)!, RELAY_CLOSE_REASON_REMOVED);
       const gone = () => {
         invites = invites.filter((one) => one.creator?.key !== key);
-        emit({ type: 'devicesChanged', reason: 'removed', device });
+        tellRemoved(device, by);
       };
       try {
-        file.write({ format: 1, lastAddedAt: file.value!.lastAddedAt, devices: devices().filter((one) => one !== device) });
+        takeOff([device], by);
       } catch (error) {
         // Written, and only not certain to outlive a power loss: the device is off the list, so it is off the host.
         if (!find(key)) { gone(); change.later(closePipes); }
@@ -518,8 +535,8 @@ export function createAdmission(options: AdmissionOptions): Admission {
       for (const requestId of [...waiting.keys()]) finishJoin(requestId, 'denied');
       denied.clear();
       if (removed.length === 0) return;
-      file.write({ format: 1, lastAddedAt: file.value!.lastAddedAt, devices: [] });
-      for (const device of removed) emit({ type: 'devicesChanged', reason: 'removed', device });
+      takeOff(removed, undefined);
+      for (const device of removed) tellRemoved(device);
     },
   };
 }

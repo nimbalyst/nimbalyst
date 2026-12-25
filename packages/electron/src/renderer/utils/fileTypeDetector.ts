@@ -16,6 +16,7 @@ import {
   MONACO_LANGUAGE_BY_EXTENSION,
   MONACO_TEXT_FILE_EXTENSIONS,
 } from '@nimbalyst/runtime/editors/monacoLanguages';
+import { IMAGE_VIEWER_EXTENSIONS } from '../../shared/imageViewerExtensions';
 
 export { MONACO_LANGUAGE_BY_EXTENSION, MONACO_TEXT_FILE_EXTENSIONS };
 
@@ -41,8 +42,7 @@ function getBasename(filePath: string): string {
  */
 export function isImageFile(filePath: string): boolean {
   const ext = getExtname(filePath).toLowerCase();
-  const imageExtensions = ['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.ico', '.svg', '.webp'];
-  return imageExtensions.includes(ext);
+  return IMAGE_VIEWER_EXTENSIONS.includes(ext);
 }
 
 /**

@@ -239,7 +239,7 @@ export function KeyboardShortcutsDialog({ isOpen, onClose }: KeyboardShortcutsDi
       title: 'Window',
       shortcuts: [
         { label: 'Project menu (focused rail icon)', shortcut: 'Shift+F10' },
-        row('window.workspaceManager'),
+        row('window.commandPalette'),
         row('window.projectQuickOpen'),
         row('window.switchProject'),
         row('window.closeRailProject'),

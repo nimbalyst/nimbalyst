@@ -9,6 +9,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { settingAnchor } from '../settingsControls';
 
 type Mode = 'remote-default' | 'current-branch' | 'custom';
 
@@ -117,7 +118,7 @@ export function ProjectWorktreesPanel({ workspacePath, workspaceName }: ProjectW
         </div>
       )}
 
-      <fieldset className="worktrees-default-base flex flex-col gap-2 border-none p-0 m-0" disabled={saving || !info}>
+      <fieldset {...settingAnchor('project-worktrees.default-base')} className="worktrees-default-base flex flex-col gap-2 border-none p-0 m-0" disabled={saving || !info}>
         <legend className="mb-2 text-[12px] font-semibold uppercase tracking-wider text-[var(--nim-text)]">Default base branch</legend>
 
         <label className={optionClass(mode === 'remote-default')}>

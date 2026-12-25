@@ -119,6 +119,8 @@ function sharedTrackerProvenanceBody(itemId: string): string {
  *
  * Resolution order:
  *   1. the file's declared `trackerId` (exact row id) -- survives a rename,
+ *      and also matches a copy of the file, so a caller that rewrites the
+ *      file must check `isPromotedOriginPath` first,
  *   2. `source_ref` match regardless of `source`.
  */
 export async function findRowForFrontmatterFile(
@@ -157,10 +159,12 @@ export async function findRowForFrontmatterFile(
  * stale local file on the next rescan.
  *
  * `declaredId` is the file's own `trackerId`, and a match on it is decisive.
- * The sync round-trip rewrites the sharer's row from the incoming payload,
- * which carries no file path -- so a promoted row loses `source_ref` once it
- * comes back down from the room. Provenance alone is therefore not a reliable
- * signal; the file pointing AT the row is.
+ * Applying a remote item keeps the `source_ref` an existing row already has,
+ * but not every shared row has one: the payload carries no file path, so a row
+ * INSERTED from the room (a teammate's, or the sharer's on another machine or
+ * after the local row was lost) has none, and neither do rows shared by older
+ * builds. Provenance alone is therefore not a reliable signal; the file
+ * pointing AT the row is.
  */
 export function isPromotedTrackerRow(
   row: { id?: string; source?: string | null; source_ref?: string | null; body_version?: number | string | null } | null,
@@ -169,6 +173,22 @@ export function isPromotedTrackerRow(
   if (!row) return false;
   if (declaredId && row.id === declaredId) return true;
   return row.source === 'native' && typeof row.source_ref === 'string' && row.source_ref.length > 0;
+}
+
+/**
+ * Whether `relativePath` is the recorded origin file of a promoted row, so the
+ * scan may collapse it into a provenance pointer.
+ *
+ * A copied plan keeps the original's `trackerId`, so the declared id alone
+ * does not prove the file is the origin; only the path in `source_ref` does.
+ * A row that records no path, or an origin file that was renamed, is left as
+ * it is: keeping a stale body loses nothing, collapsing a copy loses its text.
+ */
+export function isPromotedOriginPath(
+  row: { source_ref?: string | null } | null,
+  relativePath: string,
+): boolean {
+  return !!row?.source_ref && row.source_ref === relativePath;
 }
 
 /**
@@ -340,10 +360,10 @@ export async function promoteFileBackedTrackerRow(row: TrackerRow): Promise<{ ne
  * The workspace-relative markdown file behind a row, from whichever record of
  * it survives.
  *
- * `source_ref` / `document_path` are the normal answer, but the sync
- * round-trip rewrites a shared row from the room's payload, which carries no
- * file path -- so an item that has been shared for a while has null columns and
- * an `fm:<type>:<path>` id. For those, the id IS the record of the file.
+ * `source_ref` / `document_path` are the normal answer, and sync keeps them on
+ * an existing row. Items shared by older builds, before promotion existed, can
+ * have null columns and an `fm:<type>:<path>` id. For those, the id IS the
+ * record of the file.
  */
 export function fileRelativePathForRow(
   row: { id: string; source_ref?: string | null; document_path?: string | null },
@@ -390,7 +410,7 @@ async function flushTrackerBodyToFile(
  *
  * This also covers items shared BEFORE promotion existed: their id is already
  * the `fm:` id, so the rename is a no-op and the useful work is restoring the
- * provenance columns the round-trip stripped. That is what makes
+ * provenance columns those older rows lack. That is what makes
  * unshare-then-reshare a viable alternative to migrating them.
  *
  * The item's current body is flushed back to the markdown file first: the file
@@ -592,8 +612,8 @@ export async function reconcileFrontmatterShare(
 }
 
 export function getFileBackedPublicationContext(row: TrackerRow): FileBackedPublicationContext | null {
-  // A legacy `fm:` id means the item was shared before promotion existed: the
-  // round-trip stripped its provenance columns, so on `source` alone it reads
+  // A legacy `fm:` id means the item was shared before promotion existed. Such
+  // rows can lack their provenance columns, so on `source` alone one reads
   // as a native item and the unshare guard below would refuse it. The id still
   // names the file, which makes it file-backed and therefore safe to unshare.
   const isLegacyFullDocumentRow = parseFullDocumentTrackerId(row.id) !== null;
@@ -767,11 +787,9 @@ export async function setFileBackedTrackerItemPublished(
  *   6. tombstone the old id so teammates' `fm:` row disappears instead of
  *      lingering as a duplicate.
  *
- * Candidates are selected by ID SHAPE, not by `source`: the sync round-trip
- * rewrites the sharer's row from the incoming payload, which carries no file
- * path, so every already-shared item has long since become
- * `source = 'native'` with a null `source_ref` while keeping its `fm:` id. The
- * backing file is recovered from the id itself.
+ * Candidates are selected by ID SHAPE, not by `source`: items shared by those
+ * older builds can be `source = 'native'` with a null `source_ref` while
+ * keeping their `fm:` id. The backing file is recovered from the id itself.
  *
  * `dryRun` reports the candidate set without touching anything.
  */

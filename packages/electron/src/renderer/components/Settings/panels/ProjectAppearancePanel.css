@@ -11,7 +11,7 @@
 .project-appearance-panel input[type=text] { width: 100px; padding: 8px 10px; background: var(--nim-bg); color: var(--nim-text); border: 1px solid var(--nim-border); border-radius: 6px; }
 .project-appearance-panel input[type=color] { width: 38px; height: 32px; padding: 2px; border: 1px solid var(--nim-border); border-radius: 6px; background: var(--nim-bg); cursor: pointer; }
 .project-appearance-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 13px; margin-bottom: 8px; }
-.project-appearance-controls + label { margin-top: 24px; }
+.project-appearance-image { margin-top: 24px; }
 .project-appearance-panel button { padding: 7px 12px; border: 1px solid var(--nim-border); border-radius: 6px; background: var(--nim-bg-secondary); color: var(--nim-text); font-size: 13px; cursor: pointer; }
 .project-appearance-panel button:hover { background: var(--nim-bg-hover); }
 .project-appearance-panel button:disabled { opacity: .5; cursor: default; }

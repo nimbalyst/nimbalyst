@@ -10,6 +10,7 @@ import {
   setIslandPanelSize,
 } from '../utils/store';
 import { logger } from '../utils/logger';
+import { trackWindowProcessGone } from '../services/analytics/failureTelemetry';
 import { applyDockIcon } from '../utils/dockIcon';
 import { loadTrayGlyphDataUri } from '../tray/trayGlyph';
 import {
@@ -227,6 +228,7 @@ function createIslandWindow(): BrowserWindow {
   // recreates it lazily.
   window.webContents.on('render-process-gone', (_event, details) => {
     if (islandWindow !== window) return;
+    trackWindowProcessGone('menu_bar_island', details);
     logger.main.warn(`[MenuBarIsland] Renderer gone (${details?.reason}); rebuilding on next repaint`);
     stopPolling();
     hover = { hovered: false, outsideSince: 0 };

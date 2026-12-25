@@ -1,7 +1,7 @@
 /**
  * Open a project in the current window's multi-project rail.
  *
- * Shared by the rail's own "+" menu and the Cmd+Shift+P Projects pane so both
+ * Shared by the rail's own "+" menu and the Cmd+P Projects pane so both
  * register the project with main the same way and respect the same cap.
  * Callers show any UI (the cap warning); these helpers only report outcomes.
  */

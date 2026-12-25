@@ -1,4 +1,5 @@
 import React from 'react';
+import { SETTINGS_CONTROLS, settingAnchor, type SettingId } from '../Settings/settingsControls';
 
 /**
  * iOS-style toggle switch for settings panels.
@@ -17,21 +18,26 @@ export function SettingsToggle({
   disabled,
   variant = 'inline',
   testId,
+  settingId,
 }: {
   checked: boolean;
   onChange: (checked: boolean) => void;
-  name: string;
   description?: string;
   disabled?: boolean;
   /** 'inline' for compact rows, 'enable' for the primary provider toggle */
   variant?: 'inline' | 'enable';
   testId?: string;
-}) {
+} & (
+  /** A searchable setting is labelled by its catalog title unless `name` says more. */
+  | { settingId: SettingId; name?: string }
+  | { settingId?: undefined; name: string }
+)) {
+  const label = name ?? (settingId && SETTINGS_CONTROLS[settingId].title);
   if (variant === 'enable') {
     return (
-      <div data-testid={testId} className="provider-enable flex items-center justify-between gap-4 py-4 mb-4 border-b border-[var(--nim-border)]">
+      <div data-testid={testId} {...settingAnchor(settingId)} className="provider-enable flex items-center justify-between gap-4 py-4 mb-4 border-b border-[var(--nim-border)]">
         <div>
-          <span className="provider-enable-label text-sm font-medium text-[var(--nim-text)]">{name}</span>
+          <span className="provider-enable-label text-sm font-medium text-[var(--nim-text)]">{label}</span>
           {description && (
             <p className="text-xs text-[var(--nim-text-muted)] mt-1">{description}</p>
           )}
@@ -42,9 +48,9 @@ export function SettingsToggle({
   }
 
   return (
-    <div data-testid={testId} className="flex items-center justify-between gap-4 py-3">
+    <div data-testid={testId} {...settingAnchor(settingId)} className="flex items-center justify-between gap-4 py-3">
       <div>
-        <span className="text-sm font-medium text-[var(--nim-text)]">{name}</span>
+        <span className="text-sm font-medium text-[var(--nim-text)]">{label}</span>
         {description && (
           <p className="text-xs text-[var(--nim-text-muted)] mt-0.5">{description}</p>
         )}
@@ -71,9 +77,9 @@ export function ToggleSwitch({
         checked={checked}
         onChange={(e) => onChange(e.target.checked)}
         disabled={disabled}
-        className="hidden peer"
+        className="sr-only peer"
       />
-      <span className="absolute cursor-pointer inset-0 rounded-full transition-all bg-[var(--nim-bg-tertiary)] before:absolute before:content-[''] before:h-5 before:w-5 before:left-0.5 before:bottom-0.5 before:rounded-full before:transition-all before:bg-white before:shadow-sm peer-checked:bg-[var(--nim-primary)] peer-checked:before:translate-x-5" />
+      <span className="absolute cursor-pointer inset-0 rounded-full transition-all bg-[var(--nim-bg-tertiary)] before:absolute before:content-[''] before:h-5 before:w-5 before:left-0.5 before:bottom-0.5 before:rounded-full before:transition-all before:bg-white before:shadow-sm peer-checked:bg-[var(--nim-primary)] peer-checked:before:translate-x-5 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--nim-border-focus)]" />
     </label>
   );
 }

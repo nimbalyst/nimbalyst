@@ -124,9 +124,11 @@ export function executeCommand(id: string): boolean {
  * Called when an extension is unloaded.
  */
 export function unregisterExtension(extensionId: string): void {
+  let removed = false;
   for (const [id, cmd] of commands) {
     if (cmd.extensionId === extensionId) {
       commands.delete(id);
+      removed = true;
     }
   }
 
@@ -134,7 +136,7 @@ export function unregisterExtension(extensionId: string): void {
   keybindings.splice(0, keybindings.length,
     ...keybindings.filter(kb => kb.extensionId !== extensionId)
   );
-  if (keybindings.length !== before) {
+  if (removed || keybindings.length !== before) {
     notifyListeners();
   }
 }
@@ -171,7 +173,7 @@ const BUILT_IN_SHORTCUTS = new Set([
   'cmd+[', 'cmd+]', 'cmd+option+right', 'cmd+option+left',
   'cmd+0', 'cmd+plus', 'cmd+-',
   'cmd+alt+i', 'cmd+r', 'cmd+shift+r', 'ctrl+cmd+f',
-  'cmd+p', 'cmd+shift+h', 'cmd+l', 'cmd+shift+l', 'cmd+shift+f',
+  'cmd+p', 'cmd+shift+p', 'cmd+shift+h', 'cmd+l', 'cmd+shift+l', 'cmd+shift+f',
   'cmd+shift+k', 'cmd+alt+w', 'cmd+,', 'cmd+m',
 ]);
 

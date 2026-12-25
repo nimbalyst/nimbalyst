@@ -16,6 +16,7 @@ import { MobilePairingCode } from './MobilePairingCode';
 import { MobilePairingSteps, useSignedInEmail } from './MobilePairingSteps';
 import { resolveMobileAppPageBlocks } from './mobilePairingState';
 import { useMobileProjectSync } from './useMobileProjectSync';
+import { SETTINGS_CONTROLS, settingAnchor, type SettingId } from '../Settings/settingsControls';
 
 type PreventSleepMode = 'off' | 'always' | 'pluggedIn';
 
@@ -152,11 +153,11 @@ function ConnectedBanner({
   );
 }
 
-function SettingRow({ name, description, children }: { name: string; description: string; children: React.ReactNode }) {
+function SettingRow({ settingId, description, children }: { settingId: SettingId; description: string; children: React.ReactNode }) {
   return (
-    <div className="mobile-app-setting-row flex items-center justify-between gap-4">
+    <div {...settingAnchor(settingId)} className="mobile-app-setting-row flex items-center justify-between gap-4">
       <div className="min-w-0">
-        <div className="text-[13px] font-medium text-nim">{name}</div>
+        <div className="text-[13px] font-medium text-nim">{SETTINGS_CONTROLS[settingId].title}</div>
         <div className="mt-0.5 text-[11px] text-nim-muted">{description}</div>
       </div>
       {children}
@@ -292,7 +293,7 @@ function MobileAppPageContent({ workspacePath }: { workspacePath?: string | null
       )}
 
       {blocks.management && (
-        <section className="mobile-app-projects-section mb-6">
+        <section {...settingAnchor('mobile-app.projects')} className="mobile-app-projects-section mb-6">
           <div className="mb-2.5 flex items-center justify-between">
             <h4 className="m-0 text-[15px] font-semibold text-nim">Projects on your phone</h4>
             {sync.mode === 'selected' && (
@@ -310,7 +311,7 @@ function MobileAppPageContent({ workspacePath }: { workspacePath?: string | null
         {blocks.keepAwake && (
           <div>
             <SettingRow
-              name="Keep this computer awake"
+              settingId="mobile-app.keep-awake"
               description="So prompts from your phone get through. The display can still turn off."
             >
               <select
@@ -334,7 +335,7 @@ function MobileAppPageContent({ workspacePath }: { workspacePath?: string | null
         )}
         {blocks.pushDelay && (
           <SettingRow
-            name="Push notification delay"
+            settingId="mobile-app.push-delay"
             description="How long this computer is idle before notifications go to your phone."
           >
             <select
@@ -362,7 +363,7 @@ function MobileAppPageContent({ workspacePath }: { workspacePath?: string | null
       )}
 
       {blocks.devices && (
-        <section className="mobile-app-devices-section mt-6 mb-6">
+        <section {...settingAnchor('mobile-app.devices')} className="mobile-app-devices-section mt-6 mb-6">
           <DeviceInventoryPanel
             key={inventoryGeneration}
             enabled={syncEnabled}

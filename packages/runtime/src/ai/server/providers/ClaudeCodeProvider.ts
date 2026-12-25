@@ -1834,7 +1834,8 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
                   break;
                 }
 
-                yield { type: 'error', error: errorMessage };
+                // A user chunk here is a slash command's stderr, not a failed turn.
+                yield { type: 'error', error: errorMessage, ...(errorChunk?.type === 'user' && { isCommandStderr: true }) };
                 break;
               }
 

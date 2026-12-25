@@ -4,6 +4,7 @@ import { SettingsToggle } from '../SettingsToggle';
 import { AlphaBadge, SETTINGS_ALPHA_TOOLTIP } from '../../common/AlphaBadge';
 import type { OpenCodeFileConfig } from '@nimbalyst/runtime/ai/server';
 import { OpenCodeModelsSection } from './OpenCodeModelsSection';
+import { settingAnchor } from '../../Settings/settingsControls';
 
 interface OpenCodePanelProps {
   config: ProviderConfig;
@@ -280,7 +281,7 @@ export function OpenCodePanel({
 
       <SettingsToggle
         variant="enable"
-        name="Enable OpenCode"
+        settingId="opencode.enabled"
         checked={config.enabled || false}
         onChange={onToggle}
       />
@@ -296,7 +297,7 @@ export function OpenCodePanel({
             onSetVisibilityForModels={onSetVisibilityForModels}
           />
 
-          <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)]">
+          <div {...settingAnchor('opencode.lm-studio')} className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)]">
             <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">LM Studio integration</h4>
             <p className="text-[13px] text-[var(--nim-text-muted)] mb-3 leading-relaxed">
               Point at a running LM Studio server and Nimbalyst will query <code className="text-[var(--nim-code-text)] bg-[var(--nim-code-bg)] px-1 rounded">/v1/models</code>,
@@ -348,7 +349,7 @@ export function OpenCodePanel({
             <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">Updates</h4>
             <SettingsToggle
               variant="enable"
-              name="Disable OpenCode auto-update"
+              settingId="opencode.auto-update"
               checked={autoUpdateOptedOut}
               onChange={(checked) => handleAutoUpdateToggle(!checked)}
             />
@@ -358,7 +359,7 @@ export function OpenCodePanel({
             </p>
           </div>
 
-          <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
+          <div {...settingAnchor('opencode.api')} className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
             <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">API Configuration <span className="text-xs font-normal text-[var(--nim-text-muted)]">(optional)</span></h4>
             <p className="text-[13px] text-[var(--nim-text-muted)] mb-3 leading-relaxed">
               OpenCode reads provider API keys from its own config and from environment variables.

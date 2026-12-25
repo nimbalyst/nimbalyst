@@ -10,7 +10,7 @@ import { promisify } from 'util';
 import { createGit } from './gitClient';
 import {AnalyticsService} from "./analytics/AnalyticsService.ts";
 import { getAppSetting } from '../utils/store';
-import { findExecutableInWindowsPath } from './WindowsPathResolver';
+import { findExecutableInWindowsPath, refreshWindowsRegistryPath } from './WindowsPathResolver';
 import { getEnhancedPath } from './shellEnvironment';
 
 const execAsync = promisify(exec);
@@ -528,6 +528,10 @@ export class CLIManager {
         claudeDesktopVersion: claudeDesktopVersion ?? undefined // Include this for UI display
       };
     }
+
+    // An external installer may just have changed PATH. Wait for the shared,
+    // rate-limited registry read before probing executable locations.
+    if (process.platform === 'win32') await refreshWindowsRegistryPath('cli-check');
 
     // Special handling for openai-codex - check common installation paths
     if (tool === 'openai-codex') {

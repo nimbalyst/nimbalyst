@@ -6,6 +6,7 @@
  */
 import type { ExtensionPermissionId, OwnedSessionSettledEvent } from '@nimbalyst/extension-sdk';
 import { logger } from '../utils/logger';
+import { trackExtensionStartFailed } from '../services/analytics/failureTelemetry';
 import { sameWorkspaceIdentity } from '../utils/workspaceIdentity';
 import { setOwnedSessionEventSink } from '../services/extensionSessions/extensionSessionsService';
 import { SESSIONS_SETTLED_EVENT, type HostToBackendMessage } from './extensionBackendRpc';
@@ -26,7 +27,7 @@ export interface LiveBackendModule {
 export interface ExtensionHostWiringDeps {
   listModules: () => Iterable<LiveBackendModule>;
   onStateChanged: (
-    listener: (handle: { extensionId: string; moduleId: string; workspacePath: string; state: { status: string } }) => void
+    listener: (handle: { extensionId: string; moduleId: string; workspacePath: string; state: { status: string; error?: unknown; exitCode?: number | null } }) => void
   ) => void;
 }
 
@@ -79,7 +80,20 @@ export function installExtensionHostWiring(deps: ExtensionHostWiringDeps): void 
   registerBackendPanelBadgeHandlers();
   // A module that is gone can no longer keep its badge current, and nothing is
   // left to supervise the commands it started.
+  const cameUp = new Set<string>();
   deps.onStateChanged((handle) => {
+    const key = JSON.stringify([handle.workspacePath, handle.extensionId, handle.moduleId]);
+    if (handle.state.status === 'running') cameUp.add(key);
+    if (handle.state.status === 'crashed') {
+      trackExtensionStartFailed({
+        extensionId: handle.extensionId,
+        runtime: 'backend',
+        phase: cameUp.has(key) ? 'running' : 'start',
+        error: handle.state.error,
+        exitCode: handle.state.exitCode,
+      });
+    }
+    if (handle.state.status === 'starting' || TERMINAL_STATES.has(handle.state.status)) cameUp.delete(key);
     if (TERMINAL_STATES.has(handle.state.status)) {
       clearBackendPanelGutterBadgesForModule(handle.extensionId, handle.moduleId, handle.workspacePath);
       void stopBackendTerminalsForModule(handle.extensionId, handle.moduleId, handle.workspacePath).catch((err) =>

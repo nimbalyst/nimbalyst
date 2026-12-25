@@ -141,6 +141,20 @@ describe('invokeWindowMenuItem', () => {
     expect(window.webContents.copy).toHaveBeenCalledTimes(1);
   });
 
+  it('performs the role even though a real Electron role item also has a click', () => {
+    // Electron gives every MenuItem a `click`; for a role item on macOS it does
+    // nothing, because the system menu performs the role natively.
+    const click = vi.fn();
+    getApplicationMenu.mockReturnValue({
+      items: [{ label: 'Edit', submenu: { items: [{ label: 'Copy', role: 'copy', click }] } }],
+    });
+    const window = makeWindow();
+
+    expect(invokeWindowMenuItem('0.0', 0, window as never)).toEqual({ invoked: true });
+    expect(window.webContents.copy).toHaveBeenCalledTimes(1);
+    expect(click).not.toHaveBeenCalled();
+  });
+
   it('normalizes role casing (selectAll) and falls back to the focused window', () => {
     getApplicationMenu.mockReturnValue({
       items: [{ label: 'Window', submenu: { items: [{ label: 'Minimize', role: 'minimize' }] } }],

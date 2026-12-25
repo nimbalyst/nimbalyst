@@ -128,7 +128,6 @@ import {
   bucketResponseTime,
   bucketChunkCount,
   bucketContentLength,
-  categorizeAIError,
   attachMentionedFiles,
   tagFileBeforeEdit,
   detectConfiguredAIProvider,
@@ -141,6 +140,8 @@ import { installScopedProviderListener } from './providerListenerRegistry';
 import { shouldSettleUnterminatedTurn } from './sessionSettlePolicy';
 import { captureTutorialMilestone } from '../tutorial/tutorialAnalytics';
 import { trackSendBlocked } from '../analytics/sendWallAnalytics';
+import { trackMcpServerStartFailed, trackProviderStartFailed } from '../analytics/failureTelemetry';
+import { classifyFailure } from '../../../shared/analytics/failureCause';
 import { addNimAssetRoot } from '../../protocols/nimAssetProtocol';
 import { registerSessionWorktreeAssetRoot } from '../../protocols/nimAssetWorktreeRoots';
 import type Store from 'electron-store';
@@ -889,6 +890,8 @@ export class MessageStreamingHandler {
           console.error('[CLAUDE-CODE-SERVICE] Init config was:', reinitConfig);
         }
 
+        trackProviderStartFailed(session.provider, 'initialize', initError);
+
         // Add provider initialization error as an assistant message in the conversation
         // This provides better UX than showing a generic "Failed to load session" error
         const errorMessage: Message = {
@@ -1061,10 +1064,14 @@ export class MessageStreamingHandler {
     const onMcpServerStatusChanged = (data: {
       sessionId?: string;
       servers?: unknown[];
+      changes?: Array<{ name: string; status: string; scope?: string; error?: string }>;
       lastCheckedAt?: number | null;
       configuredNames?: string[] | null;
       withheldNames?: string[] | null;
     }) => {
+      for (const server of data?.changes ?? []) {
+        if (server.status === 'failed') trackMcpServerStartFailed(session.provider, server);
+      }
       const mcpSessionId = data?.sessionId || session.id;
       safeSend(event, 'ai:mcp-status:changed', {
         ...buildMcpSessionStatusSnapshot({
@@ -2452,6 +2459,8 @@ export class MessageStreamingHandler {
             }
             console.error(`${logPrefix} Provider error:`, chunk.error || 'Unknown error');
 
+            const failure = classifyFailure(chunk.error, chunk);
+
             // Track stream interruption due to error. errorCategory lets us
             // split resume_mismatch / stream_closed / auth / ... instead of
             // lumping every Claude Code failure into a single bucket.
@@ -2459,7 +2468,10 @@ export class MessageStreamingHandler {
               provider: session.provider,
               chunksReceived: chunkCount,
               reason: 'error',
-              errorCategory: categorizeAIError(chunk.error),
+              errorCategory: failure.cause,
+              ...(failure.httpStatus !== undefined && { httpStatus: failure.httpStatus }),
+              // An error after text is often a turn that still answered.
+              hadOutput: textChunks > 0,
             });
 
             // Detect Bedrock tool search error even if runtime didn't flag it
@@ -3098,9 +3110,11 @@ export class MessageStreamingHandler {
 
       // Track AI request failure (only if we have session info)
       if (session) {
+        const failure = classifyFailure(error);
         this.svc.analytics.sendEvent('ai_request_failed', {
           provider: session.provider,
-          errorType: categorizeAIError(error),
+          errorType: failure.cause,
+          ...(failure.httpStatus !== undefined && { httpStatus: failure.httpStatus }),
           retryAttempt: 0  // We don't currently track retry attempts
         });
 

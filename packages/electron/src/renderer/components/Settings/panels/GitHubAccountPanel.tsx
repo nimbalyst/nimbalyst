@@ -14,6 +14,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import type { SettingsScope } from '../SettingsView';
 import { getPullRequestService } from '../../../services/RendererPullRequestService';
+import { settingAnchor } from '../settingsControls';
 
 interface GitHubAccountPanelProps {
   scope: SettingsScope;
@@ -110,7 +111,7 @@ export function GitHubAccountPanel({ scope, workspacePath }: GitHubAccountPanelP
           </div>
         </div>
       ) : (
-        <div className="provider-panel-section py-2">
+        <div {...settingAnchor(isProject ? 'project-github.account' : undefined)} className="provider-panel-section py-2">
           <label className="block text-[13px] font-medium text-[var(--nim-text)] mb-2">
             {isProject ? 'Account for this project' : 'Default account'}
           </label>

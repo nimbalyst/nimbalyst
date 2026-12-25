@@ -309,6 +309,20 @@ describe('database table attribution', () => {
     ).toBe('ai_sessions');
   });
 
+  // ToolCallMatcher's whole-session read reported as `unknown` this way.
+  it('does not mistake FROM inside EXTRACT or IS DISTINCT FROM for a table', () => {
+    expect(
+      extractDatabaseTableName(
+        'SELECT id, content, EXTRACT(EPOCH FROM created_at) * 1000 AS ms FROM ai_agent_messages WHERE session_id = $1',
+      ),
+    ).toBe('ai_agent_messages');
+    expect(
+      extractDatabaseTableName(
+        'SELECT (status IS DISTINCT FROM $1) AS changed FROM ai_sessions',
+      ),
+    ).toBe('ai_sessions');
+  });
+
   it('handles schema-qualified and quoted core table names', () => {
     expect(
       extractDatabaseTableName(

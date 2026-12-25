@@ -118,6 +118,26 @@ describe('ai:cancelRequest (#1744)', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
+  // Most provider instances have no `providerType`, so reading it off the
+  // instance reported cancels as `unknown`.
+  it('reports the session provider on a cancel', async () => {
+    const sendEvent = vi.fn();
+    mocks.session = { id: 's1', provider: 'openai-codex' };
+    const { providerType } = mocks.provider;
+    delete (mocks.provider as { providerType?: string }).providerType;
+    try {
+      registerTurnControlHandlers({
+        analytics: { sendEvent }, sessionsProcessingQueue: new Set(),
+        publishQueueStateToSync: vi.fn(async () => {}), forceSessionIdleOnCancel: vi.fn(async () => {}),
+      } as unknown as AIServiceContext);
+      await mocks.handlers.get('ai:cancelRequest')!({}, 's1');
+    } finally {
+      mocks.provider.providerType = providerType;
+    }
+    expect(sendEvent).toHaveBeenCalledWith('cancel_ai_request', { provider: 'openai-codex' });
+    expect(sendEvent).toHaveBeenCalledWith('ai_stream_interrupted', expect.objectContaining({ provider: 'openai-codex' }));
+  });
+
   it('cancels running and queued app calls across async Stop and preserves earlier app records', async () => {
     const provider = new ClaudeCodeProvider();
     mocks.provider.abort.mockImplementationOnce(() => provider.abort());

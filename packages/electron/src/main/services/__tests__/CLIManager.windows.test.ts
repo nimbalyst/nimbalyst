@@ -8,6 +8,7 @@ const {
   safeHandleMock,
   findExecutableInWindowsPathMock,
   getEnhancedWindowsPathMock,
+  refreshWindowsRegistryPathMock,
   simpleGitMock,
 } = vi.hoisted(() => ({
   execSyncMock: vi.fn(),
@@ -18,6 +19,7 @@ const {
   safeHandleMock: vi.fn(),
   findExecutableInWindowsPathMock: vi.fn(),
   getEnhancedWindowsPathMock: vi.fn(),
+  refreshWindowsRegistryPathMock: vi.fn(),
   simpleGitMock: vi.fn(),
 }));
 
@@ -37,6 +39,7 @@ vi.mock('child_process', () => ({
 vi.mock('../WindowsPathResolver', () => ({
   findExecutableInWindowsPath: findExecutableInWindowsPathMock,
   getEnhancedWindowsPath: getEnhancedWindowsPathMock,
+  refreshWindowsRegistryPath: refreshWindowsRegistryPathMock,
 }));
 
 vi.mock('../../utils/ipcRegistry', () => ({
@@ -128,7 +131,13 @@ describe('CLIManager on Windows', () => {
     });
 
     const manager = new CLIManager();
-    const result = await manager.checkInstallation('openai-codex');
+    let ready!: () => void;
+    refreshWindowsRegistryPathMock.mockReturnValueOnce(new Promise<void>(resolve => { ready = resolve; }));
+    const checking = manager.checkInstallation('openai-codex');
+    expect(refreshWindowsRegistryPathMock).toHaveBeenCalledWith('cli-check');
+    expect(getEnhancedWindowsPathMock).not.toHaveBeenCalled();
+    ready();
+    const result = await checking;
 
     expect(result).toEqual({
       installed: true,

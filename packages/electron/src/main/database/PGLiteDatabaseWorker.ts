@@ -291,10 +291,17 @@ export class PGLiteDatabaseWorker {
   }
 
   /**
-   * Delete the database directory for a fresh start
+   * Delete the database directory for a fresh start.
+   *
+   * Uses the same root the worker opened (`resolveDatabaseUserDataPath()`),
+   * so an override such as `NIMBALYST_USER_DATA_PATH` removes the database
+   * that failed, not the one under Electron's userData.
+   *
+   * Returns:
+   *     Promise<void>: resolves once the directory is gone or was absent.
    */
   private async deleteDatabaseDirectory(): Promise<void> {
-    const dataDir = path.join(app.getPath('userData'), 'pglite-db');
+    const dataDir = path.join(resolveDatabaseUserDataPath(), 'pglite-db');
     if (fs.existsSync(dataDir)) {
       fs.rmSync(dataDir, { recursive: true, force: true });
       logger.main.info('[PGLite Worker] Deleted database directory');

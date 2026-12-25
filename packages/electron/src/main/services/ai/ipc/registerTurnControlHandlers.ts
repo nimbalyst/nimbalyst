@@ -259,12 +259,9 @@ async function runSessionStop(
   const provider = ProviderFactory.getProvider(session.provider as AIProviderType, sessionId);
   // console.log(`[AIService] Provider lookup result: ${provider ? 'found' : 'NOT FOUND'}`);
   if (provider) {
-    // Get provider type
-    const providerType = (provider as any).providerType || 'unknown';
-
     // Track stream interruption
     ctx.analytics.sendEvent('ai_stream_interrupted', {
-      provider: providerType,
+      provider: session.provider,
       chunksReceived: chunksReceived || 0,
       reason: 'user_cancel'
     });
@@ -301,7 +298,7 @@ async function runSessionStop(
 
     provider.abort();
     // console.log(`[AIService] Cancelled request for session ${sessionId}`);
-    ctx.analytics.sendEvent('cancel_ai_request', {provider: providerType})
+    ctx.analytics.sendEvent('cancel_ai_request', { provider: session.provider });
     await ctx.forceSessionIdleOnCancel(sessionId);
     return { success: true, stoppedPromptIds };
   }

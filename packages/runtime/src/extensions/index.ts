@@ -78,6 +78,7 @@ export {
   shouldDeferExtensionBundle,
   setEnabledStateProvider,
   setConfigurationServiceProvider,
+  setExtensionLoadFailureReporter,
 } from './ExtensionLoader';
 export type { ConfigurationServiceProvider } from './ExtensionLoader';
 

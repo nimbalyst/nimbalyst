@@ -13,12 +13,14 @@ import { settingAtom } from '../../store/atoms/settingAtomFamily';
 import { ALPHA_FEATURES, type AlphaFeatureTag } from '../../../shared/alphaFeatures';
 import { AlphaBadge, SETTINGS_ALPHA_TOOLTIP } from '../common/AlphaBadge';
 import { SettingsToggle } from '../GlobalSettings/SettingsToggle';
+import { SETTINGS_CONTROLS, settingAnchor, type SettingId } from './settingsControls';
+import { BUSY_SEND_OPTIONS, CHILD_REPORTING_OPTIONS, setUsageLimitAutoResume } from './settingsEdits';
 
-const AGENT_FEATURE_TAGS: AlphaFeatureTag[] = [
+const AGENT_FEATURE_TAGS = [
   'super-loops',
   'blitz',
   'meta-agent',
-];
+] as const satisfies readonly AlphaFeatureTag[];
 
 interface WorkflowSourceSettings {
   workspaceClaudeCompatibilityEnabled: boolean;
@@ -39,13 +41,13 @@ type AttachmentStagingMode = 'temp' | 'workspace' | 'custom';
  * half-typed value never reaches main. Anything below 1 reverts (#1931, #2102).
  */
 function SpawnLimitInput({
-  label,
+  settingId,
   description,
   value,
   onCommit,
   testId,
 }: {
-  label: string;
+  settingId: SettingId;
   description: string;
   value: number;
   onCommit: (value: number) => void;
@@ -62,9 +64,9 @@ function SpawnLimitInput({
     }
   };
   return (
-    <div className="agent-spawn-limit flex items-start justify-between gap-4 py-3">
+    <div {...settingAnchor(settingId)} className="agent-spawn-limit flex items-start justify-between gap-4 py-3">
       <div className="flex-1 min-w-0">
-        <div className="text-sm font-medium text-[var(--nim-text)] leading-tight">{label}</div>
+        <div className="text-sm font-medium text-[var(--nim-text)] leading-tight">{SETTINGS_CONTROLS[settingId].title}</div>
         <div className="text-xs text-[var(--nim-text-muted)] leading-snug mt-0.5">{description}</div>
       </div>
       <input
@@ -311,19 +313,18 @@ export function AgentFeaturesPanel() {
             setAutoCommitEnabled(checked);
             track('auto_commit_toggled', { enabled: checked });
           }}
-          name="Auto-approve Commits"
+          settingId="agent-features.auto-commit"
           description="Automatically approve when Claude proposes git commits."
         />
 
         <SettingsToggle
           checked={usageLimitAutoResumeEnabled}
           onChange={(checked) => {
-            // Through main, not the atom: turning it off also cancels pending resumes.
-            window.electronAPI.invoke('wakeup:set-usage-limit-auto-resume', checked).catch((error: unknown) => {
+            setUsageLimitAutoResume(checked).catch((error: unknown) => {
               console.error('[AgentFeaturesPanel] Failed to set usage-limit auto-resume:', error);
             });
           }}
-          name="Resume after usage limits reset"
+          settingId="agent-features.usage-limit-resume"
           description="When a Claude usage limit stops a session, continue it automatically once the limit resets."
           testId="usage-limit-auto-resume-toggle"
         />
@@ -331,7 +332,7 @@ export function AgentFeaturesPanel() {
         <SettingsToggle
           checked={externalSessionFollowEnabled}
           onChange={setExternalSessionFollowEnabled}
-          name="Follow external agent sessions"
+          settingId="agent-features.follow-external"
           description="Automatically follow Claude Code and Codex CLI sessions in open workspaces and their worktrees only. Off by default."
           testId="external-session-follow-setting"
         />
@@ -339,7 +340,7 @@ export function AgentFeaturesPanel() {
         <SettingsToggle
           checked={showMcpSessionStatus}
           onChange={(checked) => setShowMcpSessionStatus(checked)}
-          name="Show MCP Server Status"
+          settingId="agent-features.mcp-status"
           description="Show a chip in the session header listing this session's MCP servers, which are connected, and which never reached it."
           testId="show-mcp-session-status-toggle"
         />
@@ -347,7 +348,7 @@ export function AgentFeaturesPanel() {
         <SettingsToggle
           checked={promptSuggestionsEnabled}
           onChange={(checked) => setPromptSuggestionsEnabled(checked)}
-          name="Suggest next prompt"
+          settingId="agent-features.prompt-suggestions"
           description="After a Claude Code turn you started, show a predicted next prompt in the input. Press Tab to fill it in, then Enter to send. Each suggestion is one extra model call that reuses the conversation cache."
           testId="prompt-suggestions-toggle"
         />
@@ -355,12 +356,12 @@ export function AgentFeaturesPanel() {
         <SettingsToggle
           checked={claudeInChromeEnabled}
           onChange={(checked) => setClaudeInChromeEnabled(checked)}
-          name="Claude in Chrome"
+          settingId="agent-features.claude-in-chrome"
           description="Let Claude Code sessions control your Chrome browser through the Claude in Chrome extension. Requires the extension to be installed and signed in. Applies to new sessions; existing sessions pick it up on their next message."
           testId="claude-in-chrome-toggle"
         />
 
-        <div className="agent-busy-send-behavior flex items-start justify-between gap-4 py-3">
+        <div {...settingAnchor('agent-features.busy-send')} className="agent-busy-send-behavior flex items-start justify-between gap-4 py-3">
           <div className="flex-1 min-w-0">
             <div className="text-sm font-medium text-[var(--nim-text)] leading-tight">
               Sending while the agent is working
@@ -375,13 +376,11 @@ export function AgentFeaturesPanel() {
             className="py-1.5 px-3 rounded-md text-sm bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)]"
             data-testid="busy-send-behavior-select"
           >
-            <option value="queue">Queue for after the turn</option>
-            <option value="interrupt">Interrupt and send</option>
-            <option value="steer">Send into the running turn</option>
+            {BUSY_SEND_OPTIONS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
           </select>
         </div>
 
-        <div className="agent-preferred-language flex items-start justify-between gap-4 py-3">
+        <div {...settingAnchor('agent-features.preferred-language')} className="agent-preferred-language flex items-start justify-between gap-4 py-3">
           <div className="flex-1 min-w-0">
             <div className="text-sm font-medium text-[var(--nim-text)] leading-tight">
               Preferred Agent Language
@@ -401,7 +400,7 @@ export function AgentFeaturesPanel() {
         </div>
 
         <SpawnLimitInput
-          label="Max concurrent child sessions"
+          settingId="agent-features.max-concurrent-children"
           description="How many sessions one agent can have running at once through spawn_session or create_session. Default 4."
           value={maxConcurrentChildSessions}
           onCommit={setMaxConcurrentChildSessions}
@@ -409,14 +408,14 @@ export function AgentFeaturesPanel() {
         />
 
         <SpawnLimitInput
-          label="Max child sessions per agent"
+          settingId="agent-features.max-lifetime-children"
           description="How many sessions one agent can create in total. Archived child sessions do not count. Default 50."
           value={maxLifetimeChildSessions}
           onCommit={setMaxLifetimeChildSessions}
           testId="max-lifetime-child-sessions-input"
         />
 
-        <div className="agent-child-reporting-mode flex items-start justify-between gap-4 py-3">
+        <div {...settingAnchor('agent-features.child-reporting')} className="agent-child-reporting-mode flex items-start justify-between gap-4 py-3">
           <div className="flex-1 min-w-0">
             <label htmlFor="child-reporting-mode" className="block text-sm font-medium text-[var(--nim-text)] leading-tight">
               Child Session Reporting
@@ -433,12 +432,12 @@ export function AgentFeaturesPanel() {
             className="py-1.5 px-3 rounded-md text-sm bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)]"
             data-testid="child-reporting-mode-select"
           >
-            <option value="automatic">Automatic</option>
-            <option value="manual">Manual</option>
+            {CHILD_REPORTING_OPTIONS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
           </select>
         </div>
 
         <div
+          {...settingAnchor('agent-features.attachment-staging')}
           className="attachment-staging-settings mt-3 rounded border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] p-3"
           data-testid="attachment-staging-settings"
         >
@@ -522,7 +521,7 @@ export function AgentFeaturesPanel() {
           </p>
         </div>
 
-        <div className="claude-api-upstream mb-4 rounded border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] p-3">
+        <div {...settingAnchor('agent-features.api-upstream')} className="claude-api-upstream mb-4 rounded border border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] p-3">
           <h5 className="text-sm font-semibold mb-1.5 text-[var(--nim-text)]">
             Custom Claude API upstream
           </h5>
@@ -571,28 +570,28 @@ export function AgentFeaturesPanel() {
               checked={workflowSourceSettings.workspaceClaudeCompatibilityEnabled}
               onChange={(checked) => handleWorkflowSourceToggle('workspaceClaudeCompatibilityEnabled', checked)}
               disabled={workflowSettingsLoading}
-              name="Workspace Claude compatibility"
+              settingId="agent-features.workflows-claude-compat"
               description="Import project and user .claude commands and skills into the shared workflow registry."
             />
             <SettingsToggle
               checked={workflowSourceSettings.includeProjectClaudeSources}
               onChange={(checked) => handleWorkflowSourceToggle('includeProjectClaudeSources', checked)}
               disabled={workflowSettingsLoading || !workflowSourceSettings.workspaceClaudeCompatibilityEnabled}
-              name="Project .claude sources"
+              settingId="agent-features.workflows-project"
               description="Include .claude/commands and .claude/skills from the current workspace."
             />
             <SettingsToggle
               checked={workflowSourceSettings.includeUserClaudeSources}
               onChange={(checked) => handleWorkflowSourceToggle('includeUserClaudeSources', checked)}
               disabled={workflowSettingsLoading || !workflowSourceSettings.workspaceClaudeCompatibilityEnabled}
-              name="User .claude sources"
+              settingId="agent-features.workflows-user"
               description="Include ~/.claude commands and skills when you want user-level compatibility in the picker and exports."
             />
             <SettingsToggle
               checked={workflowSourceSettings.extensionWorkflowsEnabled}
               onChange={(checked) => handleWorkflowSourceToggle('extensionWorkflowsEnabled', checked)}
               disabled={workflowSettingsLoading}
-              name="Extension workflows"
+              settingId="agent-features.workflows-extensions"
               description="Load provider-neutral agentWorkflows contributions and legacy Claude plugin workflows from enabled extensions."
             />
           </div>
@@ -602,14 +601,14 @@ export function AgentFeaturesPanel() {
               checked={workflowExportSettings.codexEnabled}
               onChange={(checked) => handleWorkflowExportToggle('codexEnabled', checked)}
               disabled={workflowSettingsLoading}
-              name="Codex generated skills"
+              settingId="agent-features.export-codex"
               description="Export registry workflows into .agents/skills/.nimbalyst-generated before Codex turns."
             />
             <SettingsToggle
               checked={workflowExportSettings.claudeGeneratedExtensionWorkflowsEnabled}
               onChange={(checked) => handleWorkflowExportToggle('claudeGeneratedExtensionWorkflowsEnabled', checked)}
               disabled={workflowSettingsLoading}
-              name="Claude generated extension workflows"
+              settingId="agent-features.export-claude"
               description="Generate Claude plugin shims for extension agentWorkflows under .claude/plugins/.nimbalyst-generated."
             />
           </div>
@@ -620,7 +619,7 @@ export function AgentFeaturesPanel() {
             key={feature.tag}
             checked={alphaFeatures[feature.tag] ?? false}
             onChange={(checked) => handleAlphaToggle(feature.tag, checked)}
-            name={feature.name}
+            settingId={`agent-features.${feature.tag as (typeof AGENT_FEATURE_TAGS)[number]}`}
             description={feature.description}
           />
         ))}
@@ -628,14 +627,14 @@ export function AgentFeaturesPanel() {
         <SettingsToggle
           checked={chatShowToolCalls}
           onChange={(checked) => updateAIDebugSettings({ chatShowToolCalls: checked })}
-          name="Show Tool Calls in Chat"
+          settingId="agent-features.chat-tool-calls"
           description="Display tool call rows in the AI chat view. Turn off to hide tool activity and see only the conversational messages."
         />
 
         <SettingsToggle
           checked={chatShowMessageTimes}
           onChange={setChatShowMessageTimes}
-          name="Show Time on Every Message"
+          settingId="agent-features.message-times"
           description="Show each message's time in the right margin of the AI chat view, not only on the first message of a group."
         />
       </div>
@@ -650,14 +649,14 @@ export function AgentFeaturesPanel() {
           <SettingsToggle
             checked={showToolCalls}
             onChange={(checked) => updateAIDebugSettings({ showToolCalls: checked })}
-            name="Show All Tool Calls"
+            settingId="agent-features.all-tool-calls"
             description="Display all MCP tool calls in the AI chat sidebar, including Edit/applyDiff calls."
           />
 
           <SettingsToggle
             checked={aiDebugLogging}
             onChange={(checked) => updateAIDebugSettings({ aiDebugLogging: checked })}
-            name="AI Debug Logging"
+            settingId="agent-features.debug-logging"
             description="Capture detailed logs of all AI editing operations including LLM requests/responses."
           />
 

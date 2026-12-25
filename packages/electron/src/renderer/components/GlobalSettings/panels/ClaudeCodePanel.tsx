@@ -8,6 +8,7 @@ import { SettingsToggle, ToggleSwitch } from '../SettingsToggle';
 import { AlphaBadge, SETTINGS_ALPHA_TOOLTIP } from '../../common/AlphaBadge';
 import { errorNotificationService } from '../../../services/ErrorNotificationService';
 import { AvailableModelsSection, type ModelEffortDefaultsProps } from './AvailableModelsSection';
+import { settingAnchor } from '../../Settings/settingsControls';
 
 /** Props for the sibling Claude Code CLI subsection. */
 interface ClaudeCliBundle {
@@ -328,7 +329,7 @@ export function ClaudeCodePanel({
 
       <SettingsToggle
         variant="enable"
-        name="Enable Claude Agent"
+        settingId="claude-code.enabled"
         checked={config.enabled || false}
         onChange={(checked) => {
           // console.log('[ClaudeCodePanel] Toggle changed to:', checked);
@@ -339,7 +340,7 @@ export function ClaudeCodePanel({
       {/* Usage Indicator Toggle */}
       <SettingsToggle
         variant="enable"
-        name="Show Usage Indicator"
+        settingId="claude-code.usage-indicator"
         description="Display API usage limits in the navigation gutter"
         checked={usageIndicatorEnabled}
         onChange={setUsageIndicatorEnabled}
@@ -347,7 +348,7 @@ export function ClaudeCodePanel({
       />
 
       {/* Custom Claude Installation */}
-      <div className="provider-enable flex flex-col gap-2 py-4 mb-4 border-b border-[var(--nim-border)]">
+      <div {...settingAnchor('claude-code.custom-path')} className="provider-enable flex flex-col gap-2 py-4 mb-4 border-b border-[var(--nim-border)]">
         <div>
           <span className="provider-enable-label text-sm font-medium text-[var(--nim-text)]">Custom Claude Installation</span>
           <p className="text-xs text-[var(--nim-text-muted)] mt-1">
@@ -394,7 +395,7 @@ export function ClaudeCodePanel({
       {/* Plan Tracking Toggle */}
       <SettingsToggle
         variant="enable"
-        name="Plan Tracking"
+        settingId="claude-code.plan-tracking"
         description="Save plans to nimbalyst-local/plans/ with tracking frontmatter. When disabled, plans use Claude Code's default behavior."
         checked={planTrackingEnabled}
         onChange={handleSetPlanTrackingEnabled}
@@ -403,7 +404,7 @@ export function ClaudeCodePanel({
       {/* Agent Teams Toggle (Experimental) */}
       <SettingsToggle
         variant="enable"
-        name="Agent Teams (Experimental)"
+        settingId="claude-code.agent-teams"
         description="Allow Claude to coordinate multiple agents working together as a team. Uses more tokens but enables parallel work."
         checked={agentTeamsEnabled}
         onChange={handleToggleAgentTeams}
@@ -416,7 +417,7 @@ export function ClaudeCodePanel({
 
       {config.enabled && (
         <>
-          <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
+          <div {...settingAnchor('claude-code.auth')} className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
             <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">Authentication</h4>
             <div className="api-key-section mt-4">
               {/* Authentication Method Selector */}
@@ -554,6 +555,7 @@ export function ClaudeCodePanel({
           </div>
 
           <AvailableModelsSection
+            settingId="claude-code.models"
             models={availableModels}
             hiddenModels={config.hiddenModels || []}
             loading={loading}
@@ -579,7 +581,7 @@ export function ClaudeCodePanel({
               from believing they're setting a per-project value when they're really
               changing global state. See issue #185. */}
           {scope === 'user' && (
-          <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
+          <div {...settingAnchor('claude-code.env')} className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
             <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">Environment Variables</h4>
             <p className="text-xs leading-relaxed text-[var(--nim-text-muted)] mb-3">
               Configure environment variables that will be set for all Claude Code sessions.
@@ -717,13 +719,14 @@ export function ClaudeCodePanel({
 
         <SettingsToggle
           variant="enable"
-          name="Enable Claude Code CLI"
+          settingId="claude-code.cli"
           checked={cli.config.enabled ?? false}
           onChange={(checked) => cli.onToggle(checked)}
         />
 
         {(cli.config.enabled ?? false) && (
           <AvailableModelsSection
+            settingId="claude-code.cli-models"
             models={cli.availableModels}
             hiddenModels={cli.config.hiddenModels || []}
             loading={cli.loading}

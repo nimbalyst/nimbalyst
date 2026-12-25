@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- New features go here -->
 - After 200 AI prompts, the tips in a new session can include a request to star Nimbalyst on GitHub, with a "No thanks" option that retires it.
 - Delegate tasks from one chosen orchestration project to selected target projects, follow up with the sessions it creates, and receive their final reports. Configure this in Settings > Project Permissions > Project Orchestration. Not available for OpenCode sessions.
+- Command palette (Cmd/Ctrl+Shift+P): menu commands, extension commands and individual settings in one compact list, shown in full when it opens and narrowed as you type. Many on/off settings and simple choices can be changed without leaving it, and the rest open at the control in Settings.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
@@ -19,9 +20,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Remote hosts (alpha): a prompt to a host session now runs with the host's default effort and model unless you choose one in the composer. It previously sent effort "high" every time. The composer shows "Default" and the planning tag for Claude Code sessions.
 - Remote hosts (alpha): an older Nimbalyst no longer opens or rewrites a host's saved state written by a newer version. That host shows as unavailable there and can be removed.
 - Remote hosts (alpha): a host can have several folders. Add or remove a folder on the host's card in Settings > Remote hosts; each folder has its own group in the session list.
+- Switch Project moved from Cmd/Ctrl+Shift+P to Cmd/Ctrl+P. The Projects start page, which used Cmd/Ctrl+P, is in the Window menu and no longer has a shortcut.
 
 ### Fixed
 <!-- Bug fixes go here -->
+- On Windows, looking up PATH for agents, terminals and git no longer runs two registry commands on the main thread each time. The value is read once at startup and refreshed in the background.
+- A binary file without its own viewer shows a warning instead of opening as text, where a save could overwrite it. This also applies to text with NUL characters near its start and to text files over 256 MB.
+- The check before a save no longer reports a file as changed on disk because it has a UTF-8 byte-order mark or is in UTF-16 or Latin-1. The save writes the file as UTF-8.
+- A Claude background agent that is resumed after it stopped counts as running again, so the session waits for it and a follow-up message reaches the same Claude process. An agent that is resumed just after the main turn ends can still be marked stopped.
+- While the transcript follows the newest message, the text no longer shifts for one frame when an earlier message grows or shrinks.
+- Scrolling back to a Mermaid diagram keeps the text around it in place while the diagram is drawn again, as long as the pane width and theme have not changed.
+- A page button set to a Claude model starts its session with Claude.
+- Installing two Claude Code plugins at once no longer leaves one of them missing from the installed list
+- A copy of a shared plan or decision file keeps its own text instead of being replaced by the "Moved to the team tracker" pointer
+- Sharing a plan or decision file no longer deletes its tracker row from this device the next time the file is scanned. The row came back from the team without its link to the file.
+- Dragging a file onto a folder that already holds a file with the same name no longer replaces that file
+- Code blocks fenced with four or more backticks open and save correctly, instead of breaking apart or writing "undefined" into the file
+- A Claude settings file that cannot be read is no longer replaced when Nimbalyst saves a permission or env var, so its hooks and rules are kept
+- Turning an MCP server off for Claude Code no longer replaces a Claude settings file that cannot be read, so its contents are kept
+- Switching projects spends less time blocking the app when a project has a large amount of saved state: looking up attached folders no longer copies all of it.
 - Remote hosts (alpha): an answered question or plan card on a host session could show "Closed" for a moment before its result. It now goes from "Answer sent" to the result, except for an answer given from another device against a host installed before this change.
 - `/restart` resumes the session that requested it even if you switch sessions or leave Nimbalyst before it quits.
 - A link to a local video file, alone on its line, now plays inline in markdown documents instead of showing "This video cannot be played here".
