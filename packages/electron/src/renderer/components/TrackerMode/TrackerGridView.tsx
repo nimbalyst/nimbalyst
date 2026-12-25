@@ -13,6 +13,7 @@
 
 import type { JSX, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { shortcutKey } from '@nimbalyst/runtime/utils/shortcutKey';
 import { RevoGrid, type RevoGridCustomEvent } from '@revolist/react-datagrid';
 import { expandSvgIconVNode, GROUP_EXPAND_BTN } from '@revolist/revogrid';
 import type {
@@ -647,7 +648,7 @@ export function TrackerGridView({
 
     // Outside a cell editor Cmd/Ctrl+Z belongs to the grid's own history. The
     // app menu's `Edit > Undo` role does not swallow the keydown, so this runs.
-    if ((event.metaKey || event.ctrlKey) && key.toLowerCase() === 'z') {
+    if ((event.metaKey || event.ctrlKey) && shortcutKey(event).toLowerCase() === 'z') {
       event.preventDefault();
       event.stopPropagation();
       void replayUndoEntry(event.shiftKey ? 'redo' : 'undo');

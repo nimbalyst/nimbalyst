@@ -5,6 +5,7 @@
  * rename, delete, select-all, type-ahead find, and home/end/page navigation.
  */
 
+import { shortcutKey } from '@nimbalyst/runtime/utils/shortcutKey';
 import type { FlatTreeNode } from '../store';
 
 export interface TreeActions {
@@ -59,7 +60,8 @@ export function handleTreeKeyDown(
   const node = nodes[focusedIndex];
   if (!node) return;
 
-  switch (e.key) {
+  // Without Cmd/Ctrl a letter is type-ahead text and stays as typed.
+  switch (e.metaKey || e.ctrlKey ? shortcutKey(e) : e.key) {
     case 'ArrowDown':
       e.preventDefault();
       {

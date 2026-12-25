@@ -53,6 +53,7 @@ import type { SessionMeta as SessionItem } from '../store';
 import { KeyboardShortcuts, getShortcutDisplay } from '../../shared/KeyboardShortcuts';
 import { quickOpenTabForKey } from './quickOpenTabKeys';
 import { getDisabledShortcuts } from '../keyboard/isShortcut';
+import { shortcutKey } from '@nimbalyst/runtime/utils/shortcutKey';
 import {
   FilterChip,
   type FilterChipHandle,
@@ -634,7 +635,7 @@ export const UnifiedQuickOpen: React.FC<UnifiedQuickOpenProps> = ({
         !e.metaKey &&
         !e.altKey &&
         !e.shiftKey &&
-        (e.key === 'T' || e.key === 't')
+        shortcutKey(e).toLowerCase() === 't'
       ) {
         e.preventDefault();
         e.stopPropagation();

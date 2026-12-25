@@ -27,6 +27,7 @@ import { track } from '../../analytics/track';
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { shortcutKey } from '@nimbalyst/runtime/utils/shortcutKey';
 import { createPortal } from 'react-dom';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { MaterialSymbol, ProviderIcon } from '@nimbalyst/runtime';
@@ -1622,7 +1623,7 @@ export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = ({ onSessio
     const mod = metaKey || ctrlKey;
 
     // Cmd+A: select all visible cards
-    if (key === 'a' && mod) {
+    if (mod && shortcutKey(e) === 'a') {
       e.preventDefault();
       setSelectedIds(new Set(flatSessionIds));
       return;

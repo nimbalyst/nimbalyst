@@ -125,6 +125,8 @@ describe('AI model picker keyboard controls', () => {
     expect(isOpenModelPickerShortcut({ key: 'm', metaKey: true, ctrlKey: false, shiftKey: true })).toBe(true);
     expect(isOpenModelPickerShortcut({ key: 'M', metaKey: false, ctrlKey: true, shiftKey: true })).toBe(true);
     expect(isOpenModelPickerShortcut({ key: 'm', metaKey: true, ctrlKey: false, shiftKey: false })).toBe(false);
+    // The same key on a Russian layout.
+    expect(isOpenModelPickerShortcut({ key: 'Ь', code: 'KeyM', metaKey: false, ctrlKey: true, shiftKey: true })).toBe(true);
   });
 
   it('preloads the catalog before the picker opens', async () => {

@@ -57,6 +57,7 @@ import { useDocumentModel } from '../../services/document-model/useDocumentModel
 import { DocumentModelRegistry } from '../../services/document-model/DocumentModelRegistry';
 import type { DiffApplyOutcome, DiffState } from '../../services/document-model/types';
 import { diffTrace } from '@nimbalyst/runtime/utils/debugFlags';
+import { shortcutKey } from '@nimbalyst/runtime/utils/shortcutKey';
 import { SearchReplaceStateManager, isLexicalSearchEditor } from '@nimbalyst/runtime/plugins/SearchReplace';
 import { hasEditorFind, registerEditorFindHandler } from './editorFindCommand';
 import { hasEditorReveal, registerEditorRevealHandler } from './editorRevealCommand';
@@ -3111,7 +3112,7 @@ export const TabEditor: React.FC<TabEditorProps> = ({
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     // file.save turned off in the Keyboard Shortcuts dialog leaves Cmd+S to the editor (#1677).
-    if ((e.metaKey || e.ctrlKey) && e.key === 's' && !isShortcutOff('file.save')) {
+    if ((e.metaKey || e.ctrlKey) && shortcutKey(e) === 's' && !isShortcutOff('file.save')) {
       e.preventDefault();
       e.stopPropagation();
       handleManualSaveRef.current();

@@ -11,6 +11,7 @@
 
 import { useEffect } from 'react';
 import { getExtensionLoader } from '@nimbalyst/runtime';
+import { shortcutKey } from '@nimbalyst/runtime/utils/shortcutKey';
 import {
   registerKeybinding,
   executeCommand,
@@ -72,12 +73,12 @@ function eventMatchesKey(e: KeyboardEvent, parsed: ParsedKey): boolean {
   }
 
   // Normalize e.key to match manifest key strings
-  const eventKey = normalizeEventKey(e);
-  return eventKey === parsed.key;
+  if (normalizeEventKey(e.key) === parsed.key) return true;
+  // Only with Cmd/Ctrl: a bare Cyrillic letter is text, not the Latin letter's binding.
+  return (e.ctrlKey || e.metaKey) && normalizeEventKey(shortcutKey(e)) === parsed.key;
 }
 
-function normalizeEventKey(e: KeyboardEvent): string {
-  const k = e.key;
+function normalizeEventKey(k: string): string {
   if (k === ' ') return 'space';
   if (k === '`') return 'backquote';
   // When shift is held, e.key is the shifted character (e.g., 'G' not 'g')

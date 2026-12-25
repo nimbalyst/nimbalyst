@@ -16,6 +16,7 @@ import { track } from '../../analytics/track';
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { shortcutKey } from '@nimbalyst/runtime/utils/shortcutKey';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import {
@@ -275,7 +276,7 @@ export const TrackerQuickCreatePopup: React.FC<TrackerQuickCreatePopupProps> = (
       if (event.key === 'Escape' && event.defaultPrevented) { event.stopPropagation(); return; }
       if (event.defaultPrevented || event.nativeEvent.isComposing) return;
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); void handleCreate(true); return; }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 't') {
+      if ((event.metaKey || event.ctrlKey) && shortcutKey(event).toLowerCase() === 't') {
         event.preventDefault();
         openTypePicker();
       }
