@@ -170,16 +170,34 @@ export function initFileTreeListeners(workspacePath: string): () => void {
   // one level deep and folded into the tree it already holds, instead of the
   // whole root being re-walked and resent (HomeScanner: 389,492 items and a
   // 68.1MB reply per rebuild; NIM-7871). Batches run one at a time so two
-  // relists of the same folder cannot interleave.
-  let relistChain: Promise<void> = Promise.resolve();
+  // relists of the same folder cannot interleave. Folders named while a batch
+  // runs wait together and become one batch, so a burst cannot queue up more
+  // reads than it has distinct folders.
+  const pendingFolders = new Map<string, Set<string>>();
+  let relisting = false;
+  const relistPendingFolders = async () => {
+    if (relisting) return;
+    relisting = true;
+    try {
+      for (let next = pendingFolders.entries().next(); !next.done && !disposed; next = pendingFolders.entries().next()) {
+        const [rootPath, folders] = next.value;
+        pendingFolders.delete(rootPath);
+        await relistChangedFolders(rootPath, [...folders], () => disposed)
+          .catch((error) => console.error('[fileTreeListeners] Folder relist failed:', error));
+      }
+    } finally {
+      relisting = false;
+    }
+  };
   if (window.electronAPI.on) {
     const cleanup = window.electronAPI.on(
       'workspace-file-tree-folders-changed',
       (data: { rootPath: string; folders: string[] }) => {
         if (disposed || !data?.rootPath || !Array.isArray(data.folders)) return;
-        relistChain = relistChain
-          .then(() => relistChangedFolders(data.rootPath, data.folders, () => disposed))
-          .catch((error) => console.error('[fileTreeListeners] Folder relist failed:', error));
+        const waiting = pendingFolders.get(data.rootPath) ?? new Set<string>();
+        for (const folder of data.folders) waiting.add(folder);
+        pendingFolders.set(data.rootPath, waiting);
+        void relistPendingFolders();
       }
     );
     cleanups.push(cleanup);
@@ -240,6 +258,11 @@ export function initFileTreeListeners(workspacePath: string): () => void {
  * its parent. Folders whose contents were never loaded are skipped: nothing
  * there is on screen or visible to the filters. Shallow folders go first, so
  * a new folder is read in full once and its descendants then relist cheaply.
+ *
+ * No folder is listed twice in one call. Every change named here happened
+ * before the call, so the first listing already shows it. Without this, each
+ * changed folder below one the tree does not show (deleted, or past the
+ * per-folder display limit) listed the same ancestor again.
  */
 async function relistChangedFolders(
   rootPath: string,
@@ -252,6 +275,7 @@ async function relistChangedFolders(
     .filter((f) => f === root || f.startsWith(`${root}/`))
     .sort((a, b) => a.split('/').length - b.split('/').length);
 
+  const listed = new Set<string>();
   for (const folder of ordered) {
     let target = folder;
     for (;;) {
@@ -263,6 +287,8 @@ async function relistChangedFolders(
         continue;
       }
       if (node?.childrenTruncated && !node.children?.length) break;
+      if (listed.has(target)) break;
+      listed.add(target);
 
       const listing = (await window.electronAPI.invoke('get-folder-listing', target)) as RendererFileTreeItem[] | null;
       if (isDisposed() || !treesByRoot[rootPath]) return;
