@@ -3,6 +3,7 @@ import type {
   AIModel,
   OpenCodeModelCatalogSnapshot,
 } from '../../../../shared/openCodeModelCatalog';
+import { settingAnchor } from '../../Settings/settingsControls';
 
 interface OpenCodeModelsSectionProps {
   /** Directory OpenCode discovers providers for; refresh is unavailable without one. */
@@ -146,7 +147,7 @@ export function OpenCodeModelsSection({
   );
 
   return (
-    <div className="opencode-models-section provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)]">
+    <div {...settingAnchor('opencode.models')} className="opencode-models-section provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)]">
       <div className="flex items-start justify-between gap-3 mb-3">
         <h4 className="provider-panel-section-title text-base font-semibold text-[var(--nim-text)]">Models</h4>
         <div className="flex flex-col items-end gap-1">

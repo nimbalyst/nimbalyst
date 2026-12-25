@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { requestConfirmation } from '../../../dialogs/requestConfirmation';
+import { settingAnchor } from '../settingsControls';
 
 export interface LocalKeyPrefixConfig {
   prefix: string;
@@ -65,7 +66,7 @@ export function LocalKeyPrefixInput({ config, teamPrefix, onChange }: {
   }, []);
 
   return (
-    <div className="local-key-prefix-section provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
+    <div {...settingAnchor('project-trackers.local-prefix')} className="local-key-prefix-section provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
       <h4 className="provider-panel-section-title text-[15px] font-semibold mb-2 text-[var(--nim-text)]">
         Local Number Prefix
       </h4>

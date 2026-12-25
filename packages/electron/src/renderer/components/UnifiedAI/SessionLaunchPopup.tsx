@@ -33,6 +33,7 @@ import {
 } from '../../utils/modelUtils';
 import { isClaudeCliTerminalSession } from './claudeCliInputRouting';
 import { trackSendWallEvent } from '../../utils/sendWallAnalytics';
+import { reportComposerTyped, reportComposerViewed } from '../../utils/composerReach';
 import { sendThroughTrustGate } from '../ProjectTrustToast/trustGate';
 import {
   bucketPromptLength,
@@ -162,6 +163,7 @@ export const SessionLaunchPopup: React.FC<SessionLaunchPopupProps> = ({ workspac
 
   const updateValue = useCallback((value: string) => {
     setDraft((current) => ({ ...current, value }));
+    reportComposerTyped('launch_popup', value);
   }, [setDraft]);
 
   const addAttachment = useCallback((attachment: ChatAttachment) => {
@@ -342,7 +344,10 @@ export const SessionLaunchPopup: React.FC<SessionLaunchPopupProps> = ({ workspac
       closeLabel="Close session launch popup"
       classPrefix="session-launch-popup"
       resetKey={workspacePath}
-      onOpened={() => inputRef.current?.focus()}
+      onOpened={() => {
+        inputRef.current?.focus();
+        reportComposerViewed('launch_popup');
+      }}
     >
       <AIInput
         ref={inputRef}

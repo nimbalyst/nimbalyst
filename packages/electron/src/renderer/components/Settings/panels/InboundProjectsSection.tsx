@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { settingAnchor } from '../settingsControls';
 
 interface InboundProjectsSectionProps {
   /** The project whose Settings panel is open. */
@@ -48,7 +49,7 @@ export const InboundProjectsSection: React.FC<InboundProjectsSectionProps> = ({ 
   const available = choices.filter((item) => item.path !== project && !projects.includes(item.path));
 
   return (
-    <div className="permissions-section permissions-inbound-projects mb-6">
+    <div {...settingAnchor('project-agent-permissions.orchestration')} className="permissions-section permissions-inbound-projects mb-6">
       <div className="permissions-section-header flex items-center gap-2 text-sm font-medium text-[var(--nim-text)] mb-2">
         <span>Project Orchestration</span>
         <span className="permissions-section-count text-xs px-1.5 py-0.5 rounded bg-[var(--nim-bg-tertiary)] text-[var(--nim-text-muted)]">{projects.length}</span>

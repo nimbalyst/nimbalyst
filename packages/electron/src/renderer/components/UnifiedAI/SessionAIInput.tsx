@@ -1,4 +1,4 @@
-import React, { forwardRef, useCallback, useEffect } from "react";
+import React, { forwardRef, useCallback, useEffect, useRef } from "react";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import type { ChatAttachment } from "@nimbalyst/runtime/ai/server/types";
 import { AIInput, type AIInputRef } from "./AIInput";
@@ -10,6 +10,8 @@ import {
   canPersistSessionDraft,
 } from "../../store/atoms/sessions";
 import { sessionPromptSuggestionAtom } from "../../store/atoms/promptSuggestion";
+import { observeComposerViewed, reportComposerTyped } from "../../utils/composerReach";
+import type { ComposerPlacement } from "../../../shared/analytics/sendOutcomes";
 
 // Props for the input wrapper — same as AIInput minus the value/onChange
 // pair (which the wrapper owns) and attachments handling (we wire it up
@@ -25,6 +27,8 @@ type SessionAIInputProps = Omit<
   sessionId: string;
   workspacePath: string;
   enableAttachments: boolean;
+  /** Set where the composer counts toward the first-send funnel. */
+  analyticsPlacement?: ComposerPlacement;
   persistDraft?: (text: string, attachments: ChatAttachment[]) => Promise<void>;
   onAttachmentAdd?: (attachment: ChatAttachment) => void;
   onAttachmentRemove?: (attachmentId: string) => void;
@@ -50,6 +54,7 @@ export const SessionAIInput = forwardRef<AIInputRef, SessionAIInputProps>(
       onAttachmentAdd,
       onAttachmentRemove,
       persistDraft,
+      analyticsPlacement,
       ...rest
     },
     ref
@@ -82,9 +87,18 @@ export const SessionAIInput = forwardRef<AIInputRef, SessionAIInputProps>(
         if (value) clearPromptSuggestion();
         setDraftInputRaw(value);
         setDraftLocalModifiedAt(Date.now());
+        if (analyticsPlacement) reportComposerTyped(analyticsPlacement, value);
       },
-      [setDraftInputRaw, setDraftLocalModifiedAt, clearPromptSuggestion]
+      [setDraftInputRaw, setDraftLocalModifiedAt, clearPromptSuggestion, analyticsPlacement]
     );
+
+    // AIInput exposes no element, so this hidden sibling locates it.
+    const beforeComposerRef = useRef<HTMLSpanElement>(null);
+    useEffect(() => {
+      const composer = beforeComposerRef.current?.nextElementSibling;
+      if (!analyticsPlacement || !composer) return;
+      return observeComposerViewed(composer, analyticsPlacement);
+    }, [analyticsPlacement]);
 
     // Debounced persistence of draft input to database — survives restarts.
     useEffect(() => {
@@ -115,6 +129,8 @@ export const SessionAIInput = forwardRef<AIInputRef, SessionAIInputProps>(
     ]);
 
     return (
+      <>
+      {analyticsPlacement && <span ref={beforeComposerRef} hidden />}
       <AIInput
         ref={ref}
         value={draftInput}
@@ -127,6 +143,7 @@ export const SessionAIInput = forwardRef<AIInputRef, SessionAIInputProps>(
         promptSuggestion={promptSuggestion}
         {...rest}
       />
+      </>
     );
   }
 );

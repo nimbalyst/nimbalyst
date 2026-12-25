@@ -11,6 +11,7 @@ import {
 import type { Model } from '../../Settings/SettingsView';
 import { supportsEffortLevel } from '../../../utils/modelUtils';
 import { useModelEffortLevelsVersion } from '../../../hooks/useModelEffortLevelsVersion';
+import { settingAnchor, type SettingId } from '../../Settings/settingsControls';
 
 export interface ModelEffortDefaultsProps {
   /** Pinned default effort per model id. A model with no entry uses its last-used effort. */
@@ -34,7 +35,9 @@ export function AvailableModelsSection({
   onVisibilityToggle,
   onSetAllVisible,
   effort,
+  settingId,
 }: {
+  settingId: SettingId;
   models: Model[];
   hiddenModels: string[];
   loading: boolean;
@@ -54,7 +57,7 @@ export function AvailableModelsSection({
   const showEffortColumn = Boolean(effort) && models.some((model) => supportsEffortLevel(model.id));
 
   return (
-    <div className="available-models-section provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
+    <div {...settingAnchor(settingId)} className="available-models-section provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
       <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">Available models</h4>
       {loading && (
         <div className="models-loading text-sm text-[var(--nim-text-muted)] py-2">Loading models...</div>

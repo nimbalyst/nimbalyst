@@ -31,6 +31,7 @@ import { resolveClaudeCliEffort } from './claudeCliEffort';
 import { resolveClaudeExecutablePath, isClaudeExecutableInstalled } from './claudeExecutableResolver';
 import { resolveClaudeCliSupportsPluginDir } from './claudeCliPluginSupport';
 import { getAgentWorkflowService } from '../AgentWorkflowService';
+import { trackProviderStartFailed } from '../analytics/failureTelemetry';
 import { resolveAttachmentStagingAllowDirectories } from '../attachments/attachmentStagingRoot';
 import { resolveClaudePermissionHookScriptPath } from './claudeCliPermissionHookPath';
 import { getPermissionService } from '../PermissionService';
@@ -271,6 +272,7 @@ export async function ensureClaudeCliSession(
   // cryptic `command not found` and strands the session as "running". The
   // renderer shows an install notice; this is the defense-in-depth short-circuit.
   if (!isClaudeCliInstalled(input.workspacePath)) {
+    trackProviderStartFailed('claude-code-cli', 'cli_not_installed', undefined);
     return {
       success: false,
       claudeNotInstalled: true,
@@ -414,6 +416,7 @@ export async function ensureClaudeCliSession(
       return { success: true };
     } catch (error) {
       console.error('[ClaudeCliLauncher] Failed to ensure session:', error);
+      if (!firstIdleReportSignal?.aborted) trackProviderStartFailed('claude-code-cli', 'cli_launch', error);
       // Roll the session back out of "running" so the UI doesn't spin forever.
       void stateManager.endSession(input.sessionId).catch(() => {});
       return { success: false, error: String(error) };

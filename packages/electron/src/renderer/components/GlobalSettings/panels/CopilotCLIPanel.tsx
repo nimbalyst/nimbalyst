@@ -133,7 +133,7 @@ export function CopilotCLIPanel({
 
       <SettingsToggle
         variant="enable"
-        name="Enable GitHub Copilot"
+        settingId="copilot-cli.enabled"
         checked={config.enabled || false}
         onChange={onToggle}
       />

@@ -39,6 +39,7 @@ import {
 } from '../../common/TrackerOwnershipChip';
 import type { TrackerOwnership } from '../../TrackerMode/trackerNavigationTree';
 import { useTrackerTeamOwnership, type TrackerTeam } from '../../TrackerMode/useTrackerTeamMembers';
+import { settingAnchor } from '../settingsControls';
 
 // ============================================================================
 // Types
@@ -497,7 +498,7 @@ function IssueKeyPrefixInput({ value, onChange, readOnly = false }: {
   }, []);
 
   return (
-    <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
+    <div {...settingAnchor('project-trackers.team-prefix')} className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
       <h4 className="provider-panel-section-title text-[15px] font-semibold mb-2 text-[var(--nim-text)]">
         Team Issue Key Prefix
       </h4>
@@ -553,7 +554,7 @@ function AgentAccessSection({ enabled, onChange }: {
   onChange: (enabled: boolean) => void;
 }) {
   return (
-    <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
+    <div {...settingAnchor('project-trackers.agent-access')} className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
       <h4 className="provider-panel-section-title text-[15px] font-semibold mb-2 text-[var(--nim-text)]">
         AI Agent Access
       </h4>

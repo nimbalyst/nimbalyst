@@ -104,6 +104,29 @@ describe('workspace state field reads', () => {
     binding.orgId = 'mutated';
     expect(getWorkspaceStateField(WORKSPACE, 'localOrgBinding')).toEqual({ orgId: 'org' });
   });
+
+  it('reads attached folders without cloning or creating the whole workspace state', async () => {
+    const { getAttachedFolders, getWorkspaceRoots, updateWorkspaceState, invalidateWorkspaceStoreCache } = await import('../store');
+    backing = {};
+    invalidateWorkspaceStoreCache();
+    expect(getAttachedFolders('/tmp/unknown-ws')).toEqual([]);
+    expect(Object.keys(backing)).toEqual([]);
+
+    updateWorkspaceState(WORKSPACE, state => {
+      state.attachedFolders = ['/tmp/lib/', '/tmp/lib', WORKSPACE, '/tmp/docs'];
+    });
+    // A project switch asks this once per rail project per extension module.
+    const clone = vi.spyOn(globalThis, 'structuredClone');
+    try {
+      const folders = getAttachedFolders(WORKSPACE);
+      expect(folders).toEqual(['/tmp/lib', '/tmp/docs']);
+      folders.push('/tmp/mutated');
+      expect(getWorkspaceRoots(WORKSPACE)).toEqual([WORKSPACE, '/tmp/lib', '/tmp/docs']);
+      expect(clone).not.toHaveBeenCalled();
+    } finally {
+      clone.mockRestore();
+    }
+  });
 });
 
 describe('app store extension settings cache', () => {

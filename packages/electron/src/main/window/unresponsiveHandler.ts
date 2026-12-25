@@ -7,6 +7,8 @@ export interface UnresponsiveHandlerOptions {
     logLabel: string;
     /** Resolve the current window; may return null once it has been torn down. */
     getWindow: () => BrowserWindow | null;
+    /** Called once per dialog, not per `unresponsive` event. */
+    onUnresponsive?: () => void;
 }
 
 /**
@@ -35,6 +37,7 @@ export function createUnresponsiveHandler(
             return;
         }
         dialogOpen = true;
+        options.onUnresponsive?.();
         try {
             const { response } = await dialog.showMessageBox(window, {
                 type: 'warning',

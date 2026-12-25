@@ -23,6 +23,7 @@ import {
   PROJECT_TRUST_CHOICE_LABELS,
   getProjectTrustChoice,
 } from '../../ProjectTrustToast/projectTrustChoices';
+import { settingAnchor } from '../settingsControls';
 
 interface ProjectPermissionsPanelProps {
   workspacePath: string;
@@ -311,7 +312,7 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
       )}
 
       {/* Workspace Trust Section */}
-      <div className="permissions-section mb-6">
+      <div {...settingAnchor('project-agent-permissions.trust')} className="permissions-section mb-6">
         <div className="permissions-section-header text-sm font-medium text-[var(--nim-text)] mb-3">
           <span>Workspace Trust</span>
         </div>
@@ -363,7 +364,7 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
 
       {/* Permission Mode Section - Only show when trusted */}
       {permissions && permissions.permissionMode !== null && (
-        <div className="permissions-section mb-6">
+        <div {...settingAnchor('project-agent-permissions.mode')} className="permissions-section mb-6">
           <div className="permissions-section-header text-sm font-medium text-[var(--nim-text)] mb-3">
             <span>Permission Mode</span>
           </div>
@@ -464,7 +465,7 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
 
       {/* Additional Directories Section - Only show when trusted */}
       {permissions?.permissionMode !== null && (
-        <div className="permissions-section mb-6">
+        <div {...settingAnchor('project-agent-permissions.directories')} className="permissions-section mb-6">
           <div className="permissions-section-header flex items-center gap-2 text-sm font-medium text-[var(--nim-text)] mb-2">
             <span>Additional Directories</span>
             <span className="permissions-section-count text-xs px-1.5 py-0.5 rounded bg-[var(--nim-bg-tertiary)] text-[var(--nim-text-muted)]">{permissions?.additionalDirectories.length || 0}</span>
@@ -520,7 +521,7 @@ export const ProjectPermissionsPanel: React.FC<ProjectPermissionsPanelProps> = (
 
       {/* Allowed URL Patterns Section - Only show when trusted */}
       {permissions?.permissionMode !== null && (
-        <div className="permissions-section mb-6">
+        <div {...settingAnchor('project-agent-permissions.urls')} className="permissions-section mb-6">
           <div className="permissions-section-header flex items-center gap-2 text-sm font-medium text-[var(--nim-text)] mb-2">
             <span>Allowed URL Patterns</span>
             <span className="permissions-section-count text-xs px-1.5 py-0.5 rounded bg-[var(--nim-bg-tertiary)] text-[var(--nim-text-muted)]">{permissions?.allowedUrlPatterns?.length || 0}</span>

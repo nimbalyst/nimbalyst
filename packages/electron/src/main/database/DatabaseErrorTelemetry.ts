@@ -160,7 +160,16 @@ const CORE_TABLE_NAMES = new Set([
   'collab_document_replica_updates',
   'collab_document_replicas',
   'collab_local_origins',
+  'document_feedback_index_cache',
   'document_history',
+  'external_session_cursors',
+  'feedback_request_cache',
+  'feedback_request_index',
+  'feedback_request_index_backfill',
+  'github_issue_comments',
+  'github_issue_events',
+  'github_issue_poll_state',
+  'github_issues',
   'org_members',
   'orgs',
   'personal_page_documents',
@@ -176,16 +185,22 @@ const CORE_TABLE_NAMES = new Set([
   'pull_requests',
   'queued_prompts',
   'read_receipts',
+  'session_commit_backfill_meta',
+  'session_commits',
   'session_files',
+  'shell_tracking_coverage',
   'super_iterations',
   'super_loops',
   'tool_usage_backfill_meta',
   'tool_usage_backfill_sessions',
   'tool_usage_counters',
   'tracker_body_cache',
+  'tracker_creation_receipts',
+  'tracker_item_revisions',
   'tracker_items',
   'tracker_personal_state',
   'tracker_relationship_index',
+  'tracker_revision_types',
   'tracker_shared_saved_views',
   'tracker_transactions',
   'tracker_type_defs',
@@ -611,6 +626,20 @@ function safeTableName(candidate: string): string {
   return 'unknown';
 }
 
+const FROM_FUNCTIONS = new Set(['extract', 'overlay', 'substring', 'trim']);
+
+/** Whether the token at `index` sits directly in the parentheses of a function that takes FROM. */
+function insideFromFunction(tokens: SqlToken[], index: number): boolean {
+  let depth = 0;
+  for (let i = index - 1; i >= 0; i -= 1) {
+    if (tokens[i].value === ')') depth += 1;
+    if (tokens[i].value !== '(') continue;
+    if (depth === 0) return FROM_FUNCTIONS.has(tokens[i - 1]?.value ?? '');
+    depth -= 1;
+  }
+  return false;
+}
+
 const TRANSACTION_CONTROL_VERBS = new Set([
   'begin',
   'commit',
@@ -648,6 +677,14 @@ export function extractDatabaseTableName(sql: string): string {
         || tokens[i + 2]?.value === 'index')
     ) {
       createIndex = true;
+      continue;
+    }
+
+    // `EXTRACT(EPOCH FROM x)` and `IS DISTINCT FROM x` name a value, not a table.
+    if (
+      token.value === 'from'
+      && (tokens[i - 1]?.value === 'distinct' || insideFromFunction(tokens, i))
+    ) {
       continue;
     }
 

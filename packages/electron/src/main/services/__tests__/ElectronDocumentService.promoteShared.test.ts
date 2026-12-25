@@ -70,6 +70,7 @@ vi.mock('../../../../../tracker-schema/src/TrackerDataModel', () => ({
 import { ElectronDocumentService, getCanonicalTrackerItemIdFromRow } from '../ElectronDocumentService';
 import { applyHeadlessBodyMarkdown, readHeadlessBodyMarkdown } from '../MainBodyDocService';
 import { isTrackerSyncActive, syncTrackerItem, unsyncTrackerItem } from '../TrackerSyncManager';
+import { TrackerPGLiteStore } from '../tracker/TrackerPGLiteStore';
 import { drainPendingTrackerItems } from '../tracker/trackerItemBackfill';
 import { openPGliteWithSchema } from '../testSupport/pgliteTemplate';
 
@@ -95,7 +96,8 @@ const SCHEMA = `
     deleted_at TIMESTAMPTZ,
     created TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    last_indexed TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    last_indexed TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    title TEXT GENERATED ALWAYS AS (data->>'title') STORED
   );
   CREATE TABLE tracker_body_cache (
     item_id TEXT NOT NULL,
@@ -280,6 +282,81 @@ describe('promoted rows survive a rescan', () => {
     expect(String(after.content)).not.toContain('Stale local file edit');
   });
 
+  describe('a different file that names the shared item in its trackerId', () => {
+    // A copied plan keeps the original's `trackerId`. The copy is not the
+    // item's origin file, so it must never be collapsed into a pointer.
+    const COPY_REL = 'nimbalyst-local/plans/copy.md';
+    const COPY_BODY = '## Body\n\nThe copy has its own text.';
+
+    async function seedCopy(itemId: string): Promise<string> {
+      // A completed publication: the body reached the room (body_version 1).
+      await pglite.query(`UPDATE tracker_items SET body_version = 1 WHERE id = $1`, [itemId]);
+      const fullPath = path.join(tempDir, COPY_REL);
+      await fs.writeFile(
+        fullPath,
+        `---\ntrackerId: ${itemId}\nplanStatus:\n  planId: p2\n  title: Copy\n  status: draft\n---\n${COPY_BODY}\n`,
+        'utf-8',
+      );
+      return fullPath;
+    }
+
+    beforeEach(() => {
+      // The room holds a body, so the origin-file collapse would go ahead.
+      (readHeadlessBodyMarkdown as any).mockResolvedValue('## Body\n\nShared body.');
+    });
+
+    it('keeps its body on a rescan', async () => {
+      const newId = await promoteViaShare();
+      const copyPath = await seedCopy(newId);
+
+      await (service as any).ensureFrontmatterProjectionRow(COPY_REL, 'plan');
+
+      expect(await fs.readFile(copyPath, 'utf-8')).toContain('The copy has its own text.');
+    });
+
+    it.each([null, ''])('keeps its body when the item records no origin path (%j)', async (sourceRef) => {
+      // With no recorded path a copy and the origin look the same, and guessing
+      // wrong deletes the only text the copy has.
+      const newId = await promoteViaShare();
+      const copyPath = await seedCopy(newId);
+      await pglite.query(`UPDATE tracker_items SET source_ref = $1, document_path = NULL WHERE id = $2`, [sourceRef, newId]);
+
+      await (service as any).ensureFrontmatterProjectionRow(COPY_REL, 'plan');
+      expect(await fs.readFile(copyPath, 'utf-8')).toContain('The copy has its own text.');
+
+      await (service as any).captureFrontmatterTrackerTransition(COPY_REL, {
+        trackerId: newId,
+        planStatus: { planId: 'p2', title: 'Copy', status: 'draft' },
+      });
+      expect(await fs.readFile(copyPath, 'utf-8')).toContain('The copy has its own text.');
+    });
+
+    it('leaves a renamed origin file intact', async () => {
+      // Nothing updates source_ref on a rename. The renamed file loses
+      // nothing: it keeps its body and the shared row ignores it.
+      const newId = await promoteViaShare();
+      const copyPath = await seedCopy(newId);
+
+      await (service as any).ensureFrontmatterProjectionRow(COPY_REL, 'plan');
+
+      expect(await fs.readFile(copyPath, 'utf-8')).toContain(COPY_BODY);
+      const rows = (await pglite.query<any>(`SELECT id FROM tracker_items`)).rows;
+      expect(rows.map((r: any) => r.id)).toEqual([newId]);
+    });
+
+    it('keeps its body on a frontmatter save', async () => {
+      const newId = await promoteViaShare();
+      const copyPath = await seedCopy(newId);
+
+      await (service as any).captureFrontmatterTrackerTransition(COPY_REL, {
+        trackerId: newId,
+        planStatus: { planId: 'p2', title: 'Copy', status: 'draft' },
+      });
+
+      expect(await fs.readFile(copyPath, 'utf-8')).toContain('The copy has its own text.');
+    });
+  });
+
   it('a promoted file is inert: a frontmatter transition does not clobber item fields', async () => {
     const newId = await promoteViaShare();
     await pglite.query(`UPDATE tracker_items SET data = $1 WHERE id = $2`, [
@@ -303,11 +380,102 @@ describe('promoted rows survive a rescan', () => {
     expect(row?.id).toBe(newId);
   });
 
-  it('stays inert after the sync round-trip nulls source_ref', async () => {
-    // The room's payload carries no file path, so when the promoted item comes
-    // back down the sharer's row loses `source_ref` / `document_path`. The only
-    // remaining link is the file's own `trackerId` -- if the scan misses it, it
-    // mints a parallel fm: row and overwrites the shared body with stale text.
+  describe('through the real sync store', () => {
+    const ROOM_BODY = '## Body\n\nShared body.';
+
+    /** Publish through the real service, with the room accepting the body. */
+    async function publish(): Promise<string> {
+      (applyHeadlessBodyMarkdown as any).mockResolvedValue(true);
+      (readHeadlessBodyMarkdown as any).mockResolvedValue(ROOM_BODY);
+      await seedPlanFile();
+      await seedFmRow();
+      return (await service.setTrackerItemPublished(FM_ID, true)).id;
+    }
+
+    /** The producer's real payload for the row, which has no file path in it. */
+    async function wirePayload(itemId: string): Promise<any> {
+      const { trackerItemToPayload } =
+        await vi.importActual<typeof import('../TrackerSyncManager')>('../TrackerSyncManager');
+      const row = (await pglite.query<any>(`SELECT * FROM tracker_items WHERE id = $1`, [itemId])).rows[0];
+      const payload = JSON.parse(JSON.stringify(trackerItemToPayload((service as any).rowToTrackerItem(row))));
+      expect(JSON.stringify(payload)).not.toContain(REL);
+      return payload;
+    }
+
+    /** The local optimistic write, then the item coming back from the room. */
+    async function syncRoundTrip(itemId: string): Promise<void> {
+      const store = new TrackerPGLiteStore({ query: (sql: string, params?: any[]) => pglite.query(sql, params) } as any, tempDir);
+      await store.applyOptimistic(itemId, await wirePayload(itemId));
+      await store.applyRemoteItem(
+        {
+          itemId, syncId: 41, encryptedPayload: 'x', iv: 'iv',
+          updatedAt: Date.now(), deletedAt: null, orgKeyFingerprint: null,
+        },
+        await wirePayload(itemId),
+      );
+    }
+
+    async function readRow(itemId: string): Promise<any> {
+      return (await pglite.query<any>(`SELECT * FROM tracker_items WHERE id = $1`, [itemId])).rows[0];
+    }
+
+    it('keeps the origin path when the item comes back from the room', async () => {
+      const itemId = await publish();
+
+      await syncRoundTrip(itemId);
+
+      expect(await readRow(itemId)).toMatchObject({
+        source: 'native', source_ref: REL, document_path: REL, sync_status: 'synced', sync_id: 41,
+      });
+    });
+
+    it('keeps the shared row when its origin file is scanned for inline items', async () => {
+      const itemId = await publish();
+      await syncRoundTrip(itemId);
+
+      await service.refreshFileMetadata(path.join(tempDir, REL));
+
+      expect(await readRow(itemId)).toMatchObject({ source: 'native', source_ref: REL });
+    });
+
+    it('collapses a stale origin file and leaves a copy of it alone', async () => {
+      const itemId = await publish();
+      const originPath = path.join(tempDir, REL);
+      const copyRel = 'nimbalyst-local/plans/copy.md';
+      const copyPath = path.join(tempDir, copyRel);
+      const scan = async () => {
+        const docs = await Promise.all([REL, copyRel].map(async rel => ({
+          id: rel, name: path.basename(rel), path: rel, workspace: tempDir, type: 'md',
+          lastModified: (await fs.stat(path.join(tempDir, rel))).mtime,
+        })));
+        (service as any).fileStateCache.clear();
+        await (service as any).updateMetadataCache(docs, docs);
+      };
+      await fs.copyFile(originPath, copyPath);
+      await scan();
+      await syncRoundTrip(itemId);
+
+      // An editor tab left open saves the old body back over the pointer, and
+      // the copy, which carries the same trackerId, gets text of its own.
+      await seedPlanFile(FILE_BODY, `trackerId: ${itemId}\n`);
+      const copyText = (await fs.readFile(originPath, 'utf-8')).replace(FILE_BODY, '## Body\n\nOnly in the copy.');
+      await fs.writeFile(copyPath, copyText, 'utf-8');
+      await scan();
+
+      const origin = await fs.readFile(originPath, 'utf-8');
+      expect(origin).toContain('Moved to the team tracker');
+      expect(origin).not.toContain(FILE_BODY);
+      expect(await fs.readFile(copyPath, 'utf-8')).toBe(copyText);
+      const rows = (await pglite.query<any>(`SELECT id, source_ref FROM tracker_items`)).rows;
+      expect(rows).toEqual([{ id: itemId, source_ref: REL }]);
+    });
+  });
+
+  it('stays inert when the row records no origin path', async () => {
+    // Older shared rows, and rows inserted from the room's payload (it carries
+    // no file path), have null `source_ref` / `document_path`. The only link is
+    // the file's own `trackerId` -- if the scan misses it, it mints a parallel
+    // fm: row and overwrites the shared body with stale text.
     const newId = await promoteViaShare();
     await pglite.query(
       `UPDATE tracker_items SET source_ref = NULL, document_path = NULL, content = $1 WHERE id = $2`,
@@ -678,10 +846,10 @@ describe('migrateSharedFrontmatterItemsToStableIds', () => {
     expect(written).not.toMatch(/^share:/m);
   });
 
-  it('picks up rows the sync round-trip already flipped to native with no file path', async () => {
-    // This is what every already-shared item in a real workspace looks like:
-    // an `fm:` id on a row the room rewrote to `source: 'native'`, `source_ref`
-    // null. Selecting on `source = 'frontmatter'` would find none of them.
+  it('picks up native rows with an fm: id and no file path', async () => {
+    // This is what items shared before promotion existed look like: an `fm:`
+    // id on a row with `source: 'native'` and a null `source_ref`.
+    // Selecting on `source = 'frontmatter'` would find none of them.
     await seedPlanFile();
     await seedFmRow({
       source: 'native',

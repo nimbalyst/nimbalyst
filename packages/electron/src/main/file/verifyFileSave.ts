@@ -1,4 +1,4 @@
-import { readFileSync } from "fs";
+import { readDecodedTextFileSync } from "../utils/textEncoding";
 
 /** Read errors must propagate to the save handler's classified failure result, never authorize a write. */
 export function verifyFileSave(
@@ -7,7 +7,8 @@ export function verifyFileSave(
 ) {
   if (expectedContent === undefined) return null; // Explicit manual overwrite / legacy caller.
   try {
-    const diskContent = readFileSync(filePath, "utf8");
+    // Decoded like the open path, or a file with a byte-order mark never matches.
+    const diskContent = readDecodedTextFileSync(filePath);
     return diskContent === expectedContent
       ? null
       : {

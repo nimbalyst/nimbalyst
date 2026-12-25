@@ -7,6 +7,7 @@ import { loadFileIntoWindow, saveFile, getPendingFileOpens, acknowledgeFileOpen 
 import { shouldBlockEmptyOverwrite, wouldDiscardUnseenContent, writeRecoverySnapshot } from '../file/safeFileWrite';
 import { registerOpenFileHandlers } from './OpenFileHandlers';
 import { verifyFileSave } from '../file/verifyFileSave';
+import { readDecodedTextFileSync } from '../utils/textEncoding';
 import { openFileWithDialog, openFile } from '../file/FileOpener';
 import { startFileWatcher, stopFileWatcher } from '../file/FileWatcher';
 import { AUTOSAVE_DELAY } from '../utils/constants';
@@ -160,7 +161,7 @@ export function registerFileHandlers() {
                 if (existsSync(filePath)) {
                     let diskContent = '';
                     try {
-                        diskContent = readFileSync(filePath, 'utf-8');
+                        diskContent = readDecodedTextFileSync(filePath);
                     } catch (err) {
                         console.error('[SAVE] Failed to read recently-deleted file:', err);
                     }
@@ -214,7 +215,7 @@ export function registerFileHandlers() {
             if (content.trim().length === 0) {
                 let diskContent = '';
                 try {
-                    diskContent = readFileSync(filePath, 'utf-8');
+                    diskContent = readDecodedTextFileSync(filePath);
                 } catch (readError) {
                     console.error('[SAVE] Failed to read file for empty-write check:', readError);
                 }
@@ -231,7 +232,7 @@ export function registerFileHandlers() {
             // mid-write must not take the evidence with it.
             if (existsSync(filePath)) {
                 try {
-                    const diskContent = readFileSync(filePath, 'utf-8');
+                    const diskContent = readDecodedTextFileSync(filePath);
                     if (wouldDiscardUnseenContent({ content, diskContent, lastKnownContent })) {
                         const snapshotPath = writeRecoverySnapshot(filePath, diskContent, Date.now());
                         logger.main.warn(

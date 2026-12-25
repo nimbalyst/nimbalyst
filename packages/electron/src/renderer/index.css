@@ -637,3 +637,10 @@ body[data-dev-mode="true"] .nav-quick-access::before {
     display: none;
   }
 }
+
+/* A settings control the command palette just opened (revealSettingAnchor). */
+[data-setting-revealed] {
+  border-radius: 6px;
+  outline: 2px solid var(--nim-primary);
+  outline-offset: 6px;
+}

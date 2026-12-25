@@ -1530,6 +1530,8 @@ export class ExtensionLoader {
       `[ExtensionLoader] Load #${order} start ${extensionId} (trigger=${trigger})`,
     );
 
+    // Asking for a loaded extension again is refused, but nothing failed.
+    const alreadyLoaded = this.loadedExtensions.has(extensionId);
     const loadPromise = this.performLoadExtension(discovered);
     this.loadingExtensions.set(extensionId, loadPromise);
 
@@ -1540,6 +1542,13 @@ export class ExtensionLoader {
         `[ExtensionLoader] Load #${order} ${result.success ? 'complete' : 'failed'} ${extensionId} ` +
           `(trigger=${trigger}, elapsedMs=${(finishedAt - startedAt).toFixed(1)})`,
       );
+      if (!result.success && !alreadyLoaded) {
+        try {
+          loadFailureReporter?.(extensionId, result.error);
+        } catch {
+          // Reporting must not change the outcome of a load.
+        }
+      }
       return result;
     } finally {
       this.loadingExtensions.delete(extensionId);
@@ -2581,6 +2590,13 @@ export interface ConfigurationServiceProvider {
 }
 
 let configurationServiceProvider: ConfigurationServiceProvider | null = null;
+
+let loadFailureReporter: ((extensionId: string, error: string) => void) | null = null;
+
+/** The host's hook for counting extensions that did not load. */
+export function setExtensionLoadFailureReporter(reporter: typeof loadFailureReporter): void {
+  loadFailureReporter = reporter;
+}
 
 /**
  * Set a callback that will be called to get the persisted enabled state

@@ -38,7 +38,7 @@ import { decodeRelayCode, type RelayTerminalCode } from '@nimbalyst/runtime/sync
 import { attemptRelayPipe, type RelayAttemptOptions, type RelayAttemptResult } from '@nimbalyst/runtime/sync/hostSession/relay/connect';
 import { createRelayDevice } from '@nimbalyst/runtime/sync/hostSession/relay/device';
 import { askToJoin, joinCodeOf, joinCommitment } from '@nimbalyst/runtime/sync/hostSession/relay/join';
-import { RelayKeyPair, encodeRelayPublicKey } from '@nimbalyst/runtime/sync/hostSession/relay/keys';
+import { RelayKeyPair, encodeRelayPublicKey, relayFingerprint } from '@nimbalyst/runtime/sync/hostSession/relay/keys';
 import type { RelaySocketEvents, RelaySocketFactory } from '@nimbalyst/runtime/sync/hostSession/relay/link';
 import { createFakeClock } from '../../../runtime/src/sync/hostSession/relay/__tests__/fakeClock';
 import { createForwarder } from '../../../runtime/src/sync/hostSession/relay/__tests__/forwarder';
@@ -669,6 +669,80 @@ it('removes only the entry it was shown', async () => {
   expect(await (await deviceBeside(host, keyOf(4))).present(unused)).toMatchObject({ result: 'refused', reason: 'inviteInvalid' });
 });
 
+it('keeps who removed which device beside who added whom', async () => {
+  const host = createHost();
+  await host.turnOn(keyOf(1));
+  const nameOf = ({ key, fingerprint, name }: HostDevice) => ({ key, fingerprint, name });
+  const remove = (device: HostDevice, origin?: HostPipeOrigin) => host.ask({ type: 'removeDevice', key: device.key, addedAt: device.addedAt }, origin);
+  const desk = await deviceBeside(host, keyOf(2), 'Second');
+  await desk.present(await invite(host, from(keyOf(1))));
+  await host.clock.run(0);
+  const [first, second] = (await host.list()).devices.map(({ connected: _, ...entry }) => entry) as [HostDevice, HostDevice];
+  expect((await host.list()).removed).toEqual([]);
+
+  const since = Date.now();
+  await remove(second, from(keyOf(1)));
+  const [entry] = (await host.list()).removed!;
+  expect(entry).toEqual({ ...second, removedAt: expect.any(Number), removedBy: nameOf(first) });
+  expect(second.addedBy).toEqual(nameOf(first));
+  expect(entry!.removedAt).toBeGreaterThanOrEqual(since);
+  expect(entry!.removedAt).toBeLessThanOrEqual(Date.now());
+  expect(host.events.at(-1)).toEqual({ type: 'devicesChanged', reason: 'removed', device: second, by: nameOf(first) });
+
+  // Late: nothing is written, and nobody is told.
+  const [text, told] = [readFileSync(host.file('relay-devices.json'), 'utf8'), host.events.length];
+  const inode = statSync(host.file('relay-devices.json')).ino;
+  expect(await remove(second, from(keyOf(1)))).toEqual({ removed: false });
+  expect([readFileSync(host.file('relay-devices.json'), 'utf8'), statSync(host.file('relay-devices.json')).ino, host.events.length]).toEqual([text, inode, told]);
+
+  // Neither the list nor the record, when that cannot be written.
+  cleanups.push(() => { noRoomFor.name = null; });
+  noRoomFor.name = 'relay-devices.json';
+  expect(await host.refusal(remove(first))).toContain('ENOSPC');
+  noRoomFor.name = null;
+  expect([await host.names(), (await host.list()).removed, host.events.length]).toEqual([['Listed 1'], [entry], told]);
+
+  // On the host itself. What the first one did stays as it was.
+  await remove(first);
+  expect((await host.list()).removed).toEqual([entry, { ...first, removedAt: expect.any(Number) }]);
+  expect(host.events.at(-1)).toEqual({ type: 'devicesChanged', reason: 'removed', device: first });
+
+  // Added again, the old entry stays, also after a restart.
+  await host.ask({ type: 'addDevice', key: second.key, name: 'Back', kind: 'desktop' });
+  const next = createHost({ stateDir: host.stateDir });
+  expect([await next.names(), (await next.list()).removed!.map((one) => one.name)]).toEqual([['Back'], ['Second', 'Listed 1']]);
+});
+
+it('keeps the last hundred removals, and starts from a list that has none', async () => {
+  const host = createHost();
+  await host.know();
+  const { device } = await host.ask({ type: 'addDevice', key: encodeRelayPublicKey(keyOf(1).publicKey), name: 'Desk', kind: 'desktop' });
+  const { removed: _, ...older } = host.read('relay-devices.json');
+  writeFileSync(host.file('relay-devices.json'), JSON.stringify(older), { mode: 0o600 });
+  const second = createHost({ stateDir: host.stateDir });
+  expect(await second.list()).toMatchObject({ devices: [{ name: 'Desk' }], removed: [] });
+  await second.ask({ type: 'removeDevice', key: device.key, addedAt: device.addedAt });
+  const [entry] = second.read('relay-devices.json').removed;
+  expect(entry).toMatchObject({ name: 'Desk' });
+
+  // A hundred before this one.
+  const before = Array.from({ length: 100 }, (_unused, index) => ({ ...entry, name: `Desk ${index}` }));
+  writeFileSync(host.file('relay-devices.json'), JSON.stringify({ ...older, removed: before }), { mode: 0o600 });
+  const next = createHost({ stateDir: host.stateDir });
+  await next.ask({ type: 'removeDevice', key: device.key, addedAt: device.addedAt });
+  const kept = [...before.slice(1), { name: 'Desk' }].map(({ name }) => ({ name }));
+  const { removed } = await next.list();
+  expect([removed!.length, removed]).toMatchObject([100, kept]);
+  expect(next.read('relay-devices.json')).toMatchObject({ format: 1, devices: [], removed: kept });
+
+  // A record that names somebody by a fingerprint that is not theirs is no more to be shown than such a list.
+  const forged = next.read('relay-devices.json');
+  forged.removed[0].removedBy = { ...forged.removed[1], fingerprint: relayFingerprint(keyOf(2).publicKey) };
+  writeFileSync(next.file('relay-devices.json'), JSON.stringify(forged), { mode: 0o600 });
+  const last = createHost({ stateDir: host.stateDir });
+  expect(await last.refusal(last.list())).toBe('relayUnusable');
+});
+
 it('gives one invite for one request, four at a time, and to each device its own', async () => {
   const host = createHost();
   await host.turnOn(keyOf(1));
@@ -918,17 +992,23 @@ it('uses a relay without TLS only on this machine, whatever its config file or r
 
 it('forgets every device and its own keys on reset', async () => {
   const host = createHost();
-  await host.turnOn(keyOf(1));
+  await host.turnOn(keyOf(1), keyOf(2), keyOf(3));
   const desk = await deviceBeside(host, keyOf(1));
   await desk.attempt();
   await host.clock.run(0);
   const before = await host.know();
+  const entries = (await host.list()).devices.map(({ connected: _, ...entry }) => entry);
+  await host.ask({ type: 'removeDevice', key: entries[2]!.key, addedAt: entries[2]!.addedAt }, from(keyOf(1)));
+  const [earlier] = (await host.list()).removed!;
   const { fingerprint, unenrolled } = await host.ask({ type: 'resetRelay' });
   await host.clock.run(0);
   const after = await host.know();
   expect([unenrolled, host.service.enrolled, after.fingerprint, host.pipes[0]!.pipe.closed]).toEqual(['done', false, fingerprint, true]);
   expect([after.keyId, after.noisePublicKey]).not.toEqual([before.keyId, before.noisePublicKey]);
   expect([await host.status(), await host.names()]).toEqual([{ on: false, state: 'off' }, []]);
+  // Who had access is still on record, and who was removed before.
+  expect((await host.list()).removed).toEqual([earlier, ...entries.slice(0, 2).map((one) => ({ ...one, removedAt: expect.any(Number) }))]);
+  expect(host.events.slice(-2)).toEqual(entries.slice(0, 2).map((device) => ({ type: 'devicesChanged', reason: 'removed', device })));
 });
 
 // ---------------------------------------------------------------------------

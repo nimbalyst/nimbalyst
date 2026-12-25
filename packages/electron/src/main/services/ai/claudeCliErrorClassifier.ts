@@ -9,8 +9,10 @@
  * so `claudeCliErrorLog` can persist a synthetic row the existing widgets render
  * (ContextLimitWidget / RateLimitWidget / ApiServiceErrorWidget).
  *
- * Pure + dependency-free so it is trivially unit-testable.
+ * Pure so it is trivially unit-testable.
  */
+
+import { classifyFailure } from '../../../shared/analytics/failureCause';
 
 export type ClaudeCliFailureKind =
   | 'context_limit' // 400 "prompt is too long" — context window exceeded
@@ -98,5 +100,16 @@ export function classifyClaudeCliUpstreamError(input: {
     message: parsed.message ?? DEFAULT_MESSAGES[kind],
     errorType: parsed.errorType,
     retryAfter,
+  };
+}
+
+/** `ai_request_failed` properties for a failure the transcript shows. */
+export function buildClaudeCliFailureEvent(failure: ClaudeCliFailure): Record<string, string | number> {
+  const { cause, httpStatus } = classifyFailure(`API Error: ${failure.statusCode} ${failure.message}`);
+  return {
+    provider: 'claude-code-cli',
+    errorType: cause,
+    ...(httpStatus !== undefined && { httpStatus }),
+    retryAttempt: 0,
   };
 }

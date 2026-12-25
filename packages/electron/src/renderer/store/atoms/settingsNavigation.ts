@@ -182,7 +182,11 @@ export const openSettingsCommandAtom = atom<{
   category: SettingsCategory;
   scope?: SettingsScope;
   destination?: SettingsDestination;
-  /** Optional data-testid to scrollIntoView once the selected panel renders. */
+  /** Optional setting id or data-testid to scrollIntoView once the selected panel renders. */
   anchor?: string;
+  /** Revealed instead when the panel does not show `anchor`. */
+  fallbackAnchor?: string;
+  /** Also focus and briefly highlight the control inside `anchor`. */
+  focusControl?: boolean;
   timestamp: number;
 } | null>(null);

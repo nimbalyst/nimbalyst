@@ -1,0 +1,22 @@
+{
+  "type": "devicesChanged",
+  "reason": "removed",
+  "device": {
+    "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+    "fingerprint": "AAAA-AAAA-AAAA-AAA2",
+    "name": "Laptop",
+    "kind": "desktop",
+    "addedAt": 1797800000300,
+    "how": "code",
+    "addedBy": {
+      "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+      "fingerprint": "AAAA-AAAA-AAAA-AAA1",
+      "name": "Desk"
+    }
+  },
+  "by": {
+    "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+    "fingerprint": "AAAA-AAAA-AAAA-AAA1",
+    "name": "Desk"
+  }
+}

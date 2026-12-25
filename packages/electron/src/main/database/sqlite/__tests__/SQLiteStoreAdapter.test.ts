@@ -399,6 +399,34 @@ describe('SQLiteStoreAdapter', () => {
     expect(merged.rows[0].linked).toBe('sess_1'); // system key survived the merge
   });
 
+  // The inline scan deletes the rows this query returns that the file no longer
+  // holds, so a shared plan's row must stay out of it, and a row with a NULL
+  // source or source_ref must stay in.
+  it('the inline scan lookup leaves out only the shared item whose origin is the file', async () => {
+    const adapter = createSQLiteStoreAdapter(db);
+    const rows: Array<[string, string | null, string | null]> = [
+      ['shared', 'native', 'a.md'], ['inline', 'inline', null],
+      ['native-no-origin', 'native', null], ['no-source', null, 'a.md'],
+    ];
+    for (const [id, source, sourceRef] of rows) {
+      await adapter.query(
+        `INSERT INTO tracker_items (id, type, data, workspace, document_path, source, source_ref)
+         VALUES ($1, 'plan', '{}', 'ws1', 'a.md', $2, $3)`,
+        [id, source, sourceRef],
+      );
+    }
+
+    const found = await adapter.query<{ id: string }>(
+      `SELECT id, type, line_number, title, data, updated
+         FROM tracker_items
+         WHERE workspace = $1 AND document_path = $2
+           AND NOT (COALESCE(source, '') = 'native' AND COALESCE(source_ref, '') = $2)`,
+      ['ws1', 'a.md'],
+    );
+
+    expect(found.rows.map(row => row.id).sort()).toEqual(['inline', 'native-no-origin', 'no-source']);
+  });
+
   // Native creates persist their type tag but deliberately leave both issue
   // identity columns empty. Personal items and team drafts never reach the
   // team's server-side sequence; a published item receives its key from the

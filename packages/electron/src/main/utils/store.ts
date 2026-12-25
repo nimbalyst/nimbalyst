@@ -1542,9 +1542,14 @@ export function getTakenLocalKeyPrefixes(excludeWorkspacePath?: string): string[
 /**
  * Folders attached to this workspace, absolute and normalized. Never includes
  * the primary root.
+ *
+ * Reads the one field instead of going through getWorkspaceState: a project
+ * switch asks this for every rail project per running extension module, and
+ * cloning multi-megabyte entries each time blocked the main process for seconds.
+ * sanitizeAttachedFolders builds a new array, so callers never hold the cache.
  */
 export function getAttachedFolders(workspacePath: string): string[] {
-  return getWorkspaceState(workspacePath).attachedFolders ?? [];
+  return sanitizeAttachedFolders(readWorkspaceStore()[workspaceKey(workspacePath)]?.attachedFolders, workspacePath);
 }
 
 /**

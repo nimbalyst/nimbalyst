@@ -40,6 +40,7 @@ import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
 import type { TranscriptFileLocation } from '@nimbalyst/runtime/ui/AgentTranscript/components/MarkdownRenderer';
 import { revealEditorPosition } from '../TabEditor/editorRevealCommand';
 import { openFileAsWikiPage } from '../../utils/agentEditedPage';
+import { confirmFileOpensInEditor } from '../../utils/workspaceFileOperations';
 import { AgentWorkstreamLayout } from './AgentWorkstreamLayout';
 import { agentFilePlacementAtom } from '../../store/atoms/agentFilePlacement';
 import { fileViewerWidthAtom, revealWorkstreamEditorAtom, selectAgentRightPanelModeAtom } from '../../store/atoms/agentFileViewer';
@@ -1244,6 +1245,8 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
       if (location) revealEditorPosition(filePath, location);
       return;
     }
+    // A binary or oversized file gets a warning, not a revealed editor.
+    if (!(await confirmFileOpensInEditor(filePath))) return;
     revealEditor(workstreamId);
     if (editorTabsRef.current) {
       // Editor is mounted, open the file directly

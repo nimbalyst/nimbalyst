@@ -17,9 +17,10 @@ import { logger } from '../utils/logger';
 let revision = 0;
 
 /**
- * Role items carry no `click` handler, so invoking one has to perform the role
- * ourselves. Only roles reachable from a non-mac window need an entry; the
- * mac-only roles (hide/unhide/front) never render in this strip.
+ * Role items are performed here. Electron gives them a `click` too, but on
+ * macOS that click does nothing: the system menu performs the role natively.
+ * The command palette runs items from this model on every platform, so the
+ * mac-only roles are listed as well.
  */
 const ROLE_ACTIONS: Record<string, (window: BrowserWindow | null) => void> = {
   undo: (window) => window?.webContents.undo(),
@@ -46,6 +47,10 @@ const ROLE_ACTIONS: Record<string, (window: BrowserWindow | null) => void> = {
   minimize: (window) => window?.minimize(),
   close: (window) => window?.close(),
   quit: () => app.quit(),
+  hide: () => app.hide(),
+  hideothers: () => Menu.sendActionToFirstResponder('hideOtherApplications:'),
+  unhide: () => app.show(),
+  front: () => Menu.sendActionToFirstResponder('arrangeInFront:'),
 };
 
 function currentMenu(): MenuLike | null {
@@ -102,6 +107,13 @@ export function invokeWindowMenuItem(
     : BrowserWindow.getFocusedWindow();
 
   try {
+    const role = item.role?.toLowerCase();
+    const roleAction = role ? ROLE_ACTIONS[role] : undefined;
+    if (roleAction) {
+      roleAction(window);
+      return { invoked: true };
+    }
+
     // Native clicks flip the checked state before dispatching; mirror that so
     // handlers reading `menuItem.checked` see what they would natively.
     if (item.type === 'checkbox') {
@@ -116,13 +128,6 @@ export function invokeWindowMenuItem(
         browserWindow: BrowserWindow | undefined,
         event: Record<string, unknown>,
       ) => void)(item as unknown as MenuItem, window ?? undefined, {});
-      return { invoked: true };
-    }
-
-    const role = item.role?.toLowerCase();
-    const roleAction = role ? ROLE_ACTIONS[role] : undefined;
-    if (roleAction) {
-      roleAction(window);
       return { invoked: true };
     }
   } catch (error) {

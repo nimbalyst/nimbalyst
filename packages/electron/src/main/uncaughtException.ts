@@ -26,6 +26,30 @@ const WATCH_LIMIT_CODES = new Set(['EMFILE', 'ENFILE', 'ENOSPC']);
 
 type UncaughtError = Error & { code?: string; syscall?: string };
 
+/**
+ * Set by index.ts once analytics is loaded. bootstrap.ts must not import it:
+ * this module runs before the environment setup the rest of main depends on.
+ */
+let reportError: ((error: Error) => void) | null = null;
+const errorsBeforeReporter: Error[] = [];
+
+export function setUncaughtErrorReporter(reporter: (error: Error) => void): void {
+  reportError = reporter;
+  for (const error of errorsBeforeReporter.splice(0)) reporter(error);
+}
+
+function reportUncaught(error: Error): void {
+  if (!reportError) {
+    if (errorsBeforeReporter.length < 5) errorsBeforeReporter.push(error);
+    return;
+  }
+  try {
+    reportError(error);
+  } catch {
+    // Throwing here would re-enter this handler.
+  }
+}
+
 export function createUncaughtExceptionHandler(): (error: UncaughtError) => void {
   const recentErrors = new Map<string, number>(); // error key -> timestamp
   let dialogTimestamps: number[] = [];
@@ -73,6 +97,7 @@ export function createUncaughtExceptionHandler(): (error: UncaughtError) => void
       return;
     }
     recentErrors.set(errorKey, now);
+    reportUncaught(error);
 
     // Clean up old entries.
     for (const [key, ts] of recentErrors) {

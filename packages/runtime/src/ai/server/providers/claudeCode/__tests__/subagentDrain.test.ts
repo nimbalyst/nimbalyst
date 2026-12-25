@@ -20,6 +20,170 @@ import {
 } from '../subagentDrain';
 import { adoptAcknowledgedLaunch, applySystemTaskChunk, recordBackgroundEvidence, type TrackedSystemTask } from '../systemTaskChunks';
 
+describe('resumed Claude agents', () => {
+  function stream() {
+    const tasks = new Map<string, TrackedSystemTask>();
+    const notifications: Parameters<typeof applySystemTaskChunk>[0]['notifications'] = [];
+    const send = (subtype: string, run_id?: string, extra: Record<string, unknown> = {}) =>
+      applySystemTaskChunk({ tasks, notifications, draining: false, graceExpired: false, subtype,
+        chunk: { task_id: 'agent', run_id, ...extra } });
+    const start = (run?: string) => send('task_started', run, { task_type: 'local_agent', is_backgrounded: true });
+    const finish = (run?: string) => send('task_notification', run, { status: 'completed', summary: run });
+    return { tasks, notifications, send, start, finish };
+  }
+
+  it('waits for each distinct run and discards stale progress, stops and starts', () => {
+    const { tasks, notifications, send, start, finish } = stream();
+    start('a');
+    finish('a');
+    start('b');
+    send('task_progress', 'b', { usage: { tool_uses: 3 } });
+    send('task_progress', 'a', { usage: { tool_uses: 8 } });
+    send('task_updated', 'a', { patch: { status: 'killed' } });
+    send('task_notification', 'a', { status: 'stopped' });
+    start('a');
+    expect(tasks.get('agent')).toMatchObject({ status: 'running', toolCount: 3 });
+    finish('b');
+    finish('b');
+    start('b');
+    start('a');
+    expect(hasRunningTasks(tasks.values())).toBe(false);
+    expect(notifications.map(n => n.summary)).toEqual(['a', 'b']);
+  });
+
+  it('does not revive an orphan on a duplicate start without a run id', () => {
+    const { tasks, send, start } = stream();
+    send('task_notification', undefined, { status: 'stopped', reason: 'worker_restart' });
+    start();
+    expect(tasks.get('agent')?.status).toBe('stopped');
+  });
+
+  it('holds a second stop that beats its start after a worker restart', () => {
+    const { tasks, send, start, notifications } = stream();
+    send('task_notification', undefined, { status: 'stopped', reason: 'worker_restart' });
+    send('task_notification', 'b', { status: 'stopped', summary: 'b' });
+    send('task_notification', 'a', { status: 'stopped', summary: 'stale' });
+    expect(notifications).toHaveLength(0);
+    start('b');
+    start('b');
+    expect(hasRunningTasks(tasks.values())).toBe(false);
+    expect(notifications.map(n => n.summary)).toEqual(['b']);
+  });
+
+  it.each([
+    ['worker_restart', 'stopped'],
+    ['unfinished_at_resume', 'failed'],
+    ['unfinished_at_resume', 'stopped'],
+  ])('treats a %s close (%s) as history: it neither blocks, ends nor wakes for a run', (reason, status) => {
+    const { tasks, send, start, finish, notifications } = stream();
+    const orphan = () => send('task_notification', undefined, { status, reason, summary: 'orphan' });
+    orphan();
+    start('b');
+    orphan();
+    expect(tasks.get('agent')).toMatchObject({ status: 'running', runId: 'b' });
+    finish('b');
+    orphan();
+    expect(hasRunningTasks(tasks.values())).toBe(false);
+    expect(notifications.map(n => n.summary)).toEqual(['b']);
+  });
+
+  it.each([
+    ['no run', undefined],
+    ['an ended run', 'a'],
+  ])('keeps events that beat the start of a run, after %s', (_name, earlier) => {
+    const { tasks, send, start, finish, notifications } = stream();
+    if (earlier) {
+      start(earlier);
+      finish(earlier);
+    } else {
+      send('task_notification', undefined, { status: 'stopped', reason: 'worker_restart', summary: 'orphan' });
+    }
+    send('task_updated', 'b', { patch: { is_backgrounded: true } });
+    send('task_progress', 'a', { usage: { tool_uses: 8 } });
+    expect(tasks.get('agent')).toMatchObject({ status: 'running', runId: 'b', toolCount: 0 });
+    finish('b');
+    start('b');
+    expect(hasRunningTasks(tasks.values())).toBe(false);
+    expect(notifications.map(n => n.summary)).toEqual([...(earlier ? [earlier] : []), 'b']);
+  });
+
+  it('waits for the result of a run whose completed update beats its start', () => {
+    const { tasks, send, start, finish, notifications } = stream();
+    start('a');
+    finish('a');
+    send('task_updated', 'b', { patch: { status: 'completed' } });
+    start('b');
+    expect(hasRunningTasks(tasks.values())).toBe(true);
+    finish('b');
+    expect(hasRunningTasks(tasks.values())).toBe(false);
+    expect(notifications.map(n => n.summary)).toEqual(['a', 'b']);
+  });
+
+  it('does not mistake a reordered end for a restart, or revive a legacy duplicate', () => {
+    const { tasks, start, finish, notifications } = stream();
+    start('a');
+    finish('a');
+    finish('b');
+    start('b');
+    start('b');
+    expect(hasRunningTasks(tasks.values())).toBe(false);
+    expect(notifications.map(n => n.summary)).toEqual(['a', 'b']);
+    const legacy = stream();
+    legacy.start();
+    legacy.finish();
+    legacy.start();
+    expect(hasRunningTasks(legacy.tasks.values())).toBe(false);
+  });
+
+  // Recorded from SDK 0.3.355: a background agent runs one shell command, ends,
+  // and is resumed with SendMessage in the next turn, where it does so again.
+  // Trimmed to the fields the reducer reads; 'lead result' is the lead's own.
+  it('replays a recorded resume: waits for each run and wakes once with its result only', () => {
+    const agent = { task_id: 'adb4e0f412dee3938' };
+    const run = (runId: string, toolUseId: string, shellId: string, shellRun: string, word: string, tools: number) => {
+      const own = { ...agent, run_id: runId, tool_use_id: toolUseId };
+      const shell = { task_id: shellId, run_id: shellRun, owned_by_subagent: true };
+      const description = `Sleep 4 seconds then echo ${word}`;
+      return [
+        ['task_started', { ...own, description: 'say one', is_backgrounded: true, task_type: 'local_agent' }, true],
+        ['lead result', {}, true],
+        ['task_progress', { ...own, usage: { tool_uses: tools }, last_tool_name: 'Bash' }, true],
+        ['task_started', { ...shell, description, is_backgrounded: false, parent_task_id: agent.task_id, task_type: 'local_bash' }, true],
+        ['task_notification', { ...shell, status: 'completed', output_file: '', summary: description }, true],
+        ['task_updated', { ...agent, run_id: runId, patch: { status: 'completed' } }, true],
+        ['task_notification', { ...own, status: 'completed', output_file: 'agent.output', summary: word, usage: { tool_uses: tools } }, false],
+      ] as const;
+    };
+    const tasks = new Map<string, TrackedSystemTask>();
+    const wakes: Array<Array<string | undefined>> = [];
+    for (const frames of [
+      run('0my26qge3-e21ca0f6', 'toolu_agent', 'bak0asl3b', '0my26qjqv-cf3d1304', 'one', 1),
+      run('0my26qmdv-ddadf06e', 'toolu_send', 'bn1jkhte3', '0my26qp80-7668db15', 'two', 2),
+    ]) {
+      const notifications: Parameters<typeof applySystemTaskChunk>[0]['notifications'] = [];
+      let draining = false;
+      for (const [subtype, chunk, waits] of frames) {
+        if (subtype === 'lead result') draining = shouldDeferTeardownForSubagents(hasRunningTasks(tasks.values()));
+        else applySystemTaskChunk({ tasks, notifications, draining, graceExpired: false, subtype, chunk });
+        expect(hasRunningTasks(tasks.values()), `${subtype} ${JSON.stringify(chunk)}`).toBe(waits);
+      }
+      expect(shouldExitDrain(true, draining, hasRunningTasks(tasks.values()))).toBe(true);
+      wakes.push(notifications.map(n => n.summary));
+    }
+    expect(wakes).toEqual([['one'], ['two']]);
+  });
+
+  it('still reports a background shell that an agent left running', () => {
+    const { tasks, notifications } = stream();
+    const shell = { task_id: 'shell', run_id: 'a', owned_by_subagent: true };
+    const apply = (subtype: string, extra: object) => applySystemTaskChunk({
+      tasks, notifications, draining: true, graceExpired: false, subtype, chunk: { ...shell, ...extra } });
+    apply('task_started', { task_type: 'local_bash', is_backgrounded: true });
+    apply('task_notification', { status: 'completed', summary: 'built' });
+    expect(notifications.map(n => n.summary)).toEqual(['built']);
+  });
+});
+
 describe('shouldSettleTaskFromToolResult', () => {
   it('keeps a shell running only for its own launch acknowledgement', () => {
     const task = { taskId: 'shell-1', taskType: 'local_bash', status: 'running' };

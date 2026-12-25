@@ -6,6 +6,7 @@ import {
   setNotificationSettingsAtom,
   type CompletionSoundType,
 } from '../../../store/atoms/appSettings';
+import { SETTINGS_CONTROLS, settingAnchor } from '../../Settings/settingsControls';
 import { getSoundPlayer } from '../../../services/SoundPlayer';
 
 function customSoundErrorMessage(error: string, maxBytes?: number): string {
@@ -132,12 +133,13 @@ export function NotificationsPanel() {
           onChange={(checked) => updateSettings({ completionSoundEnabled: checked })}
           name="Enable Completion Sounds"
           description="Play an audio notification when AI chat or agent completes a response."
+          settingId="notifications.completion-sounds"
         />
 
         {completionSoundEnabled && (
-          <div className="setting-item py-3 mt-4">
+          <div className="setting-item py-3 mt-4" {...settingAnchor('notifications.sound-type')}>
             <div className="setting-text flex flex-col gap-0.5">
-              <span className="setting-name text-sm font-medium text-[var(--nim-text)]">Sound Type</span>
+              <span className="setting-name text-sm font-medium text-[var(--nim-text)]">{SETTINGS_CONTROLS['notifications.sound-type'].title}</span>
               <span className="setting-description text-xs leading-relaxed text-[var(--nim-text-muted)]">
                 Choose the sound to play when a response completes.
               </span>
@@ -186,27 +188,29 @@ export function NotificationsPanel() {
               </div>
             )}
 
-            <div className="setting-text flex flex-col gap-0.5 mt-4">
-              <div className="flex items-center justify-between">
-                <span className="setting-name text-sm font-medium text-[var(--nim-text)]">Volume</span>
-                <span className="setting-value text-xs font-medium tabular-nums text-[var(--nim-text-muted)]">
-                  {completionSoundVolume}%
+            <div {...settingAnchor('notifications.volume')}>
+              <div className="setting-text flex flex-col gap-0.5 mt-4">
+                <div className="flex items-center justify-between">
+                  <span className="setting-name text-sm font-medium text-[var(--nim-text)]">Volume</span>
+                  <span className="setting-value text-xs font-medium tabular-nums text-[var(--nim-text-muted)]">
+                    {completionSoundVolume}%
+                  </span>
+                </div>
+                <span className="setting-description text-xs leading-relaxed text-[var(--nim-text-muted)]">
+                  Playback volume as a percentage of your system volume.
                 </span>
               </div>
-              <span className="setting-description text-xs leading-relaxed text-[var(--nim-text-muted)]">
-                Playback volume as a percentage of your system volume.
-              </span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={completionSoundVolume}
+                onChange={(e) => updateSettings({ completionSoundVolume: Number(e.target.value) })}
+                aria-label="Completion sound volume"
+                className="w-full mt-2 cursor-pointer accent-[var(--nim-primary)]"
+              />
             </div>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              step={1}
-              value={completionSoundVolume}
-              onChange={(e) => updateSettings({ completionSoundVolume: Number(e.target.value) })}
-              aria-label="Completion sound volume"
-              className="w-full mt-2 cursor-pointer accent-[var(--nim-primary)]"
-            />
 
             <button
               onClick={handleTestSound}
@@ -237,6 +241,7 @@ export function NotificationsPanel() {
           }}
           name="Enable OS Notifications"
           description="Native system notifications when AI completes a response. Respects Do Not Disturb."
+          settingId="notifications.os"
         />
 
         {osNotificationsEnabled && (
@@ -244,8 +249,8 @@ export function NotificationsPanel() {
             <SettingsToggle
               checked={notifyWhenFocused}
               onChange={(checked) => updateSettings({ notifyWhenFocused: checked })}
-              name="Notify Even When Focused"
               description="Show notifications even when the app is focused, unless viewing that session."
+              settingId="notifications.when-focused"
             />
 
             <div className="setting-item py-3">
@@ -280,8 +285,8 @@ export function NotificationsPanel() {
         <SettingsToggle
           checked={settings.sessionBlockedNotificationsEnabled}
           onChange={(checked) => updateSettings({ sessionBlockedNotificationsEnabled: checked })}
-          name="Notify When Session Needs Attention"
           description="Notify when a session is waiting for input (permissions, questions, plan reviews, commits)."
+          settingId="notifications.session-blocked"
         />
       </div>
     </div>

@@ -16,6 +16,9 @@ import {
 /** A task as `activeTasks` tracks it. Mutated in place. */
 export interface TrackedSystemTask {
   taskId: string;
+  runId?: string;
+  /** Opened by an event that beat the run's start; only its notification ends it. */
+  awaitingStart?: boolean;
   description: string;
   taskType?: string;
   status: 'running' | 'completed' | 'failed' | 'stopped';
@@ -133,7 +136,8 @@ export function persistedTasks(tasks: Iterable<TrackedSystemTask>): Array<Omit<T
  * Unknown means the CLI never told us it launched the task, so there is nothing
  * to keep open for it. Corrected and extended by V1-21: the Unknown column's
  * notification row, and a fourth prior state, tracked terminal (completed,
- * failed, stopped, killed, or reaped when its CLI ended). Terminal is absorbing:
+ * failed, stopped, killed, or reaped when its CLI ended). Terminal is absorbing
+ * within a run:
  *
  * | Event                                   | Tracked terminal                                    | Unknown                                    |
  * |-----------------------------------------|-----------------------------------------------------|--------------------------------------------|
@@ -151,10 +155,12 @@ export function persistedTasks(tasks: Iterable<TrackedSystemTask>): Array<Omit<T
  * | task_notification, result recorded      | unchanged, not recorded again                       | n/a                                        |
  *
  * In every row the shell leaves `acknowledged` only into a tracked entry, which
- * stays running until a terminal event, and an ended task never runs again. No
- * row creates a running entry except task_started for a task not known to have
- * ended. Task ids are treated as single use: the CLI generates a fresh id for
- * each launch, and nothing we have seen reuses one for a new run.
+ * stays running until a terminal event. A resumed agent reuses its task_id with
+ * a new run_id, and run ids sort in the order the runs opened. An older run's
+ * event is ignored; a newer run's start or notification uses the Unknown column,
+ * and any other event of it opens a running entry. Without a run_id nothing can
+ * revive an ended task, and a resumed process closing an orphan (`reason`) only
+ * records that it ended.
  *
  * Every carrier of background evidence goes through recordBackgroundEvidence,
  * which releases a held result exactly once (`terminalNotified`). A result held
@@ -213,9 +219,41 @@ export interface ApplySystemTaskChunkParams {
 export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolean {
   const { subtype, chunk, tasks, draining, graceExpired, notifications } = params;
   const log = params.log ?? (() => {});
+  let prior = tasks.get(chunk.task_id);
+  const runId = typeof chunk.run_id === 'string' && chunk.run_id ? chunk.run_id : undefined;
+  // A resumed process closing a task it never registered. It describes an
+  // earlier process, so it cannot end a registered run or be worth a wake.
+  const isOrphanClose = subtype === 'task_notification' && !runId
+    && (chunk.reason === 'worker_restart' || chunk.reason === 'unfinished_at_resume');
+  if (isOrphanClose && prior && (prior.runId || prior.status !== 'running')) return false;
+  if (prior && runId && runId !== prior.runId) {
+    if (prior.runId && runId < prior.runId) return false;
+    if (!prior.runId && prior.status === 'running') {
+      // Tracked from its launch acknowledgement, before any event named the run.
+      prior.runId = runId;
+    } else if (subtype === 'task_started' || subtype === 'task_notification') {
+      // Use the unseen-task path below without inheriting any terminal flags.
+      prior = undefined;
+    } else {
+      // Any event proves the run opened. Track it now, so its evidence is kept
+      // and late events of the previous run are recognized as such.
+      prior = {
+        taskId: chunk.task_id,
+        runId,
+        awaitingStart: true,
+        description: prior.description,
+        taskType: prior.taskType,
+        status: 'running',
+        startedAt: Date.now(),
+        toolCount: 0,
+        tokenCount: 0,
+        durationMs: 0,
+      };
+      tasks.set(chunk.task_id, prior);
+    }
+  }
 
   if (subtype === 'task_started') {
-    const prior = tasks.get(chunk.task_id);
     // Terminal is absorbing: a start that arrives after the task ended (its
     // notification overtook it, or it was reaped) must not make it running
     // again, or the drain waits for a task that already finished (V1-21).
@@ -229,6 +267,7 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
     const wasBackgrounded = prior?.isBackgrounded === true;
     tasks.set(chunk.task_id, {
       taskId: chunk.task_id,
+      runId: runId ?? prior?.runId,
       description: chunk.description || '',
       taskType: chunk.task_type,
       status: 'running',
@@ -246,7 +285,7 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
     return true;
   }
 
-  const existing = tasks.get(chunk.task_id);
+  const existing = prior;
   if (!existing) {
     // A notification for a task we never saw start or acknowledged. Keep it as
     // ended, so a start that arrives later cannot open a running entry for it,
@@ -256,6 +295,7 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
     const status = chunk.status === 'failed' || chunk.status === 'stopped' ? chunk.status : 'completed';
     tasks.set(chunk.task_id, {
       taskId: chunk.task_id,
+      runId,
       description: typeof chunk.description === 'string' ? chunk.description : '',
       status,
       startedAt: Date.now(),
@@ -264,7 +304,7 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
       tokenCount: 0,
       durationMs: 0,
       summary: chunk.summary,
-      pendingTerminalNotification: {
+      ...(!isOrphanClose && { pendingTerminalNotification: {
         taskId: chunk.task_id,
         description: typeof chunk.description === 'string' ? chunk.description : '',
         status,
@@ -272,9 +312,9 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
         outputFile: chunk.output_file,
         killedByTeardown: false,
         elapsedMs: 0,
-      },
+      } }),
     });
-    log(`[CLAUDE-CODE] SUBAGENT_TASK notification for an unseen task: id=${chunk.task_id} status=${status}; result held`);
+    log(`[CLAUDE-CODE] SUBAGENT_TASK notification for an unseen task: id=${chunk.task_id} status=${status}${isOrphanClose ? '' : '; result held'}`);
     return true;
   }
 
@@ -322,7 +362,11 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
           && { backgroundDeadlineReached: true }),
         elapsedMs: Date.now() - existing.startedAt,
       };
-      if (shouldRecordTerminalNotification(existing, draining)) {
+      // A command an agent ran in its own foreground can start after the lead's
+      // result, so draining proves nothing about it: the agent already read its
+      // output, and the lead never launched it.
+      const impliedBackground = draining && chunk.owned_by_subagent !== true;
+      if (shouldRecordTerminalNotification(existing, impliedBackground)) {
         existing.terminalNotified = true;
         existing.pendingTerminalNotification = undefined;
         notifications.push(record);
@@ -352,7 +396,9 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
     // rewrites how it ended (V1-21).
     const ended = existing.status !== 'running';
     const mapped = mapTaskUpdatedPatchStatus(patch.status);
-    if (!ended && shouldApplyTaskUpdatedStatus(mapped, draining)) {
+    // The same holds before the start: ending the run here would turn its start
+    // into a late duplicate, and nothing would wait for the notification.
+    if (!ended && !existing.awaitingStart && shouldApplyTaskUpdatedStatus(mapped, draining)) {
       existing.status = mapped!;
     }
     if (!ended && typeof patch.error === 'string' && patch.error) existing.summary = patch.error;

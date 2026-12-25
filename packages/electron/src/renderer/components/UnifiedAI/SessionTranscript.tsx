@@ -3015,6 +3015,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
       <SessionAIInput
         ref={inputRef}
         testId={mode === 'chat' ? 'files-mode-chat-input' : 'agent-mode-chat-input'}
+        analyticsPlacement={mode === 'chat' ? 'files_chat' : 'agent_session'}
         onSend={handleSend}
         onCancel={handleCancel}
         isLoading={isLoading}

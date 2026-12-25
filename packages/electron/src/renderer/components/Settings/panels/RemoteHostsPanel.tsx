@@ -37,6 +37,7 @@ import type { HostNotRemovedReply, HostRemovalReply, HostSetupReply } from '../.
 import { setupDoneNoticeText, setupNotStartedNoticeText, type RemoteHostSetupView } from './remoteHostSetupView';
 import { actionFailedNoticeText, dismissRemoteHostNotice, folderRemovedNoticeText, notRemovedNoticeText, pushRemoteHostNotice, removalFailedNoticeText, removedNoticeText, remoteHostCardView, switchedNoticeText, switchRefusedNoticeText, type RemoteHostButtonId, type RemoteHostCardView, type RemoteHostFolderCounts, type RemoteHostInFlight, type RemoteHostIntent, type RemoteHostLine, type RemoteHostNotice, type RemoteHostNoticeTone } from './remoteHostCardView';
 import './RemoteHostsPanel.css';
+import { settingAnchor } from '../settingsControls';
 
 const headingClass = 'text-[13px] font-semibold text-[var(--nim-text)] mb-1';
 const hintClass = 'text-[12px] leading-relaxed text-[var(--nim-text-muted)]';
@@ -103,7 +104,7 @@ function RemoteHostAddForm(): React.ReactElement {
   ) : null);
 
   return (
-    <form className="remote-host-add-form" onSubmit={submit} aria-label="Add a remote host">
+    <form {...settingAnchor('remote-hosts.add')} className="remote-host-add-form" onSubmit={submit} aria-label="Add a remote host">
       <h4 className={headingClass}>Add a host</h4>
       <p className={hintClass}>
         The machine must accept ssh from this computer without a password prompt (a key in your SSH agent). If it does not run <code>nimbalyst-node host</code> yet, add it and Nimbalyst offers to set it up.
@@ -498,7 +499,7 @@ export function RemoteHostsPanel(): React.ReactElement {
         <RemoteHostAddForm />
       </section>
 
-      <section className="remote-hosts-section py-4">
+      <section {...settingAnchor('remote-hosts.hosts')} className="remote-hosts-section py-4">
         <h4 className={headingClass}>Hosts</h4>
         {listProblem && <p className="remote-hosts-list-problem text-[12px] leading-relaxed mb-2 text-[var(--nim-error)] select-text" role="status">{HOST_LIST_PROBLEMS[listProblem]}</p>}
         {notices.length > 0 && (

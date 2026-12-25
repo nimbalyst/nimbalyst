@@ -95,7 +95,8 @@ export function NavigationDialogKeyboardHandler({
 
       // Chords from shared/shortcutRegistry.ts; a turned-off id is skipped.
       let initialTab: UnifiedQuickOpenTab | null = null;
-      if (isShortcut(e, 'window.projectQuickOpen')) initialTab = 'projects';
+      if (isShortcut(e, 'window.commandPalette')) initialTab = 'commands';
+      else if (isShortcut(e, 'window.projectQuickOpen')) initialTab = 'projects';
       else if (isShortcut(e, 'window.contentSearch')) initialTab = 'in-files';
       else if (isShortcut(e, 'window.promptQuickOpen')) initialTab = 'prompts';
       else if (isShortcut(e, 'window.globalSearch')) initialTab = 'search';
@@ -126,6 +127,9 @@ export function NavigationDialogKeyboardHandler({
 
     let initialTab: UnifiedQuickOpenTab;
     switch (dialogId) {
+      case 'command-palette':
+        initialTab = 'commands';
+        break;
       case 'project-quick-open':
         initialTab = 'projects';
         break;

@@ -1,12 +1,13 @@
 import { isShortcutDisabled, type ShortcutId } from '../../shared/shortcutRegistry';
 
-export type QuickOpenKeyTab = 'projects' | 'in-files' | 'prompts' | 'search' | 'team' | 'files' | 'sessions';
+export type QuickOpenKeyTab = 'commands' | 'projects' | 'in-files' | 'prompts' | 'search' | 'team' | 'files' | 'sessions';
 
 type TabKeyEvent = Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey'>;
 
 /** The global quick-open chords and the tab each one selects while the dialog is open. */
 const TAB_KEYS: ReadonlyArray<{ shift: boolean; letters: readonly string[]; tab: QuickOpenKeyTab; id: ShortcutId }> = [
-  { shift: true, letters: ['P', 'p'], tab: 'projects', id: 'window.projectQuickOpen' },
+  { shift: true, letters: ['P', 'p'], tab: 'commands', id: 'window.commandPalette' },
+  { shift: false, letters: ['p'], tab: 'projects', id: 'window.projectQuickOpen' },
   { shift: true, letters: ['F', 'f'], tab: 'in-files', id: 'window.contentSearch' },
   { shift: true, letters: ['L', 'l'], tab: 'prompts', id: 'window.promptQuickOpen' },
   { shift: true, letters: ['O', 'o'], tab: 'search', id: 'window.globalSearch' },

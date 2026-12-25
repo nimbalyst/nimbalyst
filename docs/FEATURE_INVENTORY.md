@@ -596,6 +596,8 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 
 - Back/forward history (Cmd+[ / Cmd+])
 - Cross-mode navigation
+- Command palette (Cmd+Shift+P) — a Quick Open "Commands" tab that lists menu and extension commands, settings pages and the individual settings on them, in full when it opens and narrowed by typing. Files, sessions and trackers stay in their own tabs. On/off settings and fixed choices that take effect at once, and the theme, are changed in place from a list of values; other settings open on their page at the control; typing `>` in most other tabs jumps to it. Settings that extensions add are found by page only.
+- Project switcher (Cmd+P)
 - Session quick open (Cmd+L) — Shift+Tab searches message contents, not just titles
 - Prompt quick open (Cmd+Shift+L), with filters for user-authored and agent-sent prompts
 - Content search (Cmd+Shift+F)
@@ -614,7 +616,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Multi-project rail with an optional "Allow unlimited projects" setting. The default is eight projects per window; enabling unlimited projects can use more memory and CPU. Turning it off keeps current and restored projects open.
 - Reorder project rail icons by dragging, Move up/down, or Sort by name; order persists without changing the active project.
 - Drag a project from one window's rail to another window's rail to move it there, or drop it outside every window to open it in a new window at that spot. A window whose last project is dragged away closes.
-- Start page (Cmd+P): a window with no project shows Open folder, New project, recent projects, your agents and a tutorial link; choosing a project turns that same window into the project window
+- Start page (Window > Projects): a window with no project shows Open folder, New project, recent projects, your agents and a tutorial link; choosing a project turns that same window into the project window
 - System tray with session status and click-to-navigate
 - macOS menu bar fleet monitoring -- follow active sessions, see which need attention, and open them from the menu bar
 - Dock badge for sessions needing attention

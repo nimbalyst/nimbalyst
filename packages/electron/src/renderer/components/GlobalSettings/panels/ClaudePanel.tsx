@@ -1,6 +1,7 @@
 import React from 'react';
 import { ProviderConfig, Model } from '../../Settings/SettingsView';
 import { SettingsToggle } from '../SettingsToggle';
+import { settingAnchor } from '../../Settings/settingsControls';
 
 interface ClaudePanelProps {
   config: ProviderConfig;
@@ -39,14 +40,14 @@ export function ClaudePanel({
 
       <SettingsToggle
         variant="enable"
-        name="Enable Claude"
+        settingId="claude.enabled"
         checked={config.enabled}
         onChange={onToggle}
       />
 
       {config.enabled && (
         <>
-          <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
+          <div {...settingAnchor('claude.api')} className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
             <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">API Configuration</h4>
             <div className="api-key-section mt-4">
               <div className="api-key-row flex gap-2 items-center">
@@ -78,7 +79,7 @@ export function ClaudePanel({
             </div>
           </div>
 
-          <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
+          <div {...settingAnchor('claude.models')} className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
             <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">Available Models</h4>
             {loading && (
               <div className="models-loading text-sm text-[var(--nim-text-muted)] py-2">Loading models...</div>

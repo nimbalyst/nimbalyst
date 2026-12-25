@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { classifyClaudeCliUpstreamError } from '../claudeCliErrorClassifier';
+import { buildClaudeCliFailureEvent, classifyClaudeCliUpstreamError } from '../claudeCliErrorClassifier';
 
 /**
  * NIM-808 — a failed `claude-code-cli` turn must surface in the rich transcript.
@@ -55,5 +55,17 @@ describe('classifyClaudeCliUpstreamError', () => {
 
   it('returns null for a success status', () => {
     expect(classifyClaudeCliUpstreamError({ statusCode: 200 })).toBeNull();
+  });
+});
+
+describe('buildClaudeCliFailureEvent', () => {
+  it.each([
+    [429, 'rate_limit'],
+    [529, 'overloaded'],
+    [401, 'auth'],
+    [502, 'server_error'],
+  ])('reports %i as %s without the message', (statusCode, errorType) => {
+    const failure = classifyClaudeCliUpstreamError({ statusCode, body: JSON.stringify({ error: { message: 'details for jane@example.com' } }) })!;
+    expect(buildClaudeCliFailureEvent(failure)).toEqual({ provider: 'claude-code-cli', errorType, httpStatus: statusCode, retryAttempt: 0 });
   });
 });

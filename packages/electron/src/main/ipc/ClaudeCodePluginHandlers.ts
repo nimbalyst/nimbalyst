@@ -244,6 +244,31 @@ function registryLinkError(jsonPath: string): Error {
   return new Error(`The link ${jsonPath} points to a missing file: ${fs.readlinkSync(jsonPath)}`);
 }
 
+let registryQueue: Promise<void> = Promise.resolve();
+
+/**
+ * Runs registry changes one at a time.
+ *
+ * Install and uninstall both read `installed_plugins.json`, change it and
+ * write it back. Two of them at once would each write their own copy, and the
+ * later write would drop the other's change. Each change reads the file inside
+ * its turn, so it starts from what the previous change wrote.
+ *
+ * Args:
+ *     change::(() => Promise<T>): the read-change-write step to run.
+ *
+ * Returns:
+ *     Promise<T>: the result of `change`, after every earlier change finished.
+ */
+function withRegistryLock<T>(change: () => Promise<T>): Promise<T> {
+  const run = registryQueue.then(change);
+  registryQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+/**
+ * Read the installed_plugins.json file
+ */
 async function readInstalledPluginsJson(): Promise<InstalledPluginsJson> {
   const jsonPath = getInstalledPluginsJsonPath();
   let content: string;
@@ -459,11 +484,20 @@ function downloadFile(url: string, destPath: string): Promise<void> {
 }
 
 /**
+ * Makes git give up on a transfer that has stalled: under 1000 bytes a second
+ * for a full minute. Installs of one plugin wait for each other, so a clone
+ * whose connection went quiet would otherwise block every later install of
+ * that plugin until the app restarted. A slow clone that is still moving is
+ * not affected.
+ */
+const STALLED_TRANSFER_CONFIG = ['-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=60'];
+
+/**
  * Execute a git command safely using spawn
  */
 function execGit(args: string[], options?: { cwd?: string }): Promise<void> {
   return new Promise((resolve, reject) => {
-    const proc = spawn('git', args, {
+    const proc = spawn('git', [...STALLED_TRANSFER_CONFIG, ...args], {
       windowsHide: true,
       cwd: options?.cwd,
       stdio: 'pipe',
@@ -497,7 +531,7 @@ async function cloneGitHubSubdirectory(
   destPath: string
 ): Promise<void> {
   // Create a temp directory for the clone
-  const tempDir = path.join(os.tmpdir(), `claude-plugin-${Date.now()}`);
+  const tempDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'claude-plugin-'));
   let copyCompleted = false;
 
   try {
@@ -583,10 +617,18 @@ async function getGitCommitSha(repoPath: string): Promise<string> {
   });
 }
 
+type PluginChangeResult = { success: boolean; error?: string };
+
+/** The last install started for each plugin, so a second one waits for it. */
+const pendingInstalls = new Map<string, Promise<PluginChangeResult>>();
+
 /**
- * Install a plugin directly by downloading from GitHub
+ * Install a plugin directly by downloading from GitHub.
+ *
+ * Installs of one plugin share a folder, which a failed install deletes, so
+ * they run one after another. Different plugins still download together.
  */
-async function installPlugin(pluginName: string, source: string): Promise<{ success: boolean; error?: string }> {
+async function installPlugin(pluginName: string, source: string): Promise<PluginChangeResult> {
   // Determine source name and plugin key
   let sourceName = 'claude-plugins-official';
   if (source.startsWith('http') && !source.includes('claude-plugins-official')) {
@@ -600,12 +642,31 @@ async function installPlugin(pluginName: string, source: string): Promise<{ succ
   const version = '1.0.0'; // Default version
   const installPath = path.join(getPluginsDirectory(), 'cache', sourceName, pluginName, version);
 
+  const start = () => downloadAndRecordPlugin({ pluginName, source, pluginKey, version, installPath });
+  const previous = pendingInstalls.get(installPath);
+  const run = previous ? previous.then(start, start) : start();
+  pendingInstalls.set(installPath, run);
+  try {
+    return await run;
+  } finally {
+    if (pendingInstalls.get(installPath) === run) pendingInstalls.delete(installPath);
+  }
+}
+
+async function downloadAndRecordPlugin({ pluginName, source, pluginKey, version, installPath }: {
+  pluginName: string;
+  source: string;
+  pluginKey: string;
+  version: string;
+  installPath: string;
+}): Promise<PluginChangeResult> {
   // Read the registry before anything below can touch the install folder: the
   // failure cleanup removes `installPath`, which may hold a real install the
-  // unreadable registry no longer shows.
+  // unreadable registry no longer shows. The lock waits for an uninstall that
+  // is still deleting this folder.
   let installedJson: InstalledPluginsJson;
   try {
-    installedJson = await readInstalledPluginsJson();
+    installedJson = await withRegistryLock(readInstalledPluginsJson);
   } catch (err) {
     logger.main.error('[ClaudePlugins] Could not read installed_plugins.json; not installing:', err);
     return { success: false, error: `Could not read the installed plugins list: ${err instanceof Error ? err.message : String(err)}` };
@@ -652,27 +713,24 @@ async function installPlugin(pluginName: string, source: string): Promise<{ succ
       return { success: false, error: `Unknown source format: ${source}` };
     }
 
-    // Update installed_plugins.json
+    // Update installed_plugins.json. Read it again inside the registry lock:
+    // the copy read before the clone may be seconds old, and another install
+    // or uninstall may have written since.
     const now = new Date().toISOString();
-
-    if (!installedJson.plugins[pluginKey]) {
-      installedJson.plugins[pluginKey] = [];
-    }
-
-    // Remove any existing user scope entry
-    installedJson.plugins[pluginKey] = installedJson.plugins[pluginKey].filter(e => e.scope !== 'user');
-
-    // Add new entry
-    installedJson.plugins[pluginKey].push({
-      scope: 'user',
-      installPath,
-      version,
-      installedAt: now,
-      lastUpdated: now,
-      gitCommitSha,
+    await withRegistryLock(async () => {
+      const registry = await readInstalledPluginsJson();
+      // Remove any existing user scope entry, then add the new one.
+      registry.plugins[pluginKey] = (registry.plugins[pluginKey] ?? []).filter(e => e.scope !== 'user');
+      registry.plugins[pluginKey].push({
+        scope: 'user',
+        installPath,
+        version,
+        installedAt: now,
+        lastUpdated: now,
+        gitCommitSha,
+      });
+      await writeInstalledPluginsJson(registry);
     });
-
-    await writeInstalledPluginsJson(installedJson);
 
     logger.main.info(`[ClaudePlugins] Successfully installed plugin: ${pluginName} at ${installPath}`);
     return { success: true };
@@ -740,6 +798,23 @@ function resolvePluginKey(
  * 2. The user-scoped installation when none is provided.
  */
 async function uninstallPlugin(target: UninstallTarget): Promise<{ success: boolean; error?: string }> {
+  return withRegistryLock(() => uninstallPluginLocked(target));
+}
+
+/**
+ * Removes one plugin installation and its registry entry.
+ *
+ * Runs only inside `withRegistryLock`, so the registry it reads is not changed
+ * by another install or uninstall before it writes.
+ *
+ * Args:
+ *     target::(UninstallTarget): the plugin name, and optionally its source,
+ *         scope and project path.
+ *
+ * Returns:
+ *     Promise<{ success: boolean; error?: string }>: the outcome for the caller.
+ */
+async function uninstallPluginLocked(target: UninstallTarget): Promise<{ success: boolean; error?: string }> {
   try {
     logger.main.info(`[ClaudePlugins] Uninstalling plugin: ${target.name}@${target.source ?? '(unspecified)'}`);
 

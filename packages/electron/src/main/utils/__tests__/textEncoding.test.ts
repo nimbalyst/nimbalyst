@@ -1,6 +1,34 @@
 import { describe, it, expect } from 'vitest';
 import * as chardet from 'chardet';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { decodeTextFileBuffer } from '../textEncoding';
+import { verifyFileSave } from '../../file/verifyFileSave';
+
+// The editor's save baseline is the decoded text. The save check reads the
+// file again, and must decode it the same way or every save of a file that is
+// not plain UTF-8 is refused as "changed on disk".
+describe('the save check on a file the decoder had to convert', () => {
+  const cases: Array<[string, Buffer]> = [
+    ['UTF-8 with a byte-order mark', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('# Title\n', 'utf8')])],
+    ['UTF-16 LE with a byte-order mark', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('# Title\n', 'utf16le')])],
+    ['Latin-1', Buffer.from('caf\u00e9 r\u00e9sum\u00e9 na\u00efve fa\u00e7ade\n', 'latin1')],
+  ];
+  for (const [name, bytes] of cases) {
+    it(`accepts the text the editor loaded from a ${name} file`, () => {
+      const dir = mkdtempSync(join(tmpdir(), 'nim-save-check-'));
+      try {
+        const file = join(dir, 'note.md');
+        writeFileSync(file, bytes);
+        const loaded = decodeTextFileBuffer(readFileSync(file)).content;
+        expect(verifyFileSave(file, loaded)).toBeNull();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+});
 
 describe('decodeTextFileBuffer', () => {
   // Regression for GitHub #794 / NIM-1575: UTF-8 markdown with smart punctuation

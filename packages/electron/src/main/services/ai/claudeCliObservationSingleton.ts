@@ -41,7 +41,7 @@ import {
   logClaudeCliContextUsage,
   noteClaudeCliObserved1mSupport,
 } from './claudeCliContextUsage';
-import { classifyClaudeCliUpstreamError } from './claudeCliErrorClassifier';
+import { buildClaudeCliFailureEvent, classifyClaudeCliUpstreamError } from './claudeCliErrorClassifier';
 import { createClaudeCliErrorSurfacePolicy } from './claudeCliErrorSurfacePolicy';
 import { logClaudeCliUpstreamError } from './claudeCliErrorLog';
 import { extractToolResults } from './claudeCliObservation/claudeApiRequestParser';
@@ -332,6 +332,11 @@ export async function startClaudeCliProxyObservation(opts: {
       }
 
       void logClaudeCliUpstreamError({ sessionId, workspacePath, failure });
+      try {
+        AnalyticsService.getInstance().sendEvent('ai_request_failed', buildClaudeCliFailureEvent(failure));
+      } catch {
+        // analytics is best-effort
+      }
     },
   });
 
