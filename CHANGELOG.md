@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- The sessions Kanban board remembers which columns are collapsed in each workspace.
 
 ### Removed
 <!-- Removed features go here -->
