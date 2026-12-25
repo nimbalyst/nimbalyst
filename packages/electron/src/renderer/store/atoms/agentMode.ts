@@ -46,6 +46,8 @@ export interface SessionHistoryLayout {
    */
   manualOrder: string[];
   viewMode: 'list' | 'kanban';
+  /** Phase columns collapsed on the sessions Kanban board. */
+  collapsedKanbanColumns: string[];
   /** One line per session row instead of title plus a metadata line. */
   compactRows: boolean;
   /** Thin context-window fill bar under each session title. */
@@ -96,6 +98,7 @@ const DEFAULT_SESSION_HISTORY_LAYOUT: SessionHistoryLayout = {
   sortOrder: 'updated',
   manualOrder: [],
   viewMode: 'list',
+  collapsedKanbanColumns: [],
   compactRows: false,
   showContextUsage: false,
 };
@@ -129,6 +132,9 @@ export function mergeWithDefaults(persisted: Partial<AgentModeLayout> | undefine
       : 'updated',
     manualOrder: Array.isArray(persisted?.sessionHistoryLayout?.manualOrder)
       ? persisted.sessionHistoryLayout.manualOrder.filter((id): id is string => typeof id === 'string')
+      : [],
+    collapsedKanbanColumns: Array.isArray(persisted?.sessionHistoryLayout?.collapsedKanbanColumns)
+      ? persisted.sessionHistoryLayout.collapsedKanbanColumns.filter((key): key is string => typeof key === 'string')
       : [],
     compactRows: persisted?.sessionHistoryLayout?.compactRows === true,
     showContextUsage: persisted?.sessionHistoryLayout?.showContextUsage === true,
@@ -230,6 +236,11 @@ export const showContextUsageAtom = atom(
 /** View mode for session history (list or kanban) */
 export const viewModeAtom = atom(
   (get) => get(agentModeLayoutAtom).sessionHistoryLayout.viewMode
+);
+
+/** Phase columns collapsed on the sessions Kanban board */
+export const collapsedKanbanColumnsAtom = atom(
+  (get) => get(agentModeLayoutAtom).sessionHistoryLayout.collapsedKanbanColumns
 );
 
 /** Whether the todo panel is collapsed */
