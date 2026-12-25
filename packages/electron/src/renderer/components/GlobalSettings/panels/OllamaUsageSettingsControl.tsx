@@ -3,6 +3,7 @@ import { useAtomValue } from 'jotai';
 import { isOllamaCloudEndpoint, type OllamaUsageSettings } from '../../../../shared/ollamaAccountUsage';
 import { activeWorkspacePathAtom } from '../../../store/atoms/openProjects';
 import { ollamaUsageSettingsVersionAtom } from '../../../store/atoms/providerUsageAtoms';
+import { SETTINGS_CONTROLS, settingAnchor } from '../../Settings/settingsControls';
 
 interface Props {
   endpoints: { id: string; name: string; baseUrl: string; hasApiKey: boolean }[];
@@ -54,7 +55,7 @@ function ProjectOllamaUsageSettings({ workspace, endpoints, reloadEndpoints }: P
   }
 
   return (
-    <section className="ollama-usage-settings mb-4 border-b border-nim pb-4">
+    <section {...settingAnchor('openai-compatible.ollama-usage')} className="ollama-usage-settings mb-4 border-b border-nim pb-4">
       <label className="flex items-center gap-2 text-sm font-medium text-nim">
         <input
           type="checkbox"
@@ -62,7 +63,7 @@ function ProjectOllamaUsageSettings({ workspace, endpoints, reloadEndpoints }: P
           disabled={saving || !settings}
           onChange={event => { if (settings) void save({ ...settings, enabled: event.target.checked }); }}
         />
-        Show Ollama Cloud usage for this project
+        {SETTINGS_CONTROLS['openai-compatible.ollama-usage'].title}
       </label>
       {settings?.enabled && (
         <label className="mt-2 flex flex-col gap-1 text-xs text-nim-muted">

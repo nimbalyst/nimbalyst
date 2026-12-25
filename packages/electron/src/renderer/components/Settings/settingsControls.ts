@@ -193,6 +193,11 @@ const CONTROLS = {
   'lmstudio.models': { ...MODELS, title: 'Available Models', requires: 'lmstudio.enabled' },
   'openai-compatible.enabled': { title: 'Enable OpenAI-compatible endpoints' },
   'openai-compatible.endpoints': { title: 'Endpoints', aliases: ['base url', 'custom endpoint'], requires: 'openai-compatible.enabled' },
+  'openai-compatible.ollama-usage': {
+    title: 'Show Ollama Cloud usage for this project',
+    aliases: ['ollama credits', 'ollama usage meter'],
+    needs: 'an Ollama Cloud endpoint',
+  },
 
   'marketplace.github': { title: 'Install from GitHub', aliases: ['install extension from url'], needs: 'the security warning to be accepted' },
 
