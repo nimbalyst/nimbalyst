@@ -125,6 +125,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tracker field edits, kanban card moves and archive actions that fail to save show an error with the reason, instead of appearing to do nothing
 - Changing model visibility or default effort in Settings skips a redundant model list refresh
 - Improved contrast for run sheet step and finding labels, progress markers, and decision text and controls, including the disabled Answer button.
+- Git repositories cloned inside a project and ignored by its `.gitignore` now get status badges and appear in the Git panel's repo picker and the title-bar branch menu.
+- Edits inside a repository cloned in the project and ignored by its `.gitignore` now reach the file tree and open editors, following that clone's own ignore rules.
 
 ### Removed
 <!-- Removed features go here -->
