@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - YouTube embeds in packaged desktop builds now send the Referer the player requires, which addresses "Error 153".
 - Remote hosts (alpha): a Codex session just created on a remote host showed your prompt but not the agent's reply. The reply now appears.
 - An open markdown document keeps your edits when an extension loads or is turned on or off. Previously the editor could go back to the text from when the document was opened, and the next autosave wrote that over the file.
+- Pressing Escape in the message box while a reply is running stops the reply even when a walkthrough callout is open. Previously the first press only closed the callout.
 
 ### Removed
 <!-- Removed features go here -->

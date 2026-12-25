@@ -128,9 +128,10 @@ export function isRichTextEditingTarget(target: EventTarget | null): boolean {
  * True when the keystroke landed inside a surface that claims `chord` for
  * itself with `data-claims-shortcuts="mod+k mod+b"` (the CSV grid uses Cmd+K
  * for links and Cmd+B for bold; the drawing editor uses Cmd+D to duplicate,
- * #1677). Opt-in per element; nothing else changes.
+ * #1677; the message box uses Escape to stop a running reply, #2319). Opt-in
+ * per element; nothing else changes.
  */
-export function isShortcutClaimedByTarget(target: EventTarget | null, chord: 'mod+k' | 'mod+b' | 'mod+d'): boolean {
+export function isShortcutClaimedByTarget(target: EventTarget | null, chord: 'mod+k' | 'mod+b' | 'mod+d' | 'escape'): boolean {
   if (!(target instanceof Element)) return false;
   return target.closest(`[data-claims-shortcuts~="${chord}"]`) !== null;
 }

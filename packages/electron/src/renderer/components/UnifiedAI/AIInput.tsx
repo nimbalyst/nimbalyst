@@ -1515,6 +1515,8 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
       }
     }, []);
 
+    const canStop = !isMemoryMode && (isLoading || hasPendingInteractivePrompt) && !!onCancel;
+
     return (
       <div className={`ai-chat-input flex flex-col gap-1.5 px-3 py-1.5 border-t border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] shrink-0 relative ${isMemoryMode ? 'memory-mode' : ''}`}>
         {/* Vertical resize handle at top of input area */}
@@ -1610,6 +1612,7 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
           <textarea
             ref={textareaRef}
             data-testid={testId}
+            data-claims-shortcuts={canStop ? 'escape' : undefined}
             className={`ai-chat-input-field nim-scrollbar-hidden flex-1 min-h-9 py-2 px-3 bg-[var(--nim-bg)] border border-[var(--nim-border)] rounded-md ${enableSlashCommands ? 'text-transparent caret-[var(--nim-text)]' : 'text-[var(--nim-text)]'} text-[13px] font-[inherit] resize-none outline-none transition-colors duration-200 focus:border-[var(--nim-primary)] disabled:opacity-50 disabled:cursor-not-allowed placeholder:text-[var(--nim-text-faint)]`}
             value={value}
             onChange={(e) => {
@@ -1658,7 +1661,7 @@ export const AIInput = forwardRef<AIInputRef, AIInputProps>(
           )}
           </div>
           {!isMemoryMode && <DictationButton targetKey={dictationKey} disabled={disabled} />}
-          {!isMemoryMode && (isLoading || hasPendingInteractivePrompt) && onCancel && (
+          {canStop && (
             <button
               className="ai-chat-cancel-button w-9 h-9 flex items-center justify-center bg-red-600 border-none rounded-md text-white cursor-pointer transition-all duration-200 animate-pulse hover:bg-red-700 hover:scale-105 hover:animate-none"
               onClick={() => {
