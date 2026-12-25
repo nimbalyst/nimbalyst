@@ -10,7 +10,7 @@ const path = require('path');
 const fs = require('fs');
 const { spawnSync } = require('child_process');
 const { relocateClaudeRuntime } = require('./claude-runtime.js');
-const { validatePackagedTutorialProject } = require('./validate-extra-resources.js');
+const { validatePackagedCliBundle, validatePackagedTutorialProject } = require('./validate-extra-resources.js');
 const { findUnresolvedDependencies } = require('./packaged-dependency-check.js');
 const { UTILITY_PROCESS_ENTRIES, findMissingUtilityEntries } = require('./packaged-utility-entries.js');
 
@@ -182,6 +182,7 @@ exports.default = async function(context) {
   // the build instead of silently shipping.
   validateBundledExtensions(resourcesDir);
   validatePackagedTutorialProject(resourcesDir);
+  validatePackagedCliBundle(resourcesDir);
   validatePackagedRipgrep(resourcesDir, platformName, arch);
 
   console.log('AfterPack: Complete');

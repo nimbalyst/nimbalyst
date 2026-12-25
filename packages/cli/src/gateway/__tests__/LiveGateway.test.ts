@@ -7,6 +7,7 @@
  * tests pin the contract that a tool-level error surfaces as a thrown error.
  */
 import { describe, it, expect, vi } from 'vitest';
+import { connectionError, ExitCode } from '../../cli/exitCodes.js';
 import { LiveGateway } from '../LiveGateway.js';
 import type { McpToolResult } from '../mcpClient.js';
 
@@ -178,5 +179,163 @@ describe('LiveGateway tracker get adaptation', () => {
 
     expect(record?.system.comments).toBeUndefined();
     expect(record?.fields.comments).toBeUndefined();
+  });
+});
+
+describe('LiveGateway tracker type list adaptation', () => {
+  const workspace = '/fixture/workspace';
+
+  it('rejects the native text error through the real MCP client normalizer', async () => {
+    // Exact handler prefix/envelope; the exception detail is synthetic.
+    const summary = 'Error listing tracker types: fixture schema loader failed';
+    const fetchStub = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      const request = JSON.parse(init?.body as string);
+      if (request.method === 'initialize') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: {} }), {
+          headers: { 'Content-Type': 'application/json', 'mcp-session-id': 'fixture-session' },
+        });
+      }
+      if (request.method === 'notifications/initialized') return new Response(null, { status: 202 });
+      if (request.method !== 'tools/call') throw new Error('Unexpected inert MCP request');
+      expect(request.params).toEqual({ name: 'tracker_list_types', arguments: { workspacePath: workspace } });
+      return new Response(JSON.stringify({
+        jsonrpc: '2.0',
+        id: request.id,
+        result: { content: [{ type: 'text', text: summary }], isError: true },
+      }), { headers: { 'Content-Type': 'application/json' } });
+    });
+
+    try {
+      // No replacement client: exercise callTool -> normalizeToolResult -> listTypes.
+      // Every fetch is intercepted above; this test cannot reach the app.
+      const gateway = new LiveGateway({ pid: 1, port: 1234, token: 'fixture-token' });
+      await expect(gateway.listTypes(workspace)).rejects.toMatchObject({
+        code: ExitCode.CONNECTION,
+        message: summary,
+      });
+      expect(fetchStub).toHaveBeenCalledTimes(3);
+    } finally {
+      fetchStub.mockRestore();
+    }
+  });
+
+  it('rejects isError even when a collection is present', async () => {
+    const gateway = makeGateway(async () => ({
+      isError: true,
+      summary: 'Error listing tracker types: fixture failure',
+      structured: { action: 'listed-types', count: 0, items: [] },
+      raw: {},
+    }));
+    await expect(gateway.listTypes(workspace)).rejects.toMatchObject({
+      code: ExitCode.CONNECTION,
+      message: 'Error listing tracker types: fixture failure',
+    });
+  });
+
+  it('uses the existing connection error code when an error has no summary', async () => {
+    const gateway = makeGateway(async () => ({ isError: true, raw: {} }));
+    await expect(gateway.listTypes(workspace)).rejects.toMatchObject({
+      code: ExitCode.CONNECTION,
+      message: 'Failed to list tracker types.',
+    });
+  });
+
+  it('preserves a genuine empty native success and the workspace/tool arguments', async () => {
+    const gateway = makeGateway(async () => ({
+      isError: false,
+      structured: { action: 'listed-types', count: 0, items: [] },
+      raw: {},
+    }));
+    await expect(gateway.listTypes(workspace)).resolves.toEqual([]);
+    expect((gateway as any).client.callTool).toHaveBeenCalledWith(workspace, 'tracker_list_types', {});
+  });
+
+  it('preserves native identifiers, order, duplicates and existing summary fields', async () => {
+    const items = [
+      { type: 'Zulu', name: 'ignored', displayName: 'Zulu type', builtin: false, tableView: { defaultColumns: ['title'] } },
+      { type: 'alpha', displayName: 'Alpha type', builtin: true },
+      { type: 'alpha', displayName: 'Another alpha', builtin: false },
+    ];
+    const gateway = makeGateway(async () => ({
+      isError: false,
+      structured: { action: 'listed-types', count: items.length, items },
+      raw: {},
+    }));
+    await expect(gateway.listTypes(workspace)).resolves.toEqual([
+      { type: 'Zulu', displayName: 'Zulu type', builtin: false, defaultColumns: ['title'] },
+      { type: 'alpha', displayName: 'Alpha type', builtin: true, defaultColumns: undefined },
+      { type: 'alpha', displayName: 'Another alpha', builtin: false, defaultColumns: undefined },
+    ]);
+  });
+
+  it('preserves the untagged types collection and nullish name fallback', async () => {
+    const gateway = makeGateway(async () => ({
+      structured: { types: [{ type: null, name: 'Legacy', displayName: 'Legacy type', tableView: { defaultColumns: ['title'] } }] },
+      raw: {},
+    }));
+    await expect(gateway.listTypes(workspace)).resolves.toEqual([
+      { type: 'Legacy', displayName: 'Legacy type', builtin: undefined, defaultColumns: ['title'] },
+    ]);
+  });
+
+  it('preserves types precedence when both compatibility collections exist', async () => {
+    const gateway = makeGateway(async () => ({
+      structured: { types: [{ name: 'preferred' }], items: [{ type: 'other' }] },
+      raw: {},
+    }));
+    await expect(gateway.listTypes(workspace)).resolves.toEqual([
+      { type: 'preferred', displayName: undefined, builtin: undefined, defaultColumns: undefined },
+    ]);
+  });
+
+  it('preserves an untagged items list and nullish collection fallback', async () => {
+    const gateway = makeGateway(async () => ({ structured: { types: null, items: [] }, raw: {} }));
+    await expect(gateway.listTypes(workspace)).resolves.toEqual([]);
+  });
+
+  it('preserves valid optional compatibility metadata', async () => {
+    const gateway = makeGateway(async () => ({ structured: { count: 1, types: [{ name: 'legacy' }] }, raw: {} }));
+    await expect(gateway.listTypes(workspace)).resolves.toEqual([
+      { type: 'legacy', displayName: undefined, builtin: undefined, defaultColumns: undefined },
+    ]);
+  });
+
+  it.each([
+    ['missing payload', undefined],
+    ['null payload', null],
+    ['array payload', []],
+    ['text payload', 'not a type collection'],
+    ['missing collection', {}],
+    ['unrecognized error payload', { error: 'fixture error' }],
+    ['null collection', { items: null }],
+    ['non-array collection', { items: {} }],
+    ['malformed preferred collection', { types: {}, items: [] }],
+    ['null item', { items: [null] }],
+    ['array item', { items: [[]] }],
+    ['primitive item', { items: ['plan'] }],
+    ['missing identifier', { items: [{}] }],
+    ['empty identifier', { items: [{ type: '' }] }],
+    ['invalid identifier without a name substitution', { items: [{ type: 0, name: 'legacy' }] }],
+    ['wrong action', { action: 'deleted-type', count: 0, items: [] }],
+    ['null action', { action: null, count: 0, items: [] }],
+    ['native missing count', { action: 'listed-types', items: [] }],
+    ['partial native collection', { action: 'listed-types', count: 2, items: [{ type: 'plan' }] }],
+    ['native count mismatch', { action: 'listed-types', count: 1, items: [] }],
+    ['native nonnumeric count', { action: 'listed-types', count: '0', items: [] }],
+    ['negative compatibility count', { count: -1, types: [] }],
+    ['null compatibility count', { count: null, types: [] }],
+    ['partial compatibility collection', { count: 2, types: [{ name: 'legacy' }] }],
+  ])('rejects %s with the connection error code', async (_label, structured) => {
+    const gateway = makeGateway(async () => ({ isError: false, structured, raw: {} }));
+    await expect(gateway.listTypes(workspace)).rejects.toMatchObject({
+      code: ExitCode.CONNECTION,
+      message: 'Invalid or incomplete tracker type list response.',
+    });
+  });
+
+  it('propagates a transport/RPC connection error unchanged', async () => {
+    const error = connectionError('MCP tool tracker_list_types failed: fixture RPC error');
+    const gateway = makeGateway(async () => { throw error; });
+    await expect(gateway.listTypes(workspace)).rejects.toBe(error);
   });
 });
