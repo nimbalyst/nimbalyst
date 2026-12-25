@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A page button set to a Claude model starts its session with Claude.
 - Installing two Claude Code plugins at once no longer leaves one of them missing from the installed list
 - A copy of a shared plan or decision file keeps its own text instead of being replaced by the "Moved to the team tracker" pointer
+- Sharing a plan or decision file no longer deletes its tracker row from this device the next time the file is scanned. The row came back from the team without its link to the file.
 - Dragging a file onto a folder that already holds a file with the same name no longer replaces that file
 - Code blocks fenced with four or more backticks open and save correctly, instead of breaking apart or writing "undefined" into the file
 - A Claude settings file that cannot be read is no longer replaced when Nimbalyst saves a permission or env var, so its hooks and rules are kept

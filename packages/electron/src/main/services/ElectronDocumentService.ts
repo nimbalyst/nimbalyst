@@ -3247,10 +3247,16 @@ export class ElectronDocumentService implements DocumentService {
 
       // Get existing items for this module
       // console.log(`[DocumentService] Querying database for existing tracker items...`);
+      //
+      // A shared plan's row also records this file as its origin, but it is
+      // not an inline item: the file never holds a marker for it, so counting
+      // it here deleted the row below on the first scan after sharing. The
+      // room then re-delivered it with no file path.
       const existingResult = await database.query<any>(
         `SELECT id, type, line_number, title, data, updated
          FROM tracker_items
-         WHERE workspace = $1 AND document_path = $2`,
+         WHERE workspace = $1 AND document_path = $2
+           AND NOT (COALESCE(source, '') = 'native' AND COALESCE(source_ref, '') = $2)`,
         [this.workspacePath, relativePath]
       );
       // console.log(`[DocumentService] Found ${existingResult.rows.length} existing tracker items in database`);
