@@ -555,6 +555,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 
 - Built-in terminal panel (Ctrl+`)
 - Multiple terminal tabs
+- Shell picker: the arrow next to `+` opens a new terminal in any shell detected on the machine (PowerShell 7, Windows PowerShell, Git Bash, WSL, Command Prompt; on macOS and Linux, zsh, bash, fish and sh from `/etc/shells`); `+` alone uses the default shell
 - Theme integration
 - Clickable links
 - Worktree-specific terminal sessions

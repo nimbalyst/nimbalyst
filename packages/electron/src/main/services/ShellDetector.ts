@@ -42,7 +42,38 @@ export class ShellDetector {
     if (process.platform === 'win32') {
       return this.detectWindowsShells();
     }
-    return [this.detectUnixShell()];
+    return this.detectUnixShells();
+  }
+
+  /**
+   * The default shell first, then the other common shells listed in
+   * /etc/shells, one per name.
+   */
+  private static detectUnixShells(): ShellInfo[] {
+    const shells = [this.detectUnixShell()];
+    const seen = new Set([shells[0].name]);
+    let listed = '';
+    try {
+      listed = fs.readFileSync('/etc/shells', 'utf8');
+    } catch {
+      // No list on this system: only the default shell is offered
+    }
+    for (const line of listed.split('\n')) {
+      const shellPath = line.trim();
+      const name = path.posix.basename(shellPath);
+      if (!shellPath.startsWith('/') || !['zsh', 'bash', 'fish', 'sh'].includes(name)) continue;
+      if (seen.has(name) || !fs.existsSync(shellPath)) continue;
+      seen.add(name);
+      shells.push({
+        path: shellPath,
+        name,
+        args: ['-i'],
+        provider: name,
+        bootstrapMode: this.getUnixBootstrapMode(name),
+        cwdMode: 'native',
+      });
+    }
+    return shells;
   }
 
   /**
