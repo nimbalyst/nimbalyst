@@ -401,7 +401,9 @@ describe('tree interactions', () => {
     expect(screen.queryByText('leaf')).toBeNull();
     view.unmount();
     const saved = { workstreamStates: { middle: { treeExpanded: false }, root: { treeExpanded: true } } };
-    invoke.mockResolvedValueOnce(saved);
+    // The load first writes out the collapse still waiting to be saved.
+    invoke.mockImplementation(async (channel: string) =>
+      channel === 'workspace:get-state' ? saved : { success: true });
     await act(() => loadWorkstreamStates('/project'));
     tree();
     expect(screen.queryByText('leaf')).toBeNull();

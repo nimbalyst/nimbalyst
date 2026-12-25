@@ -20,7 +20,7 @@ import { TabContent } from '../TabContent/TabContent';
 import { setSessionTabCountAtom } from '../../store/atoms/sessionEditors';
 import {
   workstreamStateAtom,
-  workstreamStatesLoadedAtom,
+  workstreamStatesLoadedForAtom,
   setWorkstreamResourcesAtom,
   setWorkstreamLayoutModeAtom,
   setWorkstreamRightPanelModeAtom,
@@ -113,7 +113,7 @@ const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, Workstream
     const workstreamState = useAtomValue(workstreamStateAtom(workstreamId));
     const setWorkstreamResources = useSetAtom(setWorkstreamResourcesAtom);
     const setRightPanelMode = useSetAtom(setWorkstreamRightPanelModeAtom);
-    const workstreamStatesLoaded = useAtomValue(workstreamStatesLoadedAtom);
+    const workstreamStatesLoaded = useAtomValue(workstreamStatesLoadedForAtom(workspacePath));
     const prevTabCountRef = useRef(tabs.length);
     // Track restore state: 'pending' -> 'restoring' -> 'done'
     const restoreStateRef = useRef<'pending' | 'restoring' | 'done'>('pending');
@@ -124,7 +124,7 @@ const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, Workstream
     const pendingSeedCountRef = useRef(0);
 
     // Restore tabs from workstream state on mount.
-    // Wait for workstream states to finish loading from IPC before reading
+    // Wait for this project's states to finish loading from IPC before reading
     // openFilePaths. Without this gate the restore effect can read the
     // initial empty default, mark itself done, and let the persist effect
     // overwrite the saved tab list with []. See nimbalyst#169.
@@ -219,7 +219,8 @@ const WorkstreamEditorTabsInner = forwardRef<WorkstreamEditorTabsRef, Workstream
       // restore-effect ordering tolerate the transient empty write at mount.
       setWorkstreamResources({ workstreamId, resources, activeResourceId });
       // console.log('[WorkstreamEditorTabs] Synced workstream resources:', resources.length);
-    }, [tabs, tabs.length, activeTabId, workstreamId, workspacePath, setTabCount, setWorkstreamResources]);
+      // `workstreamStatesLoaded`: a tab opened while restore was pending is mirrored once it is done.
+    }, [tabs, tabs.length, activeTabId, workstreamId, workspacePath, setTabCount, setWorkstreamResources, workstreamStatesLoaded]);
 
     // Imperative open for an already-mounted workstream. Navigation from a
     // transcript/TrackerPanel dispatches this event; the mounted workstream
