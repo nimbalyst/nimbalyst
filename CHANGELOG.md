@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- The sessions Kanban board remembers which columns are collapsed, separately for each workspace, after you open a session or restart the app.
 - On Windows, looking up PATH for agents, terminals and git no longer runs two registry commands on the main thread each time. The value is read once at startup and refreshed in the background.
 - A binary file without its own viewer shows a warning instead of opening as text, where a save could overwrite it. This also applies to text with NUL characters near its start and to text files over 256 MB.
 - The check before a save no longer reports a file as changed on disk because it has a UTF-8 byte-order mark or is in UTF-16 or Latin-1. The save writes the file as UTF-8.
