@@ -636,6 +636,7 @@ export type { OnboardingConfig } from '../../shared/types/workspace';
 export type AgentFileScopeMode = 'current-changes' | 'session-files' | 'all-changes';
 
 export interface WorkspaceState {
+  ollamaCloudUsage?: import('../../shared/ollamaAccountUsage').OllamaUsageSettings;
   remoteSessionDrafts?: Record<string, { text: string; options?: import("@nimbalyst/runtime/sync/types").RemoteTurnOptions; attachments: import("@nimbalyst/runtime/ai/server/types").ChatAttachment[] }>;
   /** Explicit Cloudflare choices for this project; authentication stays in Wrangler. */
   cloudflareSandboxSelection?: { profileName: string; accountId: string | null };
@@ -1498,7 +1499,7 @@ export function getWorkspaceState(workspacePath: string): WorkspaceState {
  * resolution paid for all of it on every lookup. Only for fields that
  * normalizeWorkspaceState passes through unchanged; attachedFolders is sanitized.
  */
-export function getWorkspaceStateField<K extends 'localOrgBinding' | 'agentInboundProjects'>(
+export function getWorkspaceStateField<K extends 'localOrgBinding' | 'agentInboundProjects' | 'ollamaCloudUsage'>(
   workspacePath: string,
   field: K,
 ): WorkspaceState[K] {

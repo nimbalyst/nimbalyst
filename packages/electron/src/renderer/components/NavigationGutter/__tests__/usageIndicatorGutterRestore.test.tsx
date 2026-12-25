@@ -33,10 +33,12 @@ vi.mock('@nimbalyst/runtime/ui/icons/MaterialSymbol', () => ({ MaterialSymbol: (
 vi.mock('@nimbalyst/runtime/ui/icons/ProviderIcons', () => ({ ProviderIcon: () => null }));
 
 import { providerUsageAtom } from '../../../store/atoms/providerUsageAtoms';
+import { UsageIndicator } from '../../UsageIndicator/UsageIndicator';
 import { UsagePopover } from '../../UsageIndicator/UsagePopover';
 import { claudeUsageSnapshot } from '../../../../shared/claudeUsage';
 import { codexUsageSnapshot } from '../../../../shared/codexUsage';
 import { geminiUsageSnapshot } from '../../../../shared/geminiUsage';
+import { ollamaUsageSnapshot, parseOllamaBalance } from '../../../../shared/ollamaAccountUsage';
 import type { ProviderUsageSnapshot } from '../../../../shared/providerUsage';
 
 afterEach(() => cleanup());
@@ -57,6 +59,26 @@ function renderPopover(snapshot: ProviderUsageSnapshot) {
 }
 
 describe('usage popover "Disable" hides via the gutter customization atom', () => {
+  it.each([undefined, { balance_usd: 0, allowance_usd: 0 }])(
+    'shows purchased Ollama credits and explains a missing included allowance (%j)',
+    (included) => {
+      const store = createStore();
+      const balance = parseOllamaBalance({ included, purchased: { balance_usd: 15 } });
+      store.set(providerUsageAtom('ollama'), ollamaUsageSnapshot(balance, null, Date.now()));
+      const { getByRole, getByText, queryByText } = render(
+        <Provider store={store}><UsageIndicator provider="ollama" /></Provider>,
+      );
+      const ring = getByRole('button', { name: 'Ollama Cloud Usage' });
+      expect(ring.title).toContain('No included allowance on this account');
+      expect(ring.textContent).toBe('--');
+      expect(ring.title).not.toContain('unavailable');
+      fireEvent.click(ring);
+      getByText('No included allowance on this account.');
+      expect(getByText(/USD\s+15\.00/)).toBeDefined();
+      expect(queryByText('Ollama Cloud usage is unavailable.')).toBeNull();
+    },
+  );
+
   it('shows model percent used including unused limits without duplicating legacy Opus', () => {
     const { getByText, getAllByText } = renderPopover(claudeUsageSnapshot({
       fiveHour: { utilization: 55, resetsAt: null },

@@ -44,6 +44,7 @@ export function usageTooltip(displayName: string, snapshot: ProviderUsageSnapsho
   if (!snapshot) return `${displayName} usage unavailable`;
   if (!ring) {
     if (snapshot.error) return `${displayName} usage unavailable: ${snapshot.error}`;
+    if (snapshot.notice) return `${displayName} usage: ${snapshot.notice}`;
     return `${displayName} usage (limits unavailable)`;
   }
   const others = snapshot.meters.filter(meter => !meter.hidden && meter.id !== ring.id);

@@ -19,7 +19,7 @@ import {
 } from '../../../store/atoms/appSettings';
 import { dbActiveBackendAtom } from '../../../store/atoms/dbMigration';
 import { dictationSettingsAtom } from '../../../store/atoms/dictation';
-import { multiProjectModeAtom } from '../../../store/atoms/openProjects';
+import { activeWorkspacePathAtom, multiProjectModeAtom } from '../../../store/atoms/openProjects';
 import { stytchAuthAtom } from '../../../store/atoms/stytchAuth';
 import { trackerAutomationAtom } from '../../../store/atoms/trackerAutomationAtoms';
 import { SettingsView } from '../SettingsView';
@@ -55,7 +55,8 @@ const REPLIES: Record<string, unknown> = {
   'stytch.getAuthState': { isAuthenticated: true, user: { user_id: 'u' } },
   'team.getGitRemote': { success: true, remote: null },
   'team.findForWorkspace': { success: true, team: null },
-  'openai-compatible:list': [],
+  'openai-compatible:list': [{ id: 'cloud', name: 'Ollama Cloud', baseUrl: 'https://ollama.com', hasApiKey: true }],
+  'ollama-usage:get-settings': { enabled: true, endpointId: 'cloud' },
   prGhAccounts: { success: true, data: [{ login: 'octo', host: 'github.com', active: true }] },
   prGetAccountConfig: { success: true, data: { defaultAccount: 'octo', override: null, effective: 'octo' } },
 };
@@ -73,6 +74,7 @@ function turnEverythingOn() {
   store.set(trackerAutomationAtom, (prev) => ({ ...prev, enabled: true }));
   store.set(voiceModeSettingsAtom, (prev) => ({ ...prev, enabled: true, engine: 'realtime' as const }));
   store.set(multiProjectModeAtom, true);
+  store.set(activeWorkspacePathAtom, WORKSPACE);
   store.set(dbActiveBackendAtom, 'pglite');
   store.set(syncConfigAtom, (prev) => ({ ...prev, enabled: true }));
   store.set(stytchAuthAtom, { isAuthenticated: true, user: { user_id: 'u', emails: [{ email: 'a@example.com' }] } });

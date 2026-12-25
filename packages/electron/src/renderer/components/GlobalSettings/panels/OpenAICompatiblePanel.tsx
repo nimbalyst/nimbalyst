@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ProviderConfig } from '../../Settings/SettingsView';
 import { SettingsToggle } from '../SettingsToggle';
+import { OllamaUsageSettingsControl } from './OllamaUsageSettingsControl';
 import { settingAnchor } from '../../Settings/settingsControls';
 
 /** Endpoint as returned by the main process; the key itself never leaves main. */
@@ -111,6 +112,7 @@ export function OpenAICompatiblePanel({ config, onToggle }: OpenAICompatiblePane
       </div>
 
       <SettingsToggle variant="enable" settingId="openai-compatible.enabled" checked={config.enabled} onChange={onToggle} />
+      <OllamaUsageSettingsControl endpoints={endpoints} reloadEndpoints={load} />
 
       {config.enabled && (
         <div {...settingAnchor('openai-compatible.endpoints')} className="provider-panel-section py-4 mb-4">

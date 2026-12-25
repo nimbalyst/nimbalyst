@@ -13,8 +13,10 @@
  * spawns `agy`.
  */
 
+import type { IpcMainInvokeEvent } from 'electron';
 import { logger } from '../utils/logger';
 import { safeHandle } from '../utils/ipcRegistry';
+import { activeOllamaWorkspace, ollamaUsage, registerOllamaUsageSettingsHandlers } from './OllamaUsageHandlers';
 import { claudeUsageService } from '../services/ClaudeUsageService';
 import { codexUsageService } from '../services/CodexUsageService';
 import { geminiUsageService } from '../services/GeminiUsageService';
@@ -22,6 +24,7 @@ import { claudeUsageSnapshot } from '../../shared/claudeUsage';
 import { codexUsageSnapshot } from '../../shared/codexUsage';
 import { geminiUsageSnapshot } from '../../shared/geminiUsage';
 import { USAGE_PROVIDER_IDS, type ProviderUsageSnapshot, type UsageProviderId } from '../../shared/providerUsage';
+import { ollamaUsageSnapshot } from '../../shared/ollamaAccountUsage';
 
 export interface ProviderUsageSource {
   getSnapshot: () => ProviderUsageSnapshot | null;
@@ -29,7 +32,9 @@ export interface ProviderUsageSource {
   recordActivity: () => Promise<void>;
 }
 
-const SOURCES: Record<UsageProviderId, ProviderUsageSource> = {
+type AppUsageProvider = Exclude<UsageProviderId, 'ollama'>;
+
+const SOURCES: Record<AppUsageProvider, ProviderUsageSource> = {
   claude: {
     getSnapshot: () => {
       const cached = claudeUsageService.getCachedUsage();
@@ -59,15 +64,24 @@ const SOURCES: Record<UsageProviderId, ProviderUsageSource> = {
   },
 };
 
-function source(provider: unknown): ProviderUsageSource {
+function source(provider: AppUsageProvider): ProviderUsageSource {
   if (typeof provider !== 'string' || !(USAGE_PROVIDER_IDS as readonly string[]).includes(provider)) {
     throw new Error(`Unknown usage provider: ${String(provider)}`);
   }
-  return SOURCES[provider as UsageProviderId];
+  return SOURCES[provider];
+}
+
+async function readProjectUsage(event: IpcMainInvokeEvent, requestedWorkspace: unknown): Promise<ProviderUsageSnapshot | null> {
+  const workspace = activeOllamaWorkspace(event);
+  if (!workspace || workspace !== requestedWorkspace) return null;
+  const snapshot = await ollamaUsage.get(workspace).catch(() => ollamaUsageSnapshot(null, null, 0));
+  return activeOllamaWorkspace(event) === workspace ? snapshot : null;
 }
 
 export function registerProviderUsageHandlers(): void {
-  safeHandle('provider-usage:get', async (_event, provider: UsageProviderId): Promise<ProviderUsageSnapshot | null> => {
+  registerOllamaUsageSettingsHandlers();
+  safeHandle('provider-usage:get', async (event, provider: UsageProviderId, workspace?: unknown): Promise<ProviderUsageSnapshot | null> => {
+    if (provider === 'ollama') return readProjectUsage(event, workspace);
     const usage = source(provider);
     try {
       // No cached data: do an initial read so the indicator can show.
@@ -78,7 +92,8 @@ export function registerProviderUsageHandlers(): void {
     }
   });
 
-  safeHandle('provider-usage:refresh', async (_event, provider: UsageProviderId): Promise<ProviderUsageSnapshot> => {
+  safeHandle('provider-usage:refresh', async (event, provider: UsageProviderId, workspace?: unknown): Promise<ProviderUsageSnapshot | null> => {
+    if (provider === 'ollama') return readProjectUsage(event, workspace);
     const usage = source(provider);
     try {
       return await usage.refresh();
@@ -89,6 +104,7 @@ export function registerProviderUsageHandlers(): void {
   });
 
   safeHandle('provider-usage:activity', async (_event, provider: UsageProviderId): Promise<void> => {
+    if (provider === 'ollama') return;
     const usage = source(provider);
     try {
       await usage.recordActivity();

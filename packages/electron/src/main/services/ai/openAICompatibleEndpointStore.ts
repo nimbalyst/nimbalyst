@@ -124,9 +124,9 @@ export function createOpenAICompatibleEndpointStore(deps: OpenAICompatibleEndpoi
       return read().map(withKey);
     },
 
-    resolve(endpointId: string): ResolvedOpenAICompatibleEndpoint | null {
+    resolve(endpointId: string, accepts: (endpoint: OpenAICompatibleEndpoint) => boolean = () => true): ResolvedOpenAICompatibleEndpoint | null {
       const endpoint = read().find((e) => e.id === endpointId);
-      return endpoint ? withKey(endpoint) : null;
+      return endpoint && accepts(endpoint) ? withKey(endpoint) : null;
     },
 
     save(input: SaveOpenAICompatibleEndpointInput): OpenAICompatibleEndpoint {

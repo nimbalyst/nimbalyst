@@ -8,18 +8,20 @@
 import React from 'react';
 import type { ProviderUsageSnapshot, UsageProviderId } from '../../../shared/providerUsage';
 import { CodexUsageExtras } from './CodexUsageExtras';
+import { OllamaUsageExtras } from './OllamaUsageExtras';
 import { hasUsageMetersOrError } from '../../store/atoms/providerUsageAtoms';
 
 export interface UsageProviderUi {
   provider: UsageProviderId;
   displayName: string;
   /** NavigationGutter item id; also the test-id prefix. */
-  gutterItemId: 'claude-usage' | 'codex-usage' | 'gemini-usage';
+  gutterItemId: 'claude-usage' | 'codex-usage' | 'gemini-usage' | 'ollama-usage';
   /** `ProviderIcon` provider key and its color class. */
   icon: { provider: string; className: string };
   statusPage?: { label: string; url: string };
   /** Ask main for a read each time the popover opens (Gemini has no poll). */
   refreshOnOpen?: boolean;
+  hideLabel?: string;
   /** Provider-only detail, rendered after the meters, and also beside an error when there are no meters. */
   Extras?: React.FC<{ snapshot: ProviderUsageSnapshot }>;
   /** Whether the gutter shows the indicator for this snapshot (null before the first read). */
@@ -59,5 +61,14 @@ export const USAGE_PROVIDER_UI: Record<UsageProviderId, UsageProviderUi> = {
     icon: { provider: 'gemini', className: 'text-blue-500' },
     refreshOnOpen: true,
     isVisible: hasUsageMetersOrError,
+  },
+  ollama: {
+    provider: 'ollama',
+    displayName: 'Ollama Cloud',
+    gutterItemId: 'ollama-usage',
+    icon: { provider: 'speed', className: 'text-nim-muted' },
+    hideLabel: 'Hide',
+    Extras: OllamaUsageExtras,
+    isVisible: snapshot => hasUsageMetersOrError(snapshot) || Boolean(snapshot?.notice),
   },
 };
