@@ -362,7 +362,11 @@ export function applySystemTaskChunk(params: ApplySystemTaskChunkParams): boolea
           && { backgroundDeadlineReached: true }),
         elapsedMs: Date.now() - existing.startedAt,
       };
-      if (shouldRecordTerminalNotification(existing, draining)) {
+      // A command an agent ran in its own foreground can start after the lead's
+      // result, so draining proves nothing about it: the agent already read its
+      // output, and the lead never launched it.
+      const impliedBackground = draining && chunk.owned_by_subagent !== true;
+      if (shouldRecordTerminalNotification(existing, impliedBackground)) {
         existing.terminalNotified = true;
         existing.pendingTerminalNotification = undefined;
         notifications.push(record);
