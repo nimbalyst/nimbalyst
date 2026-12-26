@@ -952,6 +952,7 @@ export function registerWorkspaceHandlers() {
         const railWorkspacePath = workspacePath && state && getWindowProjectPaths(state).includes(workspacePath)
             ? workspacePath : undefined;
         if (railWorkspacePath && railWorkspacePath !== resolveActiveWorkspacePath(state)) {
+            // The open waits for that project's editor, so bring it on screen.
             window.webContents.send(WORKSPACE_ACTIVATE_CHANNEL, { workspacePath: railWorkspacePath });
         }
         window.webContents.send('open-document', railWorkspacePath
@@ -995,21 +996,35 @@ export function registerWorkspaceHandlers() {
         if (!win || !state || !path.isAbsolute(documentPath)) throw new Error('Cannot identify project for ' + documentPath);
         const projects = getWindowProjectPaths(state);
         const roots = projects.flatMap(project => [project, ...getWorkspaceRoots(project)]);
-        let owner = roots.filter(root => containsLinkPath(root, documentPath)).sort((a, b) => b.length - a.length)[0];
-        if (!owner) {
-            const trees = createWorktreeStore(database);
-            const lists = await Promise.all(projects.map(project => trees.list(project)));
-            owner = lists.flat().map(tree => tree.path).filter(root => containsLinkPath(root, documentPath))
-                .sort((a, b) => b.length - a.length)[0];
-        }
-        if (!owner) throw new Error('Cannot identify project for ' + documentPath);
+        let worktreeRoots: string[] | undefined;
+        const findRoot = async (file: string): Promise<string | undefined> => {
+            const longest = (paths: string[]) =>
+                paths.filter(root => containsLinkPath(root, file)).sort((a, b) => b.length - a.length)[0];
+            const root = longest(roots);
+            if (root) return root;
+            if (!worktreeRoots) {
+                const trees = createWorktreeStore(database);
+                const lists = await Promise.all(projects.map(project => trees.list(project)));
+                worktreeRoots = lists.flat().map(tree => tree.path);
+            }
+            return longest(worktreeRoots);
+        };
+
         const fromTranscript = action === 'open-transcript-audio';
-        if (fromTranscript && !path.isAbsolute(href)) throw new Error('Expected an absolute file path');
-        const target = fromTranscript
-            ? await resolveFileLinkCandidates([href], owner, href)
-            : await resolveMarkdownLinkTarget(href, documentPath, owner);
+        const sourceRoot = await findRoot(documentPath);
+        let target;
+        if (fromTranscript) {
+            if (!sourceRoot) throw new Error('Cannot identify project for ' + documentPath);
+            if (!path.isAbsolute(href)) throw new Error('Expected an absolute file path');
+            target = await resolveFileLinkCandidates([href], sourceRoot, href);
+        } else {
+            target = await resolveMarkdownLinkTarget(href, documentPath, sourceRoot, findRoot);
+        }
         if (action === 'open' || fromTranscript) {
             if (target.isAudio && !hasCustomEditor(target.path)) {
+                if (target.root !== sourceRoot) {
+                    throw new Error('Audio linked from outside this project is not played automatically. Right-click the link to choose an action.');
+                }
                 const reason = await systemShell.openPath(target.path);
                 if (reason) throw new Error(target.path + ': ' + reason);
                 if (fromTranscript) return true;
@@ -1017,7 +1032,7 @@ export function registerWorkspaceHandlers() {
                 if (!target.isAudio) throw new Error('Not an audio file: ' + target.path);
                 return false;
             } else {
-                openInProject(win, target.path, owner);
+                openInProject(win, target.path, target.root);
             }
         }
         return target.path;

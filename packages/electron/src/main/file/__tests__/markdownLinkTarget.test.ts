@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, normalize } from 'node:path';
+import { join } from 'node:path';
 import { beforeEach, afterEach, describe, expect, it } from 'vitest';
 import { resolveMarkdownLinkTarget } from '../markdownLinkTarget';
 
@@ -20,7 +20,7 @@ describe('file links in nested Markdown', () => {
     await writeFile(adjacent, 'adjacent');
     await writeFile(join(root, 'Mic-full.wav'), 'root');
     const target = await resolveMarkdownLinkTarget('Mic-full.wav', document, root);
-    expect(normalize(target.path)).toBe(adjacent);
+    expect(target.path).toBe(adjacent);
     expect(target.isAudio).toBe(true);
   });
 
@@ -28,7 +28,7 @@ describe('file links in nested Markdown', () => {
     await writeFile(join(root, 'my notes.md'), 'root');
     for (const href of ['my%20notes.md', '../my%20notes.md']) {
       const target = await resolveMarkdownLinkTarget(href, document, root);
-      expect(normalize(target.path)).toBe(join(root, 'my notes.md'));
+      expect(target.path).toBe(join(root, 'my notes.md'));
       expect(target.isAudio).toBe(false);
     }
   });
