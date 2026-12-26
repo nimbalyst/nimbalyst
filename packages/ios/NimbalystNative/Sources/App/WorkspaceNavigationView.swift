@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import GRDB
 
 /// Stable identities shared by sidebar links, notification taps, and the detail pane.
 public enum WorkspaceSelection: Hashable {
@@ -15,6 +16,13 @@ final class WorkspaceNavigationState: ObservableObject {
     @Published private(set) var project: Project?
     @Published private(set) var selection: WorkspaceSelection?
     @Published var compactColumn: NavigationSplitViewColumn = .sidebar
+    /// The tab the current project is on. Changed by `chooseTab`, and restored
+    /// per project; what is shown also depends on the tabs the project has.
+    @Published private(set) var tab: ProjectTab = .sessions
+    /// The project list over the current project: a drawer in the compact
+    /// layout, the sidebar column in the wide one.
+    @Published var isProjectListPresented = false
+    @Published var isSettingsPresented = false
     @Published private(set) var hosts: [DeviceInfo] = []
     /// Outlives `hosts`, which is empty from foreground until the socket reconnects.
     /// Changes only alongside a `hosts` write, so it needs no publisher of its own.
@@ -30,11 +38,75 @@ final class WorkspaceNavigationState: ObservableObject {
     private(set) var wideColumnVisibility: NavigationSplitViewVisibility
     private let defaults: UserDefaults
     private static let sidebarHiddenKey = "workspace.wideSidebarHidden"
+    private static let lastTabsKey = "workspace.lastTabByProject"
+    private static let lastProjectKey = "workspace.lastProject"
+    /// `ProjectTab` raw values by account, then project id: the tab each project
+    /// was left on. Two accounts can have a project at the same path.
+    private var lastTabs: [String: [String: String]]
+    /// The account the last project and tabs are stored under, so another account never restores them.
+    private var accountId = ""
+    /// The swipe on the drawer. Held, not published: only the drawer follows the finger.
+    let drawerDrag = ProjectDrawerDrag()
 
     init(project: Project? = nil, defaults: UserDefaults = .standard) {
         self.project = project
         self.defaults = defaults
         wideColumnVisibility = defaults.bool(forKey: Self.sidebarHiddenKey) ? .detailOnly : .all
+        lastTabs = defaults.dictionary(forKey: Self.lastTabsKey) as? [String: [String: String]] ?? [:]
+        if let project { tab = lastTab(for: project.id) ?? .sessions }
+    }
+
+    // MARK: Projects and tabs
+
+    /// Reopens the project the app was last in, once its account's database is
+    /// open. A notification or link that already chose a destination wins.
+    func restoreLastProject(database: DatabaseManager?, accountId: String?) {
+        self.accountId = accountId ?? ""
+        guard project == nil, selection == nil, let database,
+              let stored = defaults.dictionary(forKey: Self.lastProjectKey) as? [String: String],
+              stored["account"] == self.accountId, let id = stored["project"],
+              let last = try? database.writer.read({ try Project.fetchOne($0, key: id) }) else { return }
+        chooseProject(last)
+    }
+
+    private func rememberProject(_ project: Project?) {
+        guard let project else { return }
+        defaults.set(["account": accountId, "project": project.id], forKey: Self.lastProjectKey)
+    }
+
+    /// The tab a project was left on, or nil when it has not been left on one.
+    func lastTab(for projectId: String) -> ProjectTab? {
+        lastTabs[accountId]?[projectId].flatMap(ProjectTab.init(rawValue:))
+    }
+
+    /// The user's choice of tab. A fallback for a tab the project lost is not a
+    /// choice and never comes through here, so the remembered tab survives it.
+    func chooseTab(_ tab: ProjectTab) {
+        selection = nil
+        self.tab = tab
+        rememberTab()
+    }
+
+    private func rememberTab() {
+        guard let project else { return }
+        lastTabs[accountId, default: [:]][project.id] = tab.rawValue
+        defaults.set(lastTabs, forKey: Self.lastTabsKey)
+    }
+
+    /// A pick from the project list. The current project is already where it
+    /// was left, so picking it only closes the list.
+    func pickProject(_ project: Project) {
+        guard project.id != self.project?.id else {
+            dismissProjectList()
+            return
+        }
+        chooseProject(project)
+    }
+
+    /// The list is a sidebar column when wide and an overlay when compact. An
+    /// open session fills the compact screen, so the list does not follow it there.
+    func layoutBecameCompact() {
+        if selection != nil { dismissProjectList() }
     }
 
     // Own this subscription outside View.body: a fresh AnyPublisher replays
@@ -91,12 +163,44 @@ final class WorkspaceNavigationState: ObservableObject {
     func chooseProject(_ project: Project?) {
         selection = nil
         self.project = project
+        tab = project.flatMap { lastTab(for: $0.id) } ?? .sessions
+        rememberProject(project)
+        rememberTab()
         compactColumn = .sidebar
+        dismissProjectList()
     }
 
     func select(_ selection: WorkspaceSelection?) {
         self.selection = selection
-        if selection != nil { compactColumn = .detail }
+        guard selection != nil else { return }
+        compactColumn = .detail
+        // Notifications, voice and links land here too: nothing may cover the destination.
+        dismissOverlays()
+    }
+
+    /// Writes only what changes: an equal write still publishes, and a render in
+    /// the middle of the split view's own adaptation can leave a column hidden.
+    private func dismissOverlays() {
+        dismissProjectList()
+        if isSettingsPresented { isSettingsPresented = false }
+    }
+
+    /// Also ends a swipe still under the finger, opening or closing: letting go
+    /// of it must not bring the drawer back over what was navigated to.
+    private func dismissProjectList() {
+        drawerDrag.invalidate()
+        if isProjectListPresented { isProjectListPresented = false }
+    }
+
+    /// The finger left the drawer. Does nothing when navigation ended the swipe first.
+    func finishDrawerDrag(wasOpen: Bool, _ end: ProjectDrawerDrag.End) {
+        guard drawerDrag.finish() else { return }
+        switch end {
+        case .released(let travel, let velocity):
+            isProjectListPresented = DrawerSwipe.settlesOpen(wasOpen: wasOpen, travel: travel, velocity: velocity)
+        case .cancelled:
+            isProjectListPresented = wasOpen
+        }
     }
 
     /// A detail's own Back (Pages hides the system one): clear it and show the sidebar.
@@ -125,20 +229,31 @@ final class WorkspaceNavigationState: ObservableObject {
         hasMultipleHosts = false
         composeStates.removeAll()
         chooseProject(nil)
+        dismissOverlays()
+        // The next account starts at the project list, now and after a relaunch.
+        defaults.removeObject(forKey: Self.lastProjectKey)
     }
 
     func openSession(_ sessionId: String, database: DatabaseManager?) {
         let plan = SessionNavigation.plan(for: sessionId, in: database)
         hostDeviceId = host(for: try? database?.session(byId: sessionId))
-        project = plan.project
+        adoptProject(plan.project)
         select(.session(sessionId))
+    }
+
+    /// The project of a session opened from outside the list. Back from it leads
+    /// to that project's sessions, whichever tab the project was left on.
+    private func adoptProject(_ project: Project?) {
+        if project?.id != self.project?.id { tab = .sessions }
+        self.project = project
+        rememberProject(project)
     }
 
     /// A late sync response must not replace a newer sidebar choice.
     func adoptResolvedSession(_ session: Session, database: DatabaseManager?) {
         guard selection == .session(session.id) else { return }
         hostDeviceId = host(for: session)
-        project = SessionNavigation.plan(for: session.id, in: database).project
+        adoptProject(SessionNavigation.plan(for: session.id, in: database).project)
     }
 
     /// Desktop-created sessions carry no hostDeviceId and are listed under a desktop.
@@ -152,6 +267,34 @@ final class WorkspaceNavigationState: ObservableObject {
     }
 }
 
+extension AppState {
+    /// Whether the chosen computer is there. Demo data has none, and shows as connected.
+    func isComputerConnected(_ navigation: WorkspaceNavigationState) -> Bool {
+        #if DEBUG
+        if screenshotMode { return !screenshotComputerOffline }
+        #endif
+        // The roster can outlive the phone's own connection.
+        return isConnected && navigation.isSelectedHostConnected
+    }
+}
+
+/// The activity counts last shown and whose they are. They outlast a change of
+/// computer, but another account's or database's are never shown: its projects
+/// can have the same ids.
+struct HeldProjectActivity {
+    struct Owner: Equatable {
+        var account: String?
+        var database: ObjectIdentifier?
+    }
+
+    var owner = Owner()
+    var counts: [String: ProjectActivity] = [:]
+
+    func counts(for current: Owner) -> [String: ProjectActivity] {
+        current == owner ? counts : [:]
+    }
+}
+
 /// Keep the same split view and selection mounted as SwiftUI expands/collapses columns.
 struct WorkspaceNavigationView: View {
     @EnvironmentObject private var appState: AppState
@@ -160,9 +303,11 @@ struct WorkspaceNavigationView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.layoutDirection) private var layoutDirection
     #endif
-    private var hosts: [DeviceInfo] { navigation.hosts }
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @ObservedObject private var consoleLinks = ConsoleLinkInbox.shared
+    @StateObject private var projectActivity = ProjectActivityObserver()
+    /// The observer's counts without its gaps.
+    @State private var heldActivity = HeldProjectActivity()
 
     private var selection: Binding<WorkspaceSelection?> {
         Binding(get: { navigation.selection }, set: { navigation.select($0) })
@@ -176,14 +321,30 @@ struct WorkspaceNavigationView: View {
             // for both columns. Adapt the existing split view without replacing
             // its navigation tree or losing the selected session and draft.
             splitView(isWide: isWide)
+                .accessibilityHidden(!isWide && navigation.isProjectListPresented)
                 .environment(\.horizontalSizeClass, isWide ? .regular : horizontalSizeClass)
+                .overlay(alignment: .bottom) { voiceControls(isWide: isWide) }
+                .overlay {
+                    // Above everything of the project's, voice controls included.
+                    if !isWide, navigation.project != nil { drawer }
+                }
                 .task(id: isWide) {
-                    guard isWide else { return }
+                    guard isWide else {
+                        navigation.layoutBecameCompact()
+                        return
+                    }
                     // Let compact adaptation finish writing its collapsed state
                     // before restoring the wide layout. A newer resize cancels this.
                     await Task.yield()
                     guard !Task.isCancelled else { return }
                     columnVisibility = navigation.wideColumnVisibility
+                }
+                .task(id: ColumnChoice(visibility: columnVisibility, isWide: isWide)) {
+                    // Leaving the wide layout, SwiftUI hides the sidebar just before the
+                    // width changes, which looks like the user hiding it. Theirs lasts.
+                    try? await Task.sleep(for: .milliseconds(500))
+                    guard !Task.isCancelled else { return }
+                    navigation.recordColumnVisibility(columnVisibility, isWide: isWide)
                 }
         }
         #else
@@ -191,51 +352,126 @@ struct WorkspaceNavigationView: View {
         #endif
     }
 
-    private func splitView(isWide: Bool) -> some View {
-        // The size class override comes from the same render as `isWide`, so a
-        // compact collapse always writes through a binding that knows it is compact.
-        let visibility = Binding(
-            get: { columnVisibility },
-            set: { newValue in
-                navigation.recordColumnVisibility(newValue, isWide: isWide)
-                columnVisibility = newValue
-            }
+    // MARK: Project list
+
+    private func presentProjects(_ presented: Bool) {
+        withAnimation(.snappy(duration: 0.28)) {
+            navigation.drawerDrag.invalidate()
+            navigation.isProjectListPresented = presented
+        }
+        if presented { hideKeyboard() }
+    }
+
+    private func finishDrawerDrag(wasOpen: Bool, _ end: ProjectDrawerDrag.End) {
+        withAnimation(.snappy(duration: 0.28)) { navigation.finishDrawerDrag(wasOpen: wasOpen, end) }
+        if navigation.isProjectListPresented { hideKeyboard() }
+    }
+
+    private func hideKeyboard() {
+        #if os(iOS)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
+    }
+
+    private func projectList(_ placement: ProjectListView.Placement) -> some View {
+        ProjectListView(navigation: navigation, placement: placement, activity: shownActivity) { project in
+            let isNew = project.id != navigation.project?.id
+            withAnimation(.snappy(duration: 0.28)) { navigation.pickProject(project) }
+            guard isNew else { return }
+            appState.configureVoiceAgent(forProject: project.id)
+            AnalyticsManager.shared.capture("mobile_project_selected")
+        }
+    }
+
+    private var drawer: some View {
+        ProjectDrawer(
+            isOpen: navigation.isProjectListPresented, drag: navigation.drawerDrag,
+            onClose: { presentProjects(false) }, onDragEnd: { finishDrawerDrag(wasOpen: true, $0) }
+        ) {
+            projectList(.drawer)
+        }
+    }
+
+    private func capsuleStatus(for project: Project) -> ProjectCapsuleStatus {
+        ProjectCapsuleStatus.derive(
+            projectName: project.name, currentProjectId: project.id, activity: shownActivity,
+            phoneConnected: appState.isConnected, desktopConnected: isDesktopConnected
         )
-        return NavigationSplitView(columnVisibility: visibility, preferredCompactColumn: $navigation.compactColumn) {
+    }
+
+    #if os(iOS)
+    private func edgeHandlers(isWide: Bool) -> DrawerSwipeHandlers {
+        DrawerSwipeHandlers(
+            began: { navigation.drawerDrag.begin() },
+            changed: { if !isWide { navigation.drawerDrag.move(to: max($0, 0)) } },
+            ended: { finishDrawerDrag(wasOpen: false, $0) }
+        )
+    }
+
+    /// Voice sits above the bar at the foot of the lists, and at the bottom of a
+    /// detail that has no bar.
+    @ViewBuilder
+    private func voiceControls(isWide: Bool) -> some View {
+        if let voice = appState.voiceAgent, voice.state != .disconnected || voice.connectionError != nil {
+            let listShows = isWide ? columnVisibility != .detailOnly : navigation.compactColumn == .sidebar
+            VoiceOverlay(voiceAgent: voice)
+                .padding(.bottom, listShows ? ProjectBottomBar.height + 8 : 8)
+        }
+    }
+    #endif
+
+    private struct ColumnChoice: Equatable {
+        let visibility: NavigationSplitViewVisibility
+        let isWide: Bool
+    }
+
+    /// The counts read last and what they were read for.
+    private struct ActivityRead: Equatable {
+        let scope: ActivityScope
+        let counts: [String: ProjectActivity]
+    }
+
+    private struct ActivityScope: Equatable {
+        let owner: HeldProjectActivity.Owner
+        let host: String?
+        let includesUnattributed: Bool
+    }
+
+    private var activityOwner: HeldProjectActivity.Owner {
+        .init(account: appState.activeAccountId, database: appState.databaseManager.map(ObjectIdentifier.init))
+    }
+
+    /// What the lists and the capsule draw.
+    private var shownActivity: [String: ProjectActivity] { heldActivity.counts(for: activityOwner) }
+
+    private var activityScope: ActivityScope {
+        ActivityScope(owner: activityOwner,
+                      host: navigation.sessionListHostFilter,
+                      includesUnattributed: navigation.includesUnattributedSessions)
+    }
+
+    // MARK: Split view
+
+    private func splitView(isWide: Bool) -> some View {
+        NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $navigation.compactColumn) {
             Group {
-                if let project = navigation.project {
+                if let project = navigation.project, !(isWide && navigation.isProjectListPresented) {
                     SessionListView(
-                        project: project, selection: selection, hostDeviceId: navigation.sessionListHostFilter,
-                        includeUnattributedSessions: navigation.includesUnattributedSessions
+                        project: project, tab: navigation.tab, onChooseTab: { navigation.chooseTab($0) },
+                        selection: selection, hostDeviceId: navigation.sessionListHostFilter,
+                        includeUnattributedSessions: navigation.includesUnattributedSessions,
+                        hasWaitingSession: (shownActivity[project.id]?.waiting ?? 0) > 0,
+                        isWide: isWide, capsuleStatus: capsuleStatus(for: project), onShowProjects: { presentProjects(true) }
                     )
                         .id(project.id)
                         #if os(iOS)
-                        .gesture(EdgeSwipeBackGesture(layoutDirection: layoutDirection) { navigation.chooseProject(nil) })
+                        .gesture(DrawerEdgeGesture(layoutDirection: layoutDirection, handlers: edgeHandlers(isWide: isWide)))
                         #endif
-                        .toolbar {
-                            ToolbarItem(placement: .navigation) {
-                                Button {
-                                    navigation.chooseProject(nil)
-                                } label: {
-                                    Label("Projects", systemImage: "folder")
-                                }
-                                .accessibilityIdentifier("Choose Project")
-                            }
-                        }
                 } else {
-                    ProjectListView { project in
-                        navigation.chooseProject(project)
-                        appState.configureVoiceAgent(forProject: project.id)
-                        AnalyticsManager.shared.capture("mobile_project_selected")
-                    }
+                    projectList(navigation.project == nil ? .screen : .sidebar)
                 }
             }
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    computerMenu
-                }
-            }
-            .navigationSplitViewColumnWidth(min: 240, ideal: 300, max: 360)
+            .navigationSplitViewColumnWidth(min: 240, ideal: 340, max: 400)
         } detail: {
             // Keep the detail host stable across repeated programmatic selections.
             // Sidebar rows use List tags, not NavigationLinks: links also push
@@ -253,9 +489,37 @@ struct WorkspaceNavigationView: View {
                 navigation.stopObservingHosts()
             }
         }
+        .onAppear {
+            navigation.restoreLastProject(database: appState.databaseManager, accountId: appState.activeAccountId)
+        }
         .onChange(of: appState.databaseManager.map(ObjectIdentifier.init)) { previous, _ in
             // Initial database hydration must retain a cold-launch notification intent.
             if previous != nil { navigation.clearAccount() }
+            navigation.restoreLastProject(database: appState.databaseManager, accountId: appState.activeAccountId)
+        }
+        .task(id: ActivityRead(scope: activityScope, counts: projectActivity.activity)) {
+            // Starting first drops counts read for another scope. Unchanged, it does nothing.
+            let scope = activityScope
+            projectActivity.start(database: appState.databaseManager, hostDeviceId: scope.host,
+                                  includeUnattributedSessions: scope.includesUnattributed)
+            // Changing computers empties the counts until the next read. Hold the
+            // old ones that long, or waiting projects drop from the top and jump back.
+            if projectActivity.activity.isEmpty {
+                try? await Task.sleep(for: .milliseconds(150))
+                if Task.isCancelled { return }
+            }
+            heldActivity = HeldProjectActivity(owner: scope.owner, counts: projectActivity.activity)
+        }
+        .sheet(isPresented: $navigation.isSettingsPresented) {
+            NavigationStack {
+                SettingsView()
+                    .environmentObject(appState)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { navigation.isSettingsPresented = false }
+                        }
+                    }
+            }
         }
         // Universal links, nimbalyst://console, transcript links: select the page like a row.
         .onReceive(consoleLinks.routes) { route in
@@ -271,50 +535,7 @@ struct WorkspaceNavigationView: View {
     }
 
     private var isDesktopConnected: Bool {
-        if appState.screenshotMode { return true }
-        return navigation.isSelectedHostConnected
-    }
-
-    @ViewBuilder
-    private var computerMenu: some View {
-        if navigation.hasMultipleHosts {
-            computerPicker
-        } else {
-            connectionIndicator
-                .accessibilityLabel(isDesktopConnected ? "Computer connected" : "Computer offline")
-        }
-    }
-
-    private var connectionIndicator: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "desktopcomputer")
-                .font(.system(size: 14))
-                .foregroundStyle(appState.isConnected ? .primary : .secondary)
-            Circle()
-                .fill(isDesktopConnected ? Color.green : (appState.isConnected ? Color.orange : Color.gray))
-                .frame(width: 8, height: 8)
-        }
-    }
-
-    private var computerPicker: some View {
-        Menu {
-            Picker("Machine", selection: Binding(
-                get: { navigation.hostDeviceId },
-                set: { navigation.hostDeviceId = $0; navigation.select(nil) }
-            )) {
-                Text("Choose a machine").tag(String?.none)
-                ForEach(hosts, id: \.deviceId) { device in
-                    Text(device.isOnline == false ? "\(device.name) · Offline" : device.name).tag(Optional(device.deviceId))
-                }
-                if let host = navigation.hostDeviceId, !hosts.contains(where: { $0.deviceId == host }) {
-                    Text("Remote machine · Offline").tag(Optional(host))
-                }
-            }
-        } label: {
-            connectionIndicator
-        }
-        .accessibilityLabel("Switch computer")
-        .accessibilityIdentifier("Switch Computer")
+        appState.isComputerConnected(navigation)
     }
 
     @ViewBuilder

@@ -104,6 +104,8 @@ public final class AppState: ObservableObject {
     #if DEBUG
     /// `--console-pages-fixture`: every project maps to this team (screenshots and UI tests).
     public var consolePagesFixtureMatch: ConsoleTeamProjectMatch?
+    /// `--connection-fixture=computer`: the phone is connected, the computer is not.
+    var screenshotComputerOffline = false
     #endif
 
     // MARK: - Sync auth-degraded tracking
@@ -851,8 +853,23 @@ public final class AppState: ObservableObject {
         let historyCount = CommandLine.arguments.contains("--retained-history-fixture") ? 10_000 : 0
         let db = try! ScreenshotDataProvider.createPopulatedDatabase(historyCount: historyCount)
         let state = AppState(databaseManager: db)
-        state.isConnected = true
         state.screenshotMode = true
+        state.isConnected = !CommandLine.arguments.contains("--connection-fixture=phone")
+        state.screenshotComputerOffline = CommandLine.arguments.contains { $0.hasPrefix("--connection-fixture=") }
+        #if os(iOS)
+        // The controls of a listening voice agent, with no audio behind them.
+        if CommandLine.arguments.contains("--voice-fixture") {
+            let voice = VoiceAgent()
+            voice.projectId = try? db.allProjects().first?.id
+            state.voiceAgent = voice
+            // As in use: voice starts over lists that are already on screen.
+            Task { @MainActor [weak state] in
+                try? await Task.sleep(for: .seconds(2))
+                voice.state = .listening
+                state?.objectWillChange.send()
+            }
+        }
+        #endif
         // Demo sessions are claude-code; without a synced provider the badge renders neutral.
         state.syncedProviders = [SyncedProviderInfo(id: "claude-code", label: "Claude Agent", kind: .agent, accent: .primary)]
         #if canImport(UIKit)

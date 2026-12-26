@@ -7,6 +7,17 @@ import NimbalystNative
 struct ScreenshotHostView: View {
     @EnvironmentObject var appState: AppState
 
+    /// Navigation memory apart from the app's own, empty at each launch unless
+    /// `--keep-navigation-state` asks for what the previous launch left.
+    private static let navigationDefaults: UserDefaults = {
+        let suite = "com.nimbalyst.app.screenshot-navigation"
+        let defaults = UserDefaults(suiteName: suite) ?? .standard
+        if !CommandLine.arguments.contains("--keep-navigation-state") {
+            defaults.removePersistentDomain(forName: suite)
+        }
+        return defaults
+    }()
+
     private var screenTarget: String {
         for arg in CommandLine.arguments {
             if arg.hasPrefix("--screenshot-screen=") {
@@ -20,11 +31,11 @@ struct ScreenshotHostView: View {
         Group {
             switch screenTarget {
             case "navigation":
-                MainNavigationView()
+                MainNavigationView(defaults: Self.navigationDefaults)
             case "projects":
-                MainNavigationView()
+                MainNavigationView(defaults: Self.navigationDefaults)
             case "sessions":
-                MainNavigationView(project: firstProject)
+                MainNavigationView(project: firstProject, defaults: Self.navigationDefaults)
             case "detail":
                 NavigationStack {
                     SessionDetailView(session: detailSession)
@@ -44,7 +55,7 @@ struct ScreenshotHostView: View {
                     DocumentEditorView(document: demoDocument)
                 }
             default:
-                MainNavigationView()
+                MainNavigationView(defaults: Self.navigationDefaults)
             }
         }
         .preferredColorScheme(.dark)

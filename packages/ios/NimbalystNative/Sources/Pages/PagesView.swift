@@ -242,6 +242,8 @@ final class ConsoleProjectMappingModel: ObservableObject {
     /// The team directory could not be read, so "no team" is unknown, not an answer.
     @Published private(set) var discoveryFailed = false
     @Published private(set) var isLoading = false
+    /// False until the first check has an answer: "no team" is not known yet.
+    @Published private(set) var isChecked = false
     private var project: Project?
     private weak var appState: AppState?
     private var reconnect: AnyCancellable?
@@ -254,6 +256,7 @@ final class ConsoleProjectMappingModel: ObservableObject {
             mapping = .unmapped
             allMatches = []
             discoveryFailed = false
+            isChecked = false
         }
         self.project = project
         self.appState = appState
@@ -261,6 +264,7 @@ final class ConsoleProjectMappingModel: ObservableObject {
         if let fixture = appState.consolePagesFixtureMatch {
             allMatches = [fixture]
             mapping = .mapped(fixture)
+            isChecked = true
             return
         }
         #endif
@@ -268,6 +272,7 @@ final class ConsoleProjectMappingModel: ObservableObject {
             allMatches = []
             mapping = .unmapped
             discoveryFailed = false
+            isChecked = true
             return
         }
         observeReconnect(appState)
@@ -286,9 +291,10 @@ final class ConsoleProjectMappingModel: ObservableObject {
             )
         case .failed(let reason):
             // Keep a mapping already shown; otherwise say the check failed.
-            if reason == "signed_out" || reason == "account_changed" { return }
+            if reason == "signed_out" || reason == "account_changed" { break }
             if mapping == .unmapped { discoveryFailed = true }
         }
+        isChecked = true
     }
 
     func retry() async {
@@ -379,6 +385,10 @@ struct TeamPagesList: View {
                     } footer: {
                         Text("Your teams could not be loaded. This retries when you're back online.")
                     }
+                } else if !model.isChecked {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .listRowBackground(Color.clear)
                 }
             }
         }

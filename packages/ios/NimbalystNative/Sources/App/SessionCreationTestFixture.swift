@@ -19,6 +19,12 @@ extension AppState {
         sync.connectedDevices = [DeviceInfo(deviceId: "fixture-desktop", name: "Fixture desktop", type: "desktop",
                                            platform: "macos", appVersion: nil, connectedAt: 0, lastActiveAt: 0,
                                            isFocused: true, status: nil)]
+        // A second computer brings up the machine picker in the project list's footer.
+        if CommandLine.arguments.contains("--two-computers-fixture") {
+            sync.connectedDevices.append(DeviceInfo(deviceId: "fixture-vm", name: "Fixture VM", type: "headless",
+                                                    platform: "linux", appVersion: nil, connectedAt: 0, lastActiveAt: 0,
+                                                    isFocused: nil, status: nil))
+        }
         let state = AppState(databaseManager: database, syncManager: sync)
         state.screenshotMode = true
         state.isConnected = true

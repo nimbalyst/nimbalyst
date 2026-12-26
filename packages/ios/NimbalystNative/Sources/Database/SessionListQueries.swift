@@ -275,9 +275,8 @@ enum SessionListSQL {
     private static func visible(_ alias: String) -> String {
         """
         \(alias).projectId = :projectId
-        AND (:hostDeviceId IS NULL OR \(alias).hostDeviceId = :hostDeviceId
-            OR (:includeUnattributedSessions = 1 AND \(alias).hostDeviceId IS NULL))
-        AND (:includeArchived = 1 OR \(alias).isArchived = 0)
+        AND \(SessionStatusSQL.onSelectedHost(alias))
+        AND (:includeArchived = 1 OR \(SessionStatusSQL.unarchived(alias)))
         AND (:search IS NULL OR \(alias).titleDecrypted LIKE :search ESCAPE '\\')
         """
     }
@@ -400,9 +399,7 @@ enum SessionListSQL {
              WHEN groupKind = 'wt' THEN 1
              ELSE 0 END AS isDisplayChild,
         CASE WHEN groupKind = 'ws' AND id = anchorId AND sessionType = 'workstream' THEN 1 ELSE 0 END AS isWorkstreamParent,
-        CASE WHEN lastMessageAt IS NOT NULL AND lastMessageAt > 0
-                  AND (lastReadAt IS NULL OR lastMessageAt > lastReadAt)
-             THEN 1 ELSE 0 END AS isUnread,
+        CASE WHEN \(SessionStatusSQL.unread()) THEN 1 ELSE 0 END AS isUnread,
         CASE :phase
             WHEN 'all' THEN 1
             WHEN 'active' THEN CASE WHEN phase IN ('implementing', 'validating') THEN 1 ELSE 0 END
@@ -437,13 +434,13 @@ enum SessionListSQL {
             SUM(isDisplayChild) AS displayChildCount,
             MAX(isExecuting) AS allExecuting,
             MAX(hasQueuedPrompts) AS allQueued,
-            MAX(CASE WHEN isExecuting = 1 AND hasQueuedPrompts = 1 THEN 1 ELSE 0 END) AS allWaiting,
+            MAX(CASE WHEN \(SessionStatusSQL.waiting()) THEN 1 ELSE 0 END) AS allWaiting,
             MAX(isUnread) AS allUnread,
             MAX(isPinned) AS anyPinned,
             MAX(phaseMatch) AS anyPhaseMatch,
             MAX(CASE WHEN isDisplayChild = 1 THEN isExecuting END) AS childExecuting,
             MAX(CASE WHEN isDisplayChild = 1 THEN hasQueuedPrompts END) AS childQueued,
-            MAX(CASE WHEN isDisplayChild = 1 AND isExecuting = 1 AND hasQueuedPrompts = 1 THEN 1
+            MAX(CASE WHEN isDisplayChild = 1 AND \(SessionStatusSQL.waiting()) THEN 1
                      WHEN isDisplayChild = 1 THEN 0 END) AS childWaiting,
             MAX(CASE WHEN isDisplayChild = 1 THEN isUnread END) AS childUnread,
             MAX(CASE WHEN isDisplayChild = 1 THEN phaseMatch END) AS childPhaseMatch

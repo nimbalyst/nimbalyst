@@ -85,48 +85,6 @@ struct ContextUsageRing: View {
     }
 }
 
-/// Sidebar search field shown under the header when its search button is tapped.
-struct InlineSearchField: View {
-    let prompt: String
-    @Binding var text: String
-    var focused: FocusState<Bool>.Binding
-    let onDismiss: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                TextField(prompt, text: $text)
-                    .focused(focused)
-                    .submitLabel(.search)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                if !text.isEmpty {
-                    Button {
-                        text = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear search")
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(NimbalystColors.backgroundTertiary, in: RoundedRectangle(cornerRadius: 10))
-
-            Button("Cancel", action: onDismiss)
-                .font(.subheadline)
-        }
-        .accessibilityIdentifier("sidebar-search-field")
-    }
-}
-
 #if canImport(UIKit)
 /// Session title with its model/status subtitle. Tapping it opens a popover for
 /// jumping around the transcript, sized for one-line prompt rows.

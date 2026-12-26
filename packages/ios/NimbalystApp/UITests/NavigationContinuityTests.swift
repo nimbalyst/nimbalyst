@@ -10,6 +10,10 @@ final class NavigationContinuityTests: XCTestCase {
                                "-hasPromptedForNotifications", "YES"]
         app.launch()
         defer { app.terminate() }
+        /// Side by side there is no Back; the list is already there.
+        func backToList() {
+            if app.frame.width < 700 { app.navigationBars.buttons.element(boundBy: 0).tap() }
+        }
         for number in 1...3 {
             let create = app.buttons["session-create-menu"]
             XCTAssertTrue(create.waitForExistence(timeout: 10), app.debugDescription)
@@ -24,26 +28,33 @@ final class NavigationContinuityTests: XCTestCase {
             expectation(for: loaded, evaluatedWith: app)
             waitForExpectations(timeout: 20)
             XCTAssertTrue(app.descendants(matching: .any)["session-compose-input"].firstMatch.isHittable)
-            app.navigationBars.buttons.element(boundBy: 0).tap()
+            backToList()
 
             // Row navigation must keep the same observers alive as creation.
             // In a collapsed split view, NavigationLink also updates its stack.
-            app.staticTexts["Created session \(number)"].firstMatch.tap()
+            app.collectionViews.staticTexts["Created session \(number)"].firstMatch.tap()
             XCTAssertTrue(app.navigationBars["Created session \(number)"].waitForExistence(timeout: 10))
             expectation(for: loaded, evaluatedWith: app)
             waitForExpectations(timeout: 20)
             XCTAssertTrue(app.descendants(matching: .any)["session-compose-input"].firstMatch.isHittable)
-            app.navigationBars.buttons.element(boundBy: 0).tap()
+            backToList()
 
             if number == 3 {
-                // The fixture's final session is a meta-agent with a child.
+                // The fixture's final session is a meta-agent with a child, listed
+                // as a group. Its expansion is remembered between runs.
                 let child = app.staticTexts["Child session"].firstMatch
+                if !child.waitForExistence(timeout: 2) {
+                    let header = app.collectionViews.staticTexts["Created session 3"].firstMatch
+                    let columnEnd = app.buttons["sidebar-search-button"].frame.maxX
+                    app.coordinate(withNormalizedOffset: .zero)
+                        .withOffset(CGVector(dx: columnEnd - 12, dy: header.frame.midY)).tap()
+                }
                 XCTAssertTrue(child.waitForExistence(timeout: 5))
                 child.tap()
                 XCTAssertTrue(app.navigationBars["Child session"].waitForExistence(timeout: 10))
                 expectation(for: loaded, evaluatedWith: app)
                 waitForExpectations(timeout: 20)
-                app.navigationBars.buttons.element(boundBy: 0).tap()
+                backToList()
             }
         }
     }
@@ -104,14 +115,15 @@ final class NavigationContinuityTests: XCTestCase {
                                "--retained-history-fixture", "-hasPromptedForNotifications", "YES"]
         app.launch()
         defer { app.terminate() }
-        let project = app.staticTexts["nimbalyst"].firstMatch
+        let project = app.buttons["project-row-nimbalyst"]
         XCTAssertTrue(project.waitForExistence(timeout: 20))
         project.tap()
         XCTAssertTrue(app.staticTexts["Implement dark mode theme switching"].firstMatch.waitForExistence(timeout: 10))
-        let search = app.searchFields.firstMatch
-        if !search.isHittable { app.swipeDown() }
+        app.buttons["sidebar-search-button"].tap()
+        let search = app.textFields["sidebar-search-field"]
         XCTAssertTrue(search.waitForExistence(timeout: 5))
-        search.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "Opening search must focus it")
+        XCTAssertLessThanOrEqual(search.frame.maxY, app.keyboards.firstMatch.frame.minY, "The field sits above the keyboard")
         search.typeText("Retained history 00000")
         let oldest = app.staticTexts["Retained history 00000"].firstMatch
         XCTAssertTrue(oldest.waitForExistence(timeout: 10), "Search must reach history beyond the materialized window")
@@ -134,7 +146,7 @@ final class NavigationContinuityTests: XCTestCase {
 
         // Exercise the production navigation tree with an in-memory demo account.
         // On iPad this must start at the same project chooser as on iPhone.
-        let project = app.staticTexts["nimbalyst"].firstMatch
+        let project = app.buttons["project-row-nimbalyst"]
         XCTAssertTrue(project.waitForExistence(timeout: 15))
         project.tap()
         let title = "Implement dark mode theme switching"
@@ -153,12 +165,13 @@ final class NavigationContinuityTests: XCTestCase {
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5), "Rotation must preserve the selected session")
             XCTAssertEqual(compose.value as? String, draft, "Rotation must preserve unsent input")
             if app.frame.width >= 700 {
-                // The landscape keyboard can cover every session row. The tab
-                // remains visible and proves the sidebar is beside the detail.
-                let sidebarTab = app.buttons["Sessions"].firstMatch
-                XCTAssertTrue(sidebarTab.waitForExistence(timeout: 5), "Wide screens must keep the session sidebar beside the transcript. \(app.debugDescription)")
-                XCTAssertTrue(sidebarTab.isHittable)
-                XCTAssertLessThan(sidebarTab.frame.maxX, compose.frame.minX)
+                // The landscape keyboard can cover the rows and the bottom bar. The
+                // project button above them proves the sidebar is beside the detail.
+                let sidebarProject = app.buttons["Choose Project"].firstMatch
+                XCTAssertTrue(sidebarProject.waitForExistence(timeout: 5), "Wide screens must keep the session sidebar beside the transcript. \(app.debugDescription)")
+                XCTAssertTrue(sidebarProject.isHittable)
+                try? capture("wide-typing-\(orientation.rawValue)")
+                XCTAssertLessThan(sidebarProject.frame.maxX, compose.frame.minX)
             }
         }
 
@@ -167,29 +180,282 @@ final class NavigationContinuityTests: XCTestCase {
         }
         XCTAssertTrue(session.waitForExistence(timeout: 5), "Back must return to the same project's sessions")
         app.buttons["Choose Project"].tap()
-        let otherProject = app.staticTexts["api-server"].firstMatch
-        XCTAssertTrue(otherProject.waitForExistence(timeout: 5), "Back must return to the project chooser on every device")
+        let otherProject = app.buttons["project-row-api-server"]
+        XCTAssertTrue(otherProject.waitForExistence(timeout: 5), "The project button must show the projects on every device")
         otherProject.tap()
-        XCTAssertTrue(app.navigationBars["api-server"].waitForExistence(timeout: 5))
+        XCTAssertTrue(capsule(app, shows: "api-server"))
     }
 
-    /// The project chooser is swapped into the sidebar rather than pushed, so the
-    /// system back swipe does not apply; the session list provides its own.
+    /// iOS 18 sends toolbar items to an overflow menu while the columns move. The
+    /// list repairs that once the layout settles, whichever way the phone ends up.
     @MainActor
-    func testEdgeSwipeReturnsFromSessionsToProjects() {
+    func testTurningBackAndForthKeepsTheToolbar() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchNavigation()
+        defer {
+            app.terminate()
+            XCUIDevice.shared.orientation = .portrait
+        }
+        let project = app.buttons["project-row-nimbalyst"]
+        XCTAssertTrue(project.waitForExistence(timeout: 15))
+        project.tap()
+        XCTAssertTrue(capsule(app, shows: "nimbalyst"))
+        // Present in the bar, not hittable: iOS 18 nests a button in each menu that hides it.
+        func toolbarIsWhole() -> Bool {
+            ["Choose Project", "session-filter-menu", "session-create-menu"].allSatisfy { app.navigationBars.buttons[$0].firstMatch.exists }
+        }
+        for turns: [UIDeviceOrientation] in [[.landscapeLeft, .portrait], [.landscapeLeft, .portrait, .landscapeRight]] {
+            waitUntil("The toolbar starts whole") { toolbarIsWhole() }
+            turns.forEach { XCUIDevice.shared.orientation = $0 }
+            // Past the repair, so a bar that was whole only until then does not pass.
+            Thread.sleep(forTimeInterval: 1.5)
+            waitUntil("The toolbar is whole after \(turns.count) turns") { toolbarIsWhole() }
+        }
+        try? capture("turned-back-and-forth")
+    }
+
+    // MARK: Projects, tabs and the drawer
+
+    /// Navigation memory is wiped at launch unless `keepingState`.
+    @MainActor
+    private func launchNavigation(keepingState: Bool = false) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["--screenshot-mode", "--screenshot-screen=navigation", "-hasPromptedForNotifications", "YES"]
+            + (keepingState ? ["--keep-navigation-state"] : [])
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    private func capsule(_ app: XCUIApplication, shows project: String) -> Bool {
+        app.buttons.matching(NSPredicate(format: "identifier == 'Choose Project' AND label BEGINSWITH %@", project))
+            .firstMatch.waitForExistence(timeout: 5)
+    }
+
+    @MainActor
+    private func waitUntil(_ message: String, _ condition: @escaping () -> Bool) {
+        let met = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [met], timeout: 5), .completed, message)
+    }
+
+    @MainActor
+    private func capture(_ name: String) throws {
+        guard let dir = ProcessInfo.processInfo.environment["NIMBALYST_UI_SCREENSHOT_DIR"] else { return }
+        sleep(1) // let the transition finish
+        try XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+    }
+
+    @MainActor
+    private func dragAcross(_ app: XCUIApplication, from start: CGFloat, to end: CGFloat, y: CGFloat = 0.5) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: start, dy: y))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: end, dy: y)))
+    }
+
+    @MainActor
+    func testDrawerOpensAndClosesWithoutSwitchingProject() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchNavigation()
+        defer { app.terminate() }
+        let current = app.buttons["project-row-nimbalyst"]
+        let other = app.buttons["project-row-api-server"]
+        XCTAssertTrue(current.waitForExistence(timeout: 15), "With no project chosen the list is the screen")
+        try XCTSkipIf(app.frame.width >= 700, "The wide layout has no drawer")
+        try capture("no-project")
+        current.tap()
+        XCTAssertTrue(capsule(app, shows: "nimbalyst"))
+        try capture("sessions")
+
+        app.buttons["Choose Project"].tap()
+        XCTAssertTrue(other.waitForExistence(timeout: 5), "The project button opens the drawer")
+        try capture("drawer")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        waitUntil("Tapping the dimmed area closes the drawer") { !other.exists }
+        XCTAssertTrue(capsule(app, shows: "nimbalyst"))
+
+        dragAcross(app, from: 0, to: 0.7)
+        XCTAssertTrue(other.waitForExistence(timeout: 5), "A swipe from the leading edge opens the drawer")
+        try capture("drawer-by-swipe")
+        waitUntil("The drawer settles") { other.isHittable }
+        // Start on a row: the swipe must not also tap it.
+        let row = other.frame.midY / app.frame.height
+        dragAcross(app, from: 0.6, to: 0.05, y: row)
+        waitUntil("A swipe back closes the drawer") { !other.exists }
+        XCTAssertTrue(capsule(app, shows: "nimbalyst"), "Closing by swipe must not pick the row under the finger")
+
+        app.buttons["Choose Project"].tap()
+        XCTAssertTrue(current.waitForExistence(timeout: 5))
+        current.tap()
+        waitUntil("Picking the current project closes the drawer") { !other.exists }
+        XCTAssertTrue(capsule(app, shows: "nimbalyst"))
+    }
+
+    @MainActor
+    func testEachProjectReopensOnItsLastTabAcrossRelaunch() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        var app = launchNavigation()
+        defer { app.terminate() }
+        func pick(_ name: String) {
+            let row = app.buttons["project-row-\(name)"]
+            XCTAssertTrue(row.waitForExistence(timeout: 15))
+            row.tap()
+            XCTAssertTrue(capsule(app, shows: name))
+        }
+        func isSelected(_ tab: String) -> Bool {
+            app.buttons["project-tab-\(tab)"].waitForExistence(timeout: 5) && app.buttons["project-tab-\(tab)"].isSelected
+        }
+        pick("api-server")
+        XCTAssertTrue(isSelected("sessions"))
+        app.buttons["project-tab-wiki"].tap()
+        XCTAssertTrue(isSelected("wiki"))
+        let expand = app.buttons["Expand Architecture"]
+        XCTAssertTrue(expand.waitForExistence(timeout: 5) || app.buttons["Collapse Architecture"].exists)
+        if expand.exists { expand.tap() }
+
+        app.buttons["Choose Project"].tap()
+        pick("nimbalyst")
+        XCTAssertTrue(isSelected("sessions"))
+        XCTAssertFalse(app.buttons["project-tab-wiki"].exists, "This project has no wiki")
+
+        app.buttons["Choose Project"].tap()
+        pick("api-server")
+        XCTAssertTrue(isSelected("wiki"), "A project reopens on the tab it was left on")
+        XCTAssertTrue(app.buttons["Collapse Architecture"].waitForExistence(timeout: 5), "with its tree as it was")
+        try capture(app.frame.width >= 700 ? "ipad-wiki" : "wiki-reopened")
+
+        app.terminate()
+        app = launchNavigation(keepingState: true)
+        XCTAssertTrue(capsule(app, shows: "api-server"), "A relaunch reopens the last project")
+        XCTAssertTrue(isSelected("wiki"))
+    }
+
+    /// Wide layout: the project list takes over the sidebar and the open
+    /// session stays until another project is picked.
+    @MainActor
+    func testWideProjectListKeepsTheOpenSession() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchNavigation()
+        defer { app.terminate() }
+        let current = app.buttons["project-row-nimbalyst"]
+        XCTAssertTrue(current.waitForExistence(timeout: 15))
+        try XCTSkipIf(app.frame.width < 700, "Needs the wide layout")
+        current.tap()
+        let title = "Implement dark mode theme switching"
+        let session = app.staticTexts[title].firstMatch
+        XCTAssertTrue(session.waitForExistence(timeout: 10))
+        session.tap()
+        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10))
+        app.buttons["Choose Project"].tap()
+        XCTAssertTrue(current.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["project-tab-sessions"].exists)
+        XCTAssertTrue(app.navigationBars[title].exists, "The list must not close the open session")
+        try capture("ipad-projects")
+        current.tap()
+        XCTAssertTrue(app.buttons["project-tab-sessions"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars[title].exists)
+        app.buttons["Choose Project"].tap()
+        app.buttons["project-row-api-server"].tap()
+        XCTAssertTrue(capsule(app, shows: "api-server"))
+        waitUntil("Another project closes the session") { !app.navigationBars[title].exists }
+    }
+
+    /// The bar belongs to the lists: a session has none, and the system back
+    /// swipe returns to the list, where the next swipe opens the drawer.
+    @MainActor
+    func testSwipesGoFromSessionToListToDrawer() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchNavigation()
+        defer { app.terminate() }
+        let project = app.buttons["project-row-nimbalyst"]
+        XCTAssertTrue(project.waitForExistence(timeout: 15))
+        try XCTSkipIf(app.frame.width >= 700, "Side by side, there is nothing to swipe back to")
+        project.tap()
+        let title = "Implement dark mode theme switching"
+        let session = app.staticTexts[title].firstMatch
+        XCTAssertTrue(session.waitForExistence(timeout: 10))
+        session.tap()
+        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10))
+        let tab = app.buttons["project-tab-sessions"]
+        waitUntil("A session has no bottom bar") { !tab.exists || !tab.isHittable }
+        try capture("in-session")
+        dragAcross(app, from: 0, to: 0.8)
+        waitUntil("Back swipe returns to the list") { tab.exists && tab.isHittable }
+        XCTAssertFalse(app.buttons["project-row-api-server"].exists, "One swipe goes up one level")
+        dragAcross(app, from: 0, to: 0.7)
+        XCTAssertTrue(app.buttons["project-row-api-server"].waitForExistence(timeout: 5))
+
+        // What the project list's toolbar held is in the drawer's footer.
+        app.buttons["open-settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        try capture("settings")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.buttons["project-row-api-server"].waitForExistence(timeout: 5))
+    }
+
+    /// With two computers the project list's footer switches between them, and
+    /// the creation menu still offers everything.
+    @MainActor
+    func testComputerPickerAndCreationMenuStayReachable() throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
-        app.launchArguments = ["--screenshot-mode", "--screenshot-screen=navigation", "-hasPromptedForNotifications", "YES"]
+        app.launchArguments = ["--screenshot-mode", "--screenshot-screen=sessions", "--session-creation-fixture",
+                               "--two-computers-fixture", "-hasPromptedForNotifications", "YES"]
         app.launch()
         defer { app.terminate() }
-        let project = app.staticTexts["nimbalyst"].firstMatch
+        let create = app.buttons["session-create-menu"]
+        XCTAssertTrue(create.waitForExistence(timeout: 10))
+        create.tap()
+        for item in ["New Session", "New Worktree", "New Workstream"] {
+            XCTAssertTrue(app.buttons[item].waitForExistence(timeout: 5), item)
+        }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).tap()
+        waitUntil("The menu closes") { !app.buttons["New Workstream"].exists }
+
+        app.buttons["Choose Project"].tap()
+        let picker = app.buttons["Switch Computer"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Switch account"].exists)
+        XCTAssertTrue((picker.value as? String ?? "").contains("Fixture desktop"))
+        picker.tap()
+        let vm = app.buttons["Fixture VM"]
+        if !vm.waitForExistence(timeout: 2) { app.buttons["Machine"].tap() }
+        XCTAssertTrue(vm.waitForExistence(timeout: 5), app.debugDescription)
+        try capture("computer-picker")
+        vm.tap()
+        waitUntil("The other computer is chosen") { (picker.value as? String ?? "").contains("Fixture VM") }
+    }
+
+    /// The bar floats over the lists, which must still bring their end above it.
+    @MainActor
+    func testLastRowScrollsAboveTheBar() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchNavigation()
+        defer { app.terminate() }
+        let project = app.buttons["project-row-nimbalyst"]
         XCTAssertTrue(project.waitForExistence(timeout: 15))
         project.tap()
-        XCTAssertTrue(app.buttons["Choose Project"].waitForExistence(timeout: 10))
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
-            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5)))
-        XCTAssertTrue(app.staticTexts["api-server"].firstMatch.waitForExistence(timeout: 5), "Swiping from the leading edge must return to the project chooser")
+        XCTAssertTrue(app.buttons["project-tab-sessions"].waitForExistence(timeout: 5))
+        let tab = app.buttons["project-tab-sessions"]
+        // Drag inside the list column, which is not the middle of an iPad.
+        let start = tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 60, dy: -80))
+        for _ in 0..<2 { start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -400))) }
+        try capture("scrolled-\(Int(app.frame.width))")
+        let last = app.staticTexts["Performance optimization for file watcher"].firstMatch
+        XCTAssertTrue(last.waitForExistence(timeout: 5))
+        XCTAssertLessThan(last.frame.maxY, tab.frame.minY)
+        app.buttons["sidebar-search-button"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        app.typeText("dark")
+        XCTAssertTrue(app.staticTexts["Implement dark mode theme switching"].firstMatch.waitForExistence(timeout: 5))
+        try capture(app.frame.width >= 700 ? "ipad-search" : "search")
+        app.buttons["sidebar-search-close"].tap()
+        XCTAssertTrue(app.buttons["project-tab-files"].waitForExistence(timeout: 5))
     }
 
     /// Team Wiki for a mapped project opens Pages; an unreachable console shows
@@ -225,7 +491,8 @@ final class NavigationContinuityTests: XCTestCase {
         try capture("pages-error")
         XCTAssertTrue(app.buttons["Retry"].exists, app.debugDescription)
 
-        app.buttons["pages-back"].tap()
+        // Side by side the Team tab never left.
+        if app.frame.width < 700 { app.buttons["pages-back"].tap() }
         XCTAssertTrue(teamWiki.waitForExistence(timeout: 5), "Back must return to the Team tab")
     }
 

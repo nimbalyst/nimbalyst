@@ -148,6 +148,34 @@ final class SessionListPerformanceTests: XCTestCase {
                        "materialized rows grew from 1,000 to 10,000 sessions: \(counts)")
     }
 
+    /// The drawer's counts run on every session change for every project at once, so they
+    /// must cost what needs attention, not what has accumulated.
+    func testProjectActivityCostIsIndependentOfHistorySize() throws {
+        var timings: [Double] = []
+        for size in [1_000, 10_000] {
+            let db = try seededDatabase(size: size)
+            timings.append(median(of: 15) {
+                let activity = try! db.writer.read {
+                    try ProjectActivityQuery.fetch($0, hostDeviceId: nil, includeUnattributedSessions: false)
+                }
+                XCTAssertEqual(activity[self.projectId]?.running, 1)
+            })
+            let plan = try db.writer.read { database in
+                try Row.fetchAll(database, sql: "EXPLAIN QUERY PLAN " + ProjectActivityQuery.executingSQL,
+                                 arguments: ProjectActivityQuery.arguments(hostDeviceId: nil, includeUnattributedSessions: false))
+                    .map { $0["detail"] as String }
+            }
+            if size == 10_000 { print("project activity plan:\n" + plan.joined(separator: "\n")) }
+            // Every table access must go through a partial or parent-keyed index.
+            for step in plan where step.hasPrefix("SCAN") || step.hasPrefix("SEARCH") {
+                XCTAssertTrue(step.contains("idx_sessions_project_attention") || step.contains("idx_sessions_parent"),
+                              plan.joined(separator: "\n"))
+            }
+        }
+        print(String(format: "project activity: %.3fms at 1,000 sessions, %.3fms at 10,000", timings[0], timings[1]))
+        XCTAssertLessThan(timings[1], max(timings[0], 0.2) * 4, "project activity cost tracked history size")
+    }
+
     // MARK: - Corpus
 
     /// Mixed history: archives, a large workstream, worktrees, a meta-agent group, one
