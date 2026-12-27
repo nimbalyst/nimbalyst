@@ -4,8 +4,9 @@ import UIKit
 #endif
 
 /// Native input bar for sending prompts to a session.
-/// Provides a multi-line text field with send button, slash command typeahead,
-/// and attachment support (photo library, camera, clipboard paste).
+/// An add button beside a rounded field that holds the pending images, the
+/// growing text and the send button, plus slash command typeahead. Images come
+/// from the photo library, the camera, or the text field's own Paste.
 public struct ComposeBar: View {
     @Binding var text: String
     @Binding var pendingAttachments: [PendingAttachment]
@@ -23,13 +24,13 @@ public struct ComposeBar: View {
     /// still does something useful rather than silently doing nothing.
     var onLaunchAction: ((SyncedActionPrompt) -> Void)? = nil
     /// Focus state owned by the parent so it can gate remote-draft application
-    /// on whether the user is actively typing. Mutating `wrappedValue = false`
-    /// from here still dismisses the keyboard.
-    var focused: FocusState<Bool>.Binding
-    @State private var showAttachmentSheet = false
+    /// on whether the user is actively typing. Setting it to false ends editing.
+    @Binding var isFocused: Bool
+    @State private var focusRequest = 0
     @State private var showPhotoPicker = false
     @State private var showCamera = false
     @State private var showActionPicker = false
+    @State private var unreadableImageCount = 0
 
     private var canSend: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty
@@ -59,131 +60,42 @@ public struct ComposeBar: View {
                 .padding(.bottom, 4)
             }
 
-            #if canImport(UIKit)
-            // Attachment preview strip
-            AttachmentPreviewBar(
-                attachments: pendingAttachments,
-                onRemove: { id in
-                    pendingAttachments.removeAll { $0.id == id }
-                }
-            )
-            #endif
-
             Divider()
 
+            // Every control is as tall as a one-line field, so the row stays
+            // level; as the text grows they keep to its last line.
             HStack(alignment: .bottom, spacing: 8) {
-                #if canImport(UIKit)
-                // Attachment button
-                Button {
-                    showAttachmentSheet = true
-                } label: {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 26))
-                        .foregroundStyle(NimbalystColors.textMuted)
-                }
-                // Titled "Add" rather than "Add Attachment" because it now also
-                // offers action prompts, which are not attachments.
-                .confirmationDialog("Add", isPresented: $showAttachmentSheet) {
-                    // A confirmation dialog is the wrong container for a
-                    // variable-length list, so this entry opens a sheet instead
-                    // of expanding into one button per action.
-                    if !actions.isEmpty {
-                        Button("Actions…") {
-                            showActionPicker = true
-                        }
-                    }
-                    Button("Photo Library") {
-                        showPhotoPicker = true
-                    }
-                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                        Button("Take Photo") {
-                            showCamera = true
-                        }
-                    }
-                    Button("Paste from Clipboard") {
-                        pasteFromClipboard()
-                    }
-                    Button("Cancel", role: .cancel) {}
-                }
-                #endif
-
-                TextField("Message...", text: $text, axis: .vertical)
-                    .accessibilityIdentifier("session-compose-input")
-                    .lineLimit(1...6)
-                    .textFieldStyle(.plain)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(NimbalystColors.backgroundTertiary)
-                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .focused(focused)
-
-                if isExecuting && canSend && onQueue != nil {
-                    // Queue button: session is executing and user has typed text
-                    Button {
-                        // Resign focus first so any in-flight keyboard dictation
-                        // commits to the binding before we clear it; otherwise
-                        // pending dictated text gets re-inserted after the clear.
-                        focused.wrappedValue = false
-                        let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let attachments = pendingAttachments
-                        text = ""
-                        pendingAttachments = []
-                        onQueue?(prompt, attachments)
-                    } label: {
-                        Image(systemName: "text.badge.plus")
-                            .font(.system(size: 26))
-                            .foregroundStyle(NimbalystColors.warning)
-                    }
-                } else if isExecuting {
-                    // Stop button: session is executing, compose is empty
-                    Button {
-                        onCancel()
-                    } label: {
-                        Image(systemName: "stop.circle.fill")
-                            .font(.system(size: 30))
-                            .foregroundStyle(NimbalystColors.error)
-                    }
-                } else {
-                    // Send button: session is idle
-                    Button {
-                        guard canSend else { return }
-                        // Resign focus first so any in-flight keyboard dictation
-                        // commits to the binding before we clear it; otherwise
-                        // pending dictated text gets re-inserted after the clear.
-                        focused.wrappedValue = false
-                        let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let attachments = pendingAttachments
-                        text = ""
-                        pendingAttachments = []
-                        onSend(prompt, attachments)
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 30))
-                            .foregroundStyle(
-                                canSend
-                                    ? NimbalystColors.primary
-                                    : NimbalystColors.textDisabled
-                            )
-                    }
-                    .disabled(!canSend)
-                }
+                addMenu
+                inputField
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(.ultraThinMaterial)
         }
         .animation(.easeOut(duration: 0.15), value: slashFilter != nil)
+        .animation(.easeOut(duration: 0.15), value: canSend)
         #if canImport(UIKit)
         .sheet(isPresented: $showPhotoPicker) {
-            AttachmentPicker { image in
-                pendingAttachments.append(PendingAttachment(image: image))
+            AttachmentPicker { images, unreadable in
+                pendingAttachments += images.map { PendingAttachment(image: $0) }
+                unreadableImageCount = unreadable
             }
+            .presentationDetents([.medium, .large])
         }
-        .fullScreenCover(isPresented: $showCamera) {
+        .sheet(isPresented: $showCamera) {
             CameraCapture { image in
                 pendingAttachments.append(PendingAttachment(image: image, filename: "camera.jpg"))
             }
-            .ignoresSafeArea()
+            .presentationDetents([.medium, .large])
+            .presentationBackground(.black)
+        }
+        .alert("Some images could not be added", isPresented: Binding(
+            get: { unreadableImageCount > 0 },
+            set: { if !$0 { unreadableImageCount = 0 } }
+        )) {
+            Button("OK") {}
+        } message: {
+            Text("\(unreadableImageCount) could not be read.")
         }
         #endif
         .sheet(isPresented: $showActionPicker) {
@@ -191,6 +103,127 @@ public struct ComposeBar: View {
                 insert(action)
             }
         }
+    }
+
+    @ViewBuilder
+    private var addMenu: some View {
+        #if canImport(UIKit)
+        Menu {
+            Button("Photos", systemImage: "photo.on.rectangle") { showPhotoPicker = true }
+            if CameraCapture.isAvailable {
+                Button("Camera", systemImage: "camera") { showCamera = true }
+            }
+            if !actions.isEmpty {
+                Button("Actions", systemImage: "bolt") { showActionPicker = true }
+            }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(NimbalystColors.textMuted)
+                .frame(width: Self.controlHeight, height: Self.controlHeight)
+                .background(NimbalystColors.backgroundTertiary, in: Circle())
+                .contentShape(Circle().inset(by: -4))
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel("Add")
+        .accessibilityIdentifier("session-compose-add")
+        #endif
+    }
+
+    private static let controlHeight: CGFloat = 36
+
+    private var inputField: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            #if canImport(UIKit)
+            AttachmentPreviewBar(
+                attachments: pendingAttachments,
+                onRemove: { id in
+                    pendingAttachments.removeAll { $0.id == id }
+                }
+            )
+            #endif
+            HStack(alignment: .bottom, spacing: 0) {
+                textInput
+                    .overlay(alignment: .leading) {
+                        if text.isEmpty {
+                            Text("Message")
+                                .foregroundStyle(NimbalystColors.textFaint)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .padding(.leading, 14)
+                    .padding(.trailing, 6)
+                trailingButton
+            }
+        }
+        .frame(minHeight: Self.controlHeight)
+        .background(NimbalystColors.backgroundTertiary)
+        .clipShape(RoundedRectangle(cornerRadius: Self.controlHeight / 2, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var textInput: some View {
+        #if canImport(UIKit)
+        ComposeTextInput(text: $text, isFocused: $isFocused, focusRequest: focusRequest) { images, unreadable in
+            pendingAttachments += images.map { PendingAttachment(image: $0, filename: "pasted.jpg") }
+            unreadableImageCount = unreadable
+        }
+        #else
+        TextField("", text: $text, axis: .vertical)
+            .accessibilityIdentifier("session-compose-input")
+            .lineLimit(1...6)
+            .textFieldStyle(.plain)
+            .padding(.vertical, 8)
+        #endif
+    }
+
+    /// Send or queue once there is something to send; Stop while a session runs
+    /// and the field is empty; otherwise nothing, leaving the width to the text.
+    @ViewBuilder
+    private var trailingButton: some View {
+        if canSend && isExecuting, let onQueue {
+            fieldButton("text.badge.plus", tint: NimbalystColors.warning, iconColor: .black, label: "Queue") {
+                submit(onQueue)
+            }
+        } else if isExecuting {
+            fieldButton("stop.fill", tint: NimbalystColors.error, label: "Stop", action: onCancel)
+        } else if canSend {
+            fieldButton("arrow.up", tint: NimbalystColors.primary, label: "Send") { submit(onSend) }
+                .accessibilityIdentifier("session-compose-send")
+        }
+    }
+
+    private func fieldButton(
+        _ icon: String, tint: Color, iconColor: Color = .white, label: String, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(iconColor)
+                .frame(width: 32, height: 28)
+                .background(tint, in: Capsule())
+                .padding(4)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .transition(.scale.combined(with: .opacity))
+    }
+
+    private func submit(_ deliver: (String, [PendingAttachment]) -> Void) {
+        // End editing before reading the text, so any in-flight keyboard
+        // dictation commits to the binding first; otherwise the pending
+        // dictated text gets re-inserted after the clear.
+        #if canImport(UIKit)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
+        isFocused = false
+        let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let attachments = pendingAttachments
+        text = ""
+        pendingAttachments = []
+        deliver(prompt, attachments)
     }
 
     /// Apply a picked action.
@@ -213,14 +246,6 @@ public struct ComposeBar: View {
         }
 
         text = action.body
-        focused.wrappedValue = true
+        focusRequest += 1
     }
-
-    #if canImport(UIKit)
-    private func pasteFromClipboard() {
-        guard UIPasteboard.general.hasImages,
-              let image = UIPasteboard.general.image else { return }
-        pendingAttachments.append(PendingAttachment(image: image, filename: "pasted.jpg"))
-    }
-    #endif
 }

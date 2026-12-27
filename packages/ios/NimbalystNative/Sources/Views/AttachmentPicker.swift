@@ -12,56 +12,82 @@ public struct PendingAttachment: Identifiable {
     public let filename: String
 
     #if canImport(UIKit)
+    /// Holds the image at the size it can be sent at: several full-resolution
+    /// photos decoded for their thumbnails can exhaust the phone's memory.
     public init(image: UIImage, filename: String = "photo.jpg") {
         self.id = UUID().uuidString
-        self.image = image
+        self.image = ImageCompressor.fitted(image, maxPixels: ImageCompressor.maxDimension)
         self.filename = filename
     }
     #endif
 }
 
 #if canImport(UIKit)
-/// PHPicker-based image picker wrapped for SwiftUI.
-public struct AttachmentPicker: UIViewControllerRepresentable {
-    let onPick: (UIImage) -> Void
-    @Environment(\.dismiss) private var dismiss
+/// The system photo picker, accepting several photos in one visit. It has its
+/// own Cancel and Add because the system's bar is missing at half height.
+struct AttachmentPicker: View {
+    static let selectionLimit = 10
 
-    public func makeUIViewController(context: Context) -> PHPickerViewController {
+    /// The picked photos in the order they were tapped, and how many of the
+    /// selection could not be read.
+    let onPick: ([UIImage], Int) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var selection: [NSItemProvider] = []
+
+    var body: some View {
+        NavigationStack {
+            PhotoGrid(selection: $selection)
+                .ignoresSafeArea(edges: .bottom)
+                .navigationTitle(selection.isEmpty ? "Photos" : "\(selection.count) selected")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { dismiss() }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Add") {
+                            let providers = selection
+                            dismiss()
+                            Task {
+                                let images = await ImageCompressor.load(providers)
+                                onPick(images, providers.count - images.count)
+                            }
+                        }
+                        .disabled(selection.isEmpty)
+                        .accessibilityIdentifier("photo-picker-add")
+                    }
+                }
+        }
+    }
+}
+
+private struct PhotoGrid: UIViewControllerRepresentable {
+    @Binding var selection: [NSItemProvider]
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
         var config = PHPickerConfiguration()
-        config.selectionLimit = 1
+        config.selectionLimit = AttachmentPicker.selectionLimit
+        // Continuous: reports every tap instead of waiting for the system's Add.
+        config.selection = .continuousAndOrdered
+        config.disabledCapabilities = .selectionActions
         config.filter = .images
         let picker = PHPickerViewController(configuration: config)
         picker.delegate = context.coordinator
         return picker
     }
 
-    public func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+    func updateUIViewController(_ picker: PHPickerViewController, context: Context) {}
 
-    public func makeCoordinator() -> Coordinator {
-        Coordinator(onPick: onPick, dismiss: dismiss)
-    }
+    func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
 
-    public class Coordinator: NSObject, PHPickerViewControllerDelegate {
-        let onPick: (UIImage) -> Void
-        let dismiss: DismissAction
+    @MainActor
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        @Binding var selection: [NSItemProvider]
 
-        init(onPick: @escaping (UIImage) -> Void, dismiss: DismissAction) {
-            self.onPick = onPick
-            self.dismiss = dismiss
-        }
+        init(selection: Binding<[NSItemProvider]>) { _selection = selection }
 
-        public func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-            dismiss()
-            guard let provider = results.first?.itemProvider,
-                  provider.canLoadObject(ofClass: UIImage.self) else { return }
-
-            provider.loadObject(ofClass: UIImage.self) { image, _ in
-                if let image = image as? UIImage {
-                    DispatchQueue.main.async {
-                        self.onPick(image)
-                    }
-                }
-            }
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            selection = results.map(\.itemProvider)
         }
     }
 }

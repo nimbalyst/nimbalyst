@@ -26,12 +26,14 @@ public struct AttachmentPreviewBar: View {
                                     .foregroundStyle(.white)
                                     .background(Circle().fill(.black.opacity(0.5)))
                             }
+                            .accessibilityLabel("Remove attachment")
                             .offset(x: 4, y: -4)
                         }
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .padding(.top, 10)
+                .padding(.bottom, 4)
             }
         }
     }

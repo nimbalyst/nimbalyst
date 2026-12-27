@@ -252,6 +252,105 @@ final class NavigationContinuityTests: XCTestCase {
             .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: end, dy: y)))
     }
 
+    /// Copied images go in through the text field's own edit menu.
+    @MainActor
+    func testComposerPastesACopiedImageFromTheEditMenu() throws {
+        continueAfterFailure = false
+        let app = openComposer()
+        defer { app.terminate() }
+        // On an iOS 27 simulator the clipboard daemon replaces the image with one
+        // that cannot be read, so run this on iOS 26 or a phone.
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 300, height: 200)).pngData {
+            UIColor.systemTeal.setFill()
+            $0.fill(CGRect(x: 0, y: 0, width: 300, height: 200))
+        }
+        UIPasteboard.general.setItems([["public.png": png]], options: [.localOnly: true])
+
+        let compose = app.descendants(matching: .any)["session-compose-input"].firstMatch
+        compose.tap()
+        compose.press(forDuration: 1.2)
+        let paste = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Paste'")).firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 5), "The edit menu must offer Paste for an image")
+        try capture("composer-paste-menu")
+        paste.tap()
+        XCTAssertTrue(app.buttons["Remove attachment"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["session-compose-send"].isEnabled, "An image alone can be sent")
+        try capture("composer-pasted-image")
+    }
+
+    /// Several photos in one visit to a picker that leaves the session visible.
+    @MainActor
+    func testComposerAddsSeveralPhotosFromAHalfHeightPicker() throws {
+        continueAfterFailure = false
+        let app = openComposer()
+        defer { app.terminate() }
+        try capture("composer-empty")
+        app.buttons["session-compose-add"].tap()
+        XCTAssertFalse(app.buttons["Paste from Clipboard"].exists)
+        XCTAssertTrue(app.buttons["Photos"].waitForExistence(timeout: 5))
+        try capture("composer-add-menu")
+        app.buttons["Photos"].tap()
+        let photos = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo, '"))
+        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertGreaterThan(photos.firstMatch.frame.minY, app.frame.height * 0.4, "The picker opens at half height")
+        // The picker runs in another process, so its cells are never "hittable",
+        // and its floating toolbar covers the lower part of the first row.
+        for index in 0...1 {
+            photos.element(boundBy: index).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+        }
+        try capture("composer-photo-picker")
+        app.buttons["photo-picker-add"].tap()
+        let removes = app.buttons.matching(identifier: "Remove attachment")
+        XCTAssertTrue(removes.element(boundBy: 1).waitForExistence(timeout: 15), "Both photos must be attached")
+
+        let compose = app.descendants(matching: .any)["session-compose-input"].firstMatch
+        let oneLine = compose.frame.height
+        compose.tap()
+        compose.typeText("What changed between these two screenshots, and which of them matches the design we agreed on?")
+        XCTAssertGreaterThan(compose.frame.height, oneLine, "The field grows with its text")
+        try capture("composer-photos-and-text")
+        // Typing can hide the on-screen keyboard for a moment; tapping while it
+        // slides back in would miss the button.
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        sleep(1)
+        app.buttons["session-compose-send"].tap()
+        try capture("composer-after-send")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "Sending puts the keyboard away")
+    }
+
+    /// The simulator has no camera, so this covers only the sheet around it.
+    @MainActor
+    func testCameraOpensAtHalfHeight() throws {
+        let app = openComposer(["--camera-fixture"])
+        defer { app.terminate() }
+        app.buttons["session-compose-add"].tap()
+        app.buttons["Camera"].tap()
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"].firstMatch
+        if allow.waitForExistence(timeout: 3) { allow.tap() }
+        let close = app.buttons["Close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(close.frame.minY, app.frame.height * 0.4)
+        try capture("composer-camera")
+        close.tap()
+        XCTAssertTrue(app.buttons["session-compose-add"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func openComposer(_ extraArguments: [String] = []) -> XCUIApplication {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--screenshot-mode", "--screenshot-screen=navigation", "-hasPromptedForNotifications", "YES"] + extraArguments
+        app.launch()
+        let project = app.buttons["project-row-nimbalyst"]
+        XCTAssertTrue(project.waitForExistence(timeout: 15))
+        project.tap()
+        let session = app.staticTexts["Implement dark mode theme switching"].firstMatch
+        XCTAssertTrue(session.waitForExistence(timeout: 10))
+        session.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["session-compose-input"].firstMatch.waitForExistence(timeout: 10))
+        return app
+    }
+
     /// Pin from the list, unpin from the open session.
     @MainActor
     func testPinningMovesASessionInAndOutOfThePinnedSection() throws {

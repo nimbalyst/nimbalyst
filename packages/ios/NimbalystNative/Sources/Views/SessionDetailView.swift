@@ -103,11 +103,11 @@ public struct SessionDetailView: View {
     @StateObject private var composeState: SessionComposeState
     /// Debounce work item for pushing draft input changes to sync.
     @State private var draftDebounceItem: DispatchWorkItem?
-    /// Whether the compose TextField currently has keyboard focus. While true,
+    /// Whether the compose field currently has keyboard focus. While true,
     /// we never overwrite `composeState.text` from sync -- mutating the binding under
     /// an active TextField reorders characters via IME/autocorrect/dictation
     /// candidate buffers (the "jumbled while typing fast" bug).
-    @FocusState private var composeFocused: Bool
+    @State private var composeFocused = false
     /// Error message shown when prompt send fails.
     @State private var sendError: String?
     /// Tracks desktop activity after sending, including turns that finish quickly.
@@ -249,7 +249,7 @@ public struct SessionDetailView: View {
                 onCancel: cancelSession,
                 onQueue: { text, attachments in sendPrompt(text, attachments) },
                 onLaunchAction: launchActionInNewSession,
-                focused: $composeFocused
+                isFocused: $composeFocused
             )
         }
         .navigationTitle(displaySession.titleDecrypted ?? "Session")
@@ -939,6 +939,8 @@ public struct SessionDetailView: View {
 
     private func sendPrompt(_ text: String, _ attachments: [PendingAttachment] = []) {
         guard let syncManager = appState.syncManager else {
+            composeState.text = text
+            composeState.attachments = attachments
             sendError = "Sync not connected. Try closing and reopening the session."
             return
         }
@@ -965,8 +967,9 @@ public struct SessionDetailView: View {
                 delivery.sent(requestId)
             } catch {
                 guard delivery.failed(requestId) else { return }
-                // Restore the draft so the user doesn't lose their text
+                // Restore the draft so the user doesn't lose their text or photos
                 composeState.text = text
+                composeState.attachments = attachments + composeState.attachments
                 sendError = "Failed to send: \(error.localizedDescription)"
             }
         }

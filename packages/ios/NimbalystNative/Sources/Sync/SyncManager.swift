@@ -1294,8 +1294,14 @@ public final class SyncManager: ObservableObject {
         var encryptedAttachments: [WireEncryptedAttachment]? = nil
         #if canImport(UIKit)
         if !attachments.isEmpty {
-            encryptedAttachments = try attachments.compactMap { attachment in
-                guard let compressed = ImageCompressor.compress(attachment.image) else { return nil }
+            let limit = ImageCompressor.byteLimit(imageCount: attachments.count)
+            let images = attachments.map(\.image)
+            // Off the main actor: several photos take long enough to freeze the screen.
+            let compressedImages = await Task.detached(priority: .userInitiated) {
+                images.map { ImageCompressor.compress($0, limit: limit) }
+            }.value
+            encryptedAttachments = try zip(attachments, compressedImages).compactMap { attachment, compressed in
+                guard let compressed else { return nil }
                 let encrypted = try crypto.encryptData(compressed.data)
                 return WireEncryptedAttachment(
                     id: attachment.id,
