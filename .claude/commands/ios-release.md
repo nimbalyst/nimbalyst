@@ -62,10 +62,8 @@ Before running the release script, reconcile the iOS release's notable Added/Cha
 
 6. **Show next steps**:
   - Push main and tag: `git push origin main && git push origin ios/v[VERSION]`
-  - Open Xcode, select the NimbalystApp scheme
-  - Product > Archive
-  - Verify the archive embeds `PlugIns/NimbalystWidgets.appex` — without it there is no Live Activity, and the build still uploads cleanly
-  - Upload to App Store Connect
+  - Upload to TestFlight from a clean worktree of the release commit with `pnpm install` done: `SOURCE_DIR=/path/to/worktree ./scripts/ios-testflight-upload.sh`. It archives, checks that `PlugIns/NimbalystWidgets.appex` is embedded with a matching version, and uploads. The user approves the App Store Connect key in keywicket's window, so allow the command at least 10 minutes.
+  - If the key is not available, archive in Xcode (Product > Archive, NimbalystApp scheme) and use Distribute App in the Organizer
   - Copy the App Store "What's New" text into the version description
 
   The first archive after the widget extension was added will prompt to create an App ID for `com.nimbalyst.app.widgets`; accept it. The release script keeps the widget's `Info.plist` version in step with the app's, which App Store Connect requires.
