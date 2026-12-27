@@ -16,7 +16,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
-- iPhone retries sync after unlock when a background launch could not open the protected database.
+
+### Removed
+<!-- Removed features go here -->
+
+## [2.0.0] - 2026-12-26
+
+
+### Added
+<!-- New features go here -->
+- Project drawer: tap the project capsule or swipe from the left edge to switch projects, with running and waiting session counts and waiting projects first
+- Pin sessions, workstreams and worktree groups from the list or an open session, with a Pinned section synced with the desktop (needs an updated desktop)
+- Run sheet Overview: open the run sheet of a multi-session effort from the session menu and answer its questions
+- New Session with Model picks the model first and makes it the current one; New Session uses the current model
+
+### Changed
+<!-- Changes to existing functionality go here -->
+- A floating bottom bar replaces the Sessions / Files / Wiki / Team control and holds search
+- The computer indicator, account menu and Settings moved to the drawer footer
+- Each project reopens on its last chosen tab, and the app reopens the last project
+- iPad and wide landscape open the project list in the sidebar and keep the open session
+- Model and agent labels come from the paired desktop instead of a built-in list
+- The session Live Activity shows running and recently finished sessions as well as waiting ones
+- Session status colors match the desktop
+
+### Fixed
+<!-- Bug fixes go here -->
+- Sync not reconnecting on first open after a background launch, and not retrying after unlock when that launch could not open the protected database
+- Session sidebar hidden after turning an iPhone to landscape a second time; a phone already in that state needs the sidebar shown once
+- Lock Screen session card cut off at the top when it had three rows
+- "Transcript not synced" marks not updating when a project is added to or removed from mobile sync
+- Codex questions appearing more than once in the transcript
+- Dollar amounts in replies rendering as math (#1385)
+- Pasted images missing from Gemini session transcripts
+- Transcript position shifting when earlier messages change height
 
 ### Removed
 <!-- Removed features go here -->
