@@ -10,45 +10,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
-- After 200 AI prompts, the tips in a new session can include a request to star Nimbalyst on GitHub, with a "No thanks" option that retires it.
-- Delegate tasks from one chosen orchestration project to selected target projects, follow up with the sessions it creates, and receive their final reports. Configure this in Settings > Project Permissions > Project Orchestration. Not available for OpenCode sessions.
-- Command palette (Cmd/Ctrl+Shift+P): menu commands, extension commands and individual settings in one compact list, shown in full when it opens and narrowed as you type. Many on/off settings and simple choices can be changed without leaving it, and the rest open at the control in Settings.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
-- Remote hosts (alpha): a host's session list keeps its rows, status badges and titles current by itself while its group is shown. A new session the host has not made yet is listed in its group, with Send again once connected.
-- Remote hosts (alpha): a prompt to a host session now runs with the host's default effort and model unless you choose one in the composer. It previously sent effort "high" every time. The composer shows "Default" and the planning tag for Claude Code sessions.
-- Remote hosts (alpha): an older Nimbalyst no longer opens or rewrites a host's saved state written by a newer version. That host shows as unavailable there and can be removed.
-- Remote hosts (alpha): a host can have several folders. Add or remove a folder on the host's card in Settings > Remote hosts; each folder has its own group in the session list.
-- Switch Project moved from Cmd/Ctrl+Shift+P to Cmd/Ctrl+P. The Projects start page, which used Cmd/Ctrl+P, is in the Window menu and no longer has a shortcut.
-- Pin sessions from the iOS app: the session list has a Pinned section, and pinning or unpinning on the phone or the desktop updates the other. A worktree pinned on the desktop before this version shows as pinned on the phone after you unpin and pin it again.
-- The iOS app has new project navigation. Inside a project, a project capsule at the top left opens a drawer of your projects (tap it or swipe from the left edge) showing how many sessions are running or waiting in each, with the computer indicator, account menu and Settings at the bottom. A floating bottom bar replaces the Sessions / Files / Wiki / Team control and holds search. Each project reopens on the tab you last chose, and the app reopens the last project. On iPad and wide landscape the project list opens in the sidebar instead of a drawer.
 
 ### Fixed
 <!-- Bug fixes go here -->
-- On Windows, looking up PATH for agents, terminals and git no longer runs two registry commands on the main thread each time. The value is read once at startup and refreshed in the background.
-- A binary file without its own viewer shows a warning instead of opening as text, where a save could overwrite it. This also applies to text with NUL characters near its start and to text files over 256 MB.
-- The check before a save no longer reports a file as changed on disk because it has a UTF-8 byte-order mark or is in UTF-16 or Latin-1. The save writes the file as UTF-8.
-- A Claude background agent that is resumed after it stopped counts as running again, so the session waits for it and a follow-up message reaches the same Claude process. An agent that is resumed just after the main turn ends can still be marked stopped.
-- While the transcript follows the newest message, the text no longer shifts for one frame when an earlier message grows or shrinks.
-- Scrolling back to a Mermaid diagram keeps the text around it in place while the diagram is drawn again, as long as the pane width and theme have not changed.
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.88.0] - 2026-12-26
+
+
+### Added
+<!-- New features go here -->
+- Command palette (Cmd/Ctrl+Shift+P): run menu and extension commands, find individual settings, and change simple ones in place.
+- Delegate tasks from one orchestration project to projects you choose, in Settings > Project Permissions (not available for OpenCode sessions).
+- Pin sessions from the iOS app (2.0 or later); pins sync between phone and desktop.
+- Agent messages sent from another session name that session in the transcript, and its project when it differs.
+- Remote hosts (alpha): set up, update and uninstall the agent host on a machine from Settings > Remote hosts.
+- Remote hosts (alpha): a host can have several folders, each with its own group in the session list.
+- After 200 AI prompts, new-session tips can include a dismissible request to star Nimbalyst on GitHub.
+
+### Changed
+<!-- Changes to existing functionality go here -->
+- Switch Project moved from Cmd/Ctrl+Shift+P to Cmd/Ctrl+P; the Projects start page is in the Window menu without a shortcut.
+- An agent can change another project's trust only after you confirm it, in every permission mode.
+- iOS app: a project drawer and floating bottom bar replace the project list screen and the tab control.
+- Remote hosts (alpha): prompts use the host's default model and effort unless you choose one in the composer.
+- Remote hosts (alpha): session rows, status and titles stay current while a host's group is shown.
+- Remote hosts (alpha): an older Nimbalyst refuses to change a host set up by a newer one.
+- Analytics record why AI requests, agents, extensions and windows fail, and whether the message box was seen or typed in.
+
+### Fixed
+<!-- Bug fixes go here -->
+- An open markdown document keeps your edits when an extension loads or is turned on or off.
+- Moving a file, by drag or otherwise, no longer replaces a file with the same name.
+- Files with a byte-order mark, or in UTF-16 or Latin-1, are no longer refused as changed on disk when saved.
+- Binary and oversized files without a viewer show a warning instead of opening as text.
+- Code blocks fenced with four or more backticks open and save correctly.
+- Claude settings and MCP config files that cannot be read are no longer overwritten.
+- A copied shared plan or decision file keeps its own text.
+- Sharing a plan or decision file no longer deletes its tracker row on the next scan.
+- A resumed Claude background agent counts as running, except when it resumes just after the main turn ends.
+- A background agent's own foreground commands are no longer reported as the lead's background tasks.
+- Installing Claude Code plugins at the same time keeps all of them, and a stalled download no longer blocks later installs.
+- The transcript holds its position when earlier messages change height or a Mermaid diagram is redrawn.
+- The agent review panel lists edits made outside the session's checkout.
 - A page button set to a Claude model starts its session with Claude.
-- Installing two Claude Code plugins at once no longer leaves one of them missing from the installed list
-- A copy of a shared plan or decision file keeps its own text instead of being replaced by the "Moved to the team tracker" pointer
-- Sharing a plan or decision file no longer deletes its tracker row from this device the next time the file is scanned. The row came back from the team without its link to the file.
-- Dragging a file onto a folder that already holds a file with the same name no longer replaces that file
-- Code blocks fenced with four or more backticks open and save correctly, instead of breaking apart or writing "undefined" into the file
-- A Claude settings file that cannot be read is no longer replaced when Nimbalyst saves a permission or env var, so its hooks and rules are kept
-- Turning an MCP server off for Claude Code no longer replaces a Claude settings file that cannot be read, so its contents are kept
-- Switching projects spends less time blocking the app when a project has a large amount of saved state: looking up attached folders no longer copies all of it.
-- Remote hosts (alpha): an answered question or plan card on a host session could show "Closed" for a moment before its result. It now goes from "Answer sent" to the result, except for an answer given from another device against a host installed before this change.
-- `/restart` resumes the session that requested it even if you switch sessions or leave Nimbalyst before it quits.
-- A link to a local video file, alone on its line, now plays inline in markdown documents instead of showing "This video cannot be played here".
-- YouTube embeds in packaged desktop builds now send the Referer the player requires, which addresses "Error 153".
-- Remote hosts (alpha): a Codex session just created on a remote host showed your prompt but not the agent's reply. The reply now appears.
-- An open markdown document keeps your edits when an extension loads or is turned on or off. Previously the editor could go back to the text from when the document was opened, and the next autosave wrote that over the file.
-- Archiving a session from the phone updates the desktop session list right away.
-- iPhone: turning to landscape a second time hid the session sidebar, because the automatic collapse was saved as your sidebar choice. The choice is now saved only after it has lasted in the wide layout. A phone that already saved it needs the sidebar shown once.
+- Archiving a session from the phone updates the desktop session list.
+- iPhone: turning to landscape a second time no longer hides the session sidebar.
+- Local video links play inline in markdown, and YouTube embeds send the Referer their player requires.
+- Windows: PATH lookups no longer run registry commands on the main thread.
+- Switching projects blocks the app for less time when a project has a lot of saved state.
+- `/restart` resumes the session that requested it even if you switch away first.
+- Start Fresh deletes the database the app opened when a custom data path is set.
+- Remote hosts (alpha): a new Codex session shows the agent's reply.
+- Remote hosts (alpha): an answered question or plan card no longer briefly shows "Closed" before its result.
 
 ### Removed
 <!-- Removed features go here -->
