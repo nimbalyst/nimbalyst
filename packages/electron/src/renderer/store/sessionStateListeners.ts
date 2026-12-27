@@ -41,6 +41,7 @@ import {
   sessionHasPendingInteractivePromptAtom,
   sessionPendingPromptsAtom,
   promptsAtTurnEndAtom,
+  recentPromptAnswersAtom,
   refreshPendingPromptsAtom,
   sessionRegistryAtom,
   sessionChildrenAtom,
@@ -909,7 +910,7 @@ export function initSessionStateListeners(): () => void {
   const handleToolPermissionResolved = (data: { sessionId: string; requestId: string }) => {
     const { sessionId, requestId } = data;
     if (!sessionId || !requestId) return;
-    store.set(refreshPendingPromptsAtom, sessionId, requestId);
+    store.set(refreshPendingPromptsAtom, sessionId, { promptType: 'permission_request', promptId: requestId });
   };
 
   /**
@@ -966,6 +967,7 @@ export function initSessionStateListeners(): () => void {
   const handleRequestUserInput = (data: { sessionId: string; promptId: string; args: any }) => {
     const { sessionId, promptId, args } = data;
     if (!sessionId || !promptId) return;
+    store.set(recentPromptAnswersAtom(sessionId), ids => ids.filter(id => id !== `request_user_input_request:${promptId}`));
     store.set(sessionHasPendingInteractivePromptAtom(sessionId), true);
     const prompt: PendingPrompt = {
       id: promptId,
@@ -985,10 +987,10 @@ export function initSessionStateListeners(): () => void {
    */
   const handleRequestUserInputResolved = (data: { sessionId: string; promptId: string }) => {
     const { sessionId, promptId } = data;
-    if (!sessionId) return;
-    store.set(sessionHasPendingInteractivePromptAtom(sessionId), false);
-    const current = store.get(sessionPendingPromptsAtom(sessionId));
-    store.set(sessionPendingPromptsAtom(sessionId), current.filter(p => p.promptId !== promptId));
+    if (!sessionId || !promptId) return;
+    // A client can abandon the call while its card is still answerable.
+    // Only the widget's accepted response can exclude that card on remount.
+    store.set(refreshPendingPromptsAtom, sessionId, { promptType: 'request_user_input_request', promptId, transient: true });
   };
 
   /**

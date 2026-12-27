@@ -353,7 +353,6 @@ export function registerSessionPromptResponseHandler(): void {
             sessionId,
             promptId: canonicalPromptId,
           });
-          TrayManager.getInstance().onPromptResolved(sessionId);
         }
 
         // For git_commit_proposal, emit to the session-scoped MCP waiter channel
@@ -403,7 +402,12 @@ export function registerSessionPromptResponseHandler(): void {
         // session as idle. The runtime atom clear paths in
         // sessionStateListeners are still in place; this is the durable
         // backstop that survives renderer reloads and reaches mobile.
-        void setSessionPendingPrompt(sessionId, false);
+        // This also clears the tray. A sibling form may still be waiting, or
+        // an async fallback may not have settled yet. The last waiter clears
+        // both indicators itself when it settles.
+        if (promptType !== "request_user_input_request" || !hasLiveInteractivePrompt(sessionId)) {
+          void setSessionPendingPrompt(sessionId, false);
+        }
 
         return { success: true, responseContent };
       } catch (error) {

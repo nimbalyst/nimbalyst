@@ -21,6 +21,7 @@ import { atomFamily } from '../debug/atomFamilyRegistry';
 import { store } from '@nimbalyst/runtime/store';
 import { ModelIdentifier, type ChatAttachment, type SessionData } from '@nimbalyst/runtime/ai/server/types';
 import { stripMcpPrefix } from '@nimbalyst/runtime/ai/server/interactivePromptTools';
+import { parseCodexToolLookupId } from '@nimbalyst/runtime/ai/server/toolLookupIds';
 import type { SessionMeta } from '@nimbalyst/runtime';
 import deepEqual from 'fast-deep-equal';
 import { captureTranscriptMessages, preserveTranscriptMessageIdentity, reconcileTranscriptMessages, warnOnDuplicateUserPrompt } from '../transcriptReconciliation';
@@ -393,7 +394,7 @@ export function hasUnansweredInteractivePrompt(
     interactivePrompt?: { status?: string; promptType?: string; requestId?: string };
     toolCall?: { toolName?: string; result?: unknown; arguments?: Record<string, unknown>; providerToolCallId?: string | null };
   }>,
-  resolvedPermissions: readonly string[] = [],
+  resolved: readonly string[] = [],
   livePromptAt = 0,
 ): boolean {
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -404,12 +405,16 @@ export function hasUnansweredInteractivePrompt(
     }
     // A canonical permission can also carry a synthetic ToolPermission call.
     // Skip the entire row, and use the same fallback ID as ToolPermissionWidget.
+    const tool = msg.toolCall?.toolName && stripMcpPrefix(msg.toolCall.toolName);
     const requestId = msg.interactivePrompt?.promptType === 'permission_request'
       ? msg.interactivePrompt.requestId
-      : msg.toolCall?.toolName && stripMcpPrefix(msg.toolCall.toolName) === 'ToolPermission'
-        ? msg.toolCall.arguments?.requestId || msg.toolCall.providerToolCallId
+      : tool === 'ToolPermission'
+        ? msg.toolCall?.arguments?.requestId || msg.toolCall?.providerToolCallId
         : undefined;
-    if (typeof requestId === 'string' && resolvedPermissions.includes(requestId)) continue;
+    if (typeof requestId === 'string' && resolved.includes(`permission_request:${requestId}`)) continue;
+    // Use the widget's exact card id. Two Codex turns can share the same raw waiter id.
+    if ((tool === 'PromptForUserInput' || tool === 'RequestUserInput') && msg.toolCall?.providerToolCallId
+      && resolved.includes(`request_user_input_request:${msg.toolCall.providerToolCallId}`)) continue;
     // Interactive prompts projected from canonical events
     if (msg.type === 'interactive_prompt' && msg.interactivePrompt?.status === 'pending') return true;
     // Interactive tools stored as tool_calls (from TranscriptTransformer)
@@ -420,7 +425,39 @@ export function hasUnansweredInteractivePrompt(
 
 // A resolve event can beat the transcript update by several refreshes.
 // Keep a bounded history per session across transcript remounts.
-const recentPermissionAnswersAtom = atomFamily((_sessionId: string) => atom<string[]>([]));
+export const recentPromptAnswersAtom = atomFamily((_sessionId: string) => atom<string[]>([]));
+
+// With a single fallback waiter, the card id can arrive first and bear no
+// relation to the transport id. Only its subsequent settle can use this hint.
+// It never marks the card answered on refresh or outlives the live prompt.
+const settlingFormCards = new WeakMap<PendingPrompt, string>();
+
+function transientFormCardId(
+  messages: SessionData['messages'], pending: PendingPrompt[], answered: string[], promptId: string,
+): string | undefined {
+  const forms = pending.filter(p => p.promptType === 'request_user_input_request');
+  const waiter = forms.find(p => p.promptId === promptId);
+  const pairedId = waiter && settlingFormCards.get(waiter);
+  const rawMatch = (id: string) => parseCodexToolLookupId(id)?.itemId === promptId;
+  // A duplicate without a live waiter must not hide a new card reusing a raw id.
+  const prefix = 'request_user_input_request:';
+  if (!waiter && answered.some(k => k.startsWith(prefix) && rawMatch(k.slice(prefix.length)))) return;
+  if (pairedId && rawMatch(pairedId)) return pairedId;
+  // Other windows may get only a raw Codex id. Match forms in this turn only.
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].type === 'user_message') break;
+    const call = messages[i].toolCall;
+    if (!call?.providerToolCallId || !call.toolName) continue;
+    const name = stripMcpPrefix(call.toolName);
+    if (name !== 'PromptForUserInput' && name !== 'RequestUserInput') continue;
+    if (call.providerToolCallId === promptId) {
+      if (!waiter && forms.length === 1) settlingFormCards.set(forms[0], promptId);
+      return;
+    }
+    if (rawMatch(call.providerToolCallId)) return call.providerToolCallId;
+  }
+  return pairedId;
+}
 
 // Only the badge disregards earlier live events. Voice mode still uses the
 // original prompt list, and the transcript can still show durable questions.
@@ -430,24 +467,36 @@ export const promptsAtTurnEndAtom = atomFamily((_sessionId: string) =>
 
 export const refreshPendingPromptsAtom = atom(
   null,
-  (get, set, sessionId: string, resolvedPermissionId?: string) => {
-    const answers = recentPermissionAnswersAtom(sessionId);
+  (get, set, sessionId: string, resolution?: {
+    promptType: 'permission_request' | 'request_user_input_request';
+    promptId: string;
+    transient?: boolean;
+  }) => {
+    const answers = recentPromptAnswersAtom(sessionId);
     const pending = sessionPendingPromptsAtom(sessionId);
-    if (resolvedPermissionId) {
-      set(answers, ids => [...ids.filter(id => id !== resolvedPermissionId).slice(-63), resolvedPermissionId]);
-      set(pending, prompts => prompts.filter(p =>
-        p.promptType !== 'permission_request' || p.promptId !== resolvedPermissionId
-      ));
-    }
-    const badge = sessionHasPendingInteractivePromptAtom(sessionId);
     const messages = get(sessionMessagesAtom(sessionId));
-    const resolved = get(answers);
+    let resolved = get(answers);
+    const badge = sessionHasPendingInteractivePromptAtom(sessionId);
+    if (resolution?.promptId) {
+      const { promptType, promptId } = resolution;
+      const key = `${promptType}:${promptId}`;
+      resolved = [...resolved.filter(id => id !== key), key];
+      if (!resolution.transient) set(answers, resolved.slice(-64));
+      const current = get(pending);
+      set(pending, current.filter(p => p.promptType !== promptType || p.promptId !== promptId));
+      if (resolution.transient && promptType === 'request_user_input_request') {
+        // A waiter can abort after Stop. Remove it above, but never relight the badge.
+        if (!get(badge)) return;
+        const cardId = transientFormCardId(messages, current, get(answers), promptId);
+        if (cardId) resolved.push(`${promptType}:${cardId}`);
+      }
+    }
+    const prompts = get(pending);
     // A parallel prompt can arrive via IPC before its row. Do not resurrect
     // an abandoned prompt after a terminal event or a newer user message.
-    const prompts = get(pending);
     const latest = prompts[prompts.length - 1];
     const livePromptAt = latest && get(badge) && !get(promptsAtTurnEndAtom(sessionId))?.has(latest)
-      && (resolved.length || prompts.some(p => p.promptType === 'permission_request'))
+      && (resolved.length || prompts.some(p => p.promptType === 'permission_request' || p.promptType === 'request_user_input_request'))
       ? latest.createdAt
       : undefined;
     set(badge, hasUnansweredInteractivePrompt(messages, resolved, livePromptAt));
@@ -1974,7 +2023,7 @@ export const cleanupSessionAtom = atom(null, (get, set, sessionId: string) => {
   sessionPendingPromptAtom.remove(sessionId);
   sessionPendingPromptsAtom.remove(sessionId);
   promptsAtTurnEndAtom.remove(sessionId);
-  recentPermissionAnswersAtom.remove(sessionId);
+  recentPromptAnswersAtom.remove(sessionId);
   sessionHasPendingInteractivePromptAtom.remove(sessionId);
   sessionLastReadAtom.remove(sessionId);
   sessionDraftInputAtom.remove(sessionId);
