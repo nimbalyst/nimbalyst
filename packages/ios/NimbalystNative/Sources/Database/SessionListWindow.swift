@@ -78,6 +78,9 @@ public struct SessionListWindowSnapshot: Sendable {
     /// Running / waiting / pinned rows from outside the window, merged into the same
     /// time sections so they stay reachable without adding a new UI surface.
     public var exceptions: [SessionListPageItem]
+    /// Pinned rows from anywhere in history. They may also be in `items` or
+    /// `exceptions`; the list draws them only in the Pinned section.
+    public var pinned: [SessionListPageItem]
     /// The deep-linked session's group, if it is not already in `items`.
     public var focus: SessionListPageItem?
     public var children: [String: [SessionListRow]]
@@ -97,7 +100,7 @@ public struct SessionListWindowSnapshot: Sendable {
     /// Whether this snapshot came from the projection or the live fallback query.
     public var usedProjection: Bool
 
-    public var isEmpty: Bool { items.isEmpty && exceptions.isEmpty && focus == nil }
+    public var isEmpty: Bool { items.isEmpty && exceptions.isEmpty && pinned.isEmpty && focus == nil }
 }
 
 public extension DatabaseManager {
@@ -119,6 +122,9 @@ public extension DatabaseManager {
 }
 
 extension SessionListQueryRunner {
+    /// Ceiling on the Pinned section. Pins past it stay in their time sections.
+    static let maximumPinned = 200
+
     static func window(_ db: Database, request: SessionListWindowRequest) throws -> SessionListWindowSnapshot {
         let page = try page(
             db,
@@ -170,6 +176,7 @@ extension SessionListQueryRunner {
         return SessionListWindowSnapshot(
             items: page.items,
             exceptions: extraExceptions,
+            pinned: try pinned(db, filter: request.filter, limit: maximumPinned),
             focus: focus,
             children: children,
             childrenHaveMore: childrenHaveMore,

@@ -339,6 +339,45 @@ final class SessionListWindowTests: XCTestCase {
         XCTAssertFalse(exceptions.hasMore)
     }
 
+    private func seededWithPins() throws -> DatabaseManager {
+        let db = try makeDatabase()
+        try seed(db, count: 300)
+        try db.writer.write { database in
+            try Session(id: "old", projectId: projectId, titleDecrypted: "keep old", isPinned: true, createdAt: 1, updatedAt: 3).save(database)
+            try Session(id: "new", projectId: projectId, titleDecrypted: "keep new", isPinned: true, createdAt: 1, updatedAt: 9_000_000).save(database)
+            try Session(id: "gone", projectId: projectId, titleDecrypted: "keep gone", isArchived: true, isPinned: true, createdAt: 1, updatedAt: 5).save(database)
+            for (id, pinned) in [("wt-head", true), ("wt-next", false)] {
+                try Session(id: id, projectId: projectId, titleDecrypted: "keep wt", worktreeId: "a", isPinned: pinned,
+                            createdAt: pinned ? 1 : 2, updatedAt: 4).save(database)
+            }
+            for (id, pinned) in [("un-head", false), ("un-next", true)] {
+                try Session(id: id, projectId: projectId, titleDecrypted: "keep un", worktreeId: "b", isPinned: pinned,
+                            createdAt: pinned ? 2 : 1, updatedAt: 6).save(database)
+            }
+        }
+        try db.refreshSessionListProjection(projectId: projectId, metaAgentEnabled: true)
+        return db
+    }
+
+    /// Pinned rows show once, in their own section, however old they are, and a group is
+    /// pinned by its own row. Both query paths (cached groups and search) must agree.
+    @MainActor
+    func testPinnedRowsAreListedOnceFromAnywhereInHistory() async throws {
+        let db = try seededWithPins()
+        for search in [nil, "keep"] {
+            var filter = filter()
+            filter.searchText = search
+            let model = SessionListWindowModel()
+            model.start(database: db, filter: filter)
+            defer { model.stop() }
+            try await settle(model)
+            XCTAssertEqual(model.pinnedItems.map(\.parent.id), ["new", "wt-head", "old"], "search: \(search ?? "none")")
+            let timeline = model.sections.flatMap(\.items).map(\.id)
+            XCTAssertTrue(timeline.contains("wt:b"), "a pinned member does not pin its group")
+            XCTAssertTrue(Set(timeline).isDisjoint(with: ["new", "old", "wt:a"]))
+        }
+    }
+
     func testExceptionsPageRatherThanTruncateSilently() throws {
         let db = try makeDatabase()
         try db.writer.write { database in

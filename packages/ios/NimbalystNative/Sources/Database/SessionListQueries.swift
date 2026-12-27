@@ -311,18 +311,27 @@ enum SessionListSQL {
         case recent
         /// Rows needing attention (running, queued, pinned) anywhere in history.
         case attention
+        /// Pinned rows anywhere in history, for the Pinned section.
+        case pinned
         /// The group containing one specific session, for deep links.
         case session
         /// One known group key, for child paging and bulk actions.
         case explicit
+
+        /// Narrows the seed rows. The attention index covers both forms.
+        var seedPredicate: String {
+            switch self {
+            case .attention: "AND (b.isExecuting = 1 OR b.hasQueuedPrompts = 1 OR b.isPinned = 1)"
+            case .pinned: "AND b.isPinned = 1"
+            default: ""
+            }
+        }
     }
 
     private static func keysCTE(_ source: KeySource, keysetPrefilter: Bool) -> String {
         switch source {
-        case .recent, .attention:
-            let attention = source == .attention
-                ? "AND (b.isExecuting = 1 OR b.hasQueuedPrompts = 1 OR b.isPinned = 1)"
-                : ""
+        case .recent, .attention, .pinned:
+            let attention = source.seedPredicate
             let keyset = keysetPrefilter ? "AND b.updatedAt <= :cursorTs" : ""
             return """
             \(groupKeys("candidate", seeds: """
@@ -487,6 +496,8 @@ enum SessionListSQL {
         if source == .attention {
             predicates.append("(COALESCE(g.allExecuting, 0) = 1 OR COALESCE(g.allQueued, 0) = 1 OR COALESCE(g.anyPinned, 0) = 1)")
         }
+        // As on the desktop, a group is pinned by its own row, not by a pinned child.
+        if source == .pinned { predicates.append("p.isPinned = 1") }
         if keyset {
             predicates.append("(g.orderTs < :cursorTs OR (g.orderTs = :cursorTs AND g.groupKey < :cursorKey))")
         }
@@ -514,11 +525,11 @@ enum SessionListSQL {
     /// cap covers everything the filter matches. Any group missing from a capped page
     /// has an ordering timestamp strictly below this, which is what makes a capped page
     /// provably exact (see `SessionListQueryRunner.fetchGroups`).
-    static func candidateBoundaryQuery(attention: Bool, keyset: Bool) -> String {
+    static func candidateBoundaryQuery(source: KeySource, keyset: Bool) -> String {
         """
         SELECT b.updatedAt FROM sessions b
         WHERE \(visible("b"))
-          \(attention ? "AND (b.isExecuting = 1 OR b.hasQueuedPrompts = 1 OR b.isPinned = 1)" : "")
+          \(source.seedPredicate)
           \(keyset ? "AND b.updatedAt <= :cursorTs" : "")
         ORDER BY b.updatedAt DESC, b.id DESC
         LIMIT 1 OFFSET :candidateOffset
@@ -703,6 +714,14 @@ enum SessionListQueryRunner {
         return try fetchGroups(db, filter: filter, source: .attention, after: cursor, limit: limit)
     }
 
+    /// Pinned rows for the Pinned section, newest first.
+    static func pinned(_ db: Database, filter: SessionListFilter, limit: Int) throws -> [SessionListPageItem] {
+        if try usesProjection(db, filter) {
+            return try SessionListProjection.page(db, filter: filter, pinnedOnly: true, after: nil, limit: limit).items
+        }
+        return try fetchGroups(db, filter: filter, source: .pinned, after: nil, limit: limit).items
+    }
+
     static func item(_ db: Database, containing sessionId: String, filter: SessionListFilter) throws -> SessionListPageItem? {
         if try usesProjection(db, filter) {
             return try SessionListProjection.item(db, containing: sessionId, filter: filter)
@@ -858,7 +877,7 @@ enum SessionListQueryRunner {
         if let cursor { arguments["cursorTs"] = cursor.orderTimestamp }
         return try Int.fetchOne(
             db,
-            sql: SessionListSQL.candidateBoundaryQuery(attention: source == .attention, keyset: cursor != nil),
+            sql: SessionListSQL.candidateBoundaryQuery(source: source, keyset: cursor != nil),
             arguments: StatementArguments(arguments)
         )
     }

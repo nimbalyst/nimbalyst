@@ -27,6 +27,7 @@ import { deliverMobilePromptResponse } from './MobilePromptDelivery';
 import { closeOrphanedHostConfirmation } from './hostConfirmationRows';
 import { isInteractivePromptClosed } from './questionTerminalResultLookup';
 import { handleGitCommitResponse } from './MobileGitCommitResponse';
+import { setPinnedFromPhone } from '../worktreePin';
 import { buildToolPermissionResponseRecord } from './claudeCliToolPermission';
 import { findWindowByWorkspace } from '../../window/WindowManager';
 
@@ -199,6 +200,10 @@ function handleControlMessage(
       handleArchive(message.sessionId, isArchived);
       break;
     }
+
+    case 'pin':
+      void handlePin(message.sessionId, message.payload?.isPinned);
+      break;
 
     default:
       log.warn('Unknown control message type:', message.type);
@@ -431,9 +436,18 @@ async function handleArchive(sessionId: string, isArchived: boolean): Promise<vo
     await AISessionsRepository.updateMetadata(sessionId, { isArchived });
 
     // Notify renderer to update UI
-    notifyAllWindows('ai:sessionMetadataUpdated', { sessionId, isArchived });
+    notifyAllWindows('sessions:session-updated', sessionId, { isArchived });
   } catch (error) {
     log.error('Failed to archive session:', error);
+  }
+}
+
+async function handlePin(sessionId: string, isPinned: unknown): Promise<void> {
+  if (typeof isPinned !== 'boolean') return;
+  try {
+    await setPinnedFromPhone(sessionId, isPinned);
+  } catch (error) {
+    log.error('Failed to pin session:', error);
   }
 }
 
@@ -618,9 +632,9 @@ async function handleToolPermissionResponse(
 /**
  * Helper to notify all windows
  */
-function notifyAllWindows(channel: string, data: Record<string, unknown>): void {
+function notifyAllWindows(channel: string, ...args: unknown[]): void {
   const windows = BrowserWindow.getAllWindows().filter(w => !w.isDestroyed());
   for (const win of windows) {
-    win.webContents.send(channel, data);
+    win.webContents.send(channel, ...args);
   }
 }

@@ -6,6 +6,26 @@ vi.mock('fs', () => ({
   existsSync: vi.fn(),
 }));
 
+describe('getGroupHeader', () => {
+  it('is the oldest unarchived session, the row the phone draws the group as', async () => {
+    const { default: Database } = await import('better-sqlite3');
+    const db = new Database(':memory:');
+    try {
+      db.exec(`
+        CREATE TABLE ai_sessions (id TEXT PRIMARY KEY, worktree_id TEXT, is_archived INTEGER, created_at INTEGER);
+        INSERT INTO ai_sessions VALUES ('archived', 'a', 1, 1), ('c', 'a', NULL, 2), ('b', 'a', 0, 2), ('new', 'a', 0, 3), ('other', 'z', 0, 0);
+      `);
+      const store = createWorktreeStore({
+        query: async (sql: string, params: string[]) => ({ rows: db.prepare(sql).all({ 1: params[0] }) }),
+      } as never);
+      expect(await store.getGroupHeader('a')).toEqual({ sessionId: 'b', sessionCount: 3 });
+      expect(await store.getGroupHeader('none')).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe('checkWorktreeArchiveConsistency', () => {
   beforeEach(() => {
     vi.clearAllMocks();

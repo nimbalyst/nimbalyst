@@ -252,6 +252,47 @@ final class NavigationContinuityTests: XCTestCase {
             .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: end, dy: y)))
     }
 
+    /// Pin from the list, unpin from the open session.
+    @MainActor
+    func testPinningMovesASessionInAndOutOfThePinnedSection() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--screenshot-mode", "--screenshot-screen=sessions", "--session-creation-fixture",
+                               "-hasPromptedForNotifications", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        let create = app.buttons["session-create-menu"]
+        XCTAssertTrue(create.waitForExistence(timeout: 10))
+        create.tap()
+        app.buttons["New Session"].tap()
+        XCTAssertTrue(app.navigationBars["Created session 1"].waitForExistence(timeout: 10))
+        let isCompact = app.frame.width < 700
+        if isCompact { app.navigationBars.buttons.element(boundBy: 0).tap() }
+
+        let row = app.collectionViews.staticTexts["Created session 1"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        let pinnedHeader = app.collectionViews.staticTexts["Pinned"].firstMatch
+        XCTAssertFalse(pinnedHeader.exists)
+        row.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["Pin"].waitForExistence(timeout: 5))
+        try capture("pin-menu-\(Int(app.frame.width))")
+        app.buttons["Pin"].tap()
+        XCTAssertTrue(pinnedHeader.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.collectionViews.staticTexts.matching(identifier: "Created session 1").count, 1)
+        try capture("pinned-\(Int(app.frame.width))")
+
+        if isCompact { row.tap() }
+        let menu = app.buttons["session-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        XCTAssertTrue(app.buttons["Unpin"].waitForExistence(timeout: 5))
+        app.buttons["Unpin"].tap()
+        if isCompact { app.navigationBars.buttons.element(boundBy: 0).tap() }
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(pinnedHeader.waitForNonExistence(timeout: 5))
+    }
+
     @MainActor
     func testDrawerOpensAndClosesWithoutSwitchingProject() throws {
         continueAfterFailure = false

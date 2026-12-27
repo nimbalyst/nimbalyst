@@ -451,6 +451,26 @@ final class SyncIntegrationTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(recorder.sent.first).contains("\"isArchived\""))
     }
 
+    @MainActor
+    func testPinControlStoresThePinAndReplaysTheCommittedValue() throws {
+        let recorder = SendRecorder()
+        recorder.failure = NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: "offline"])
+        let sync = manager(recorder)
+        try seedSession("pin-session")
+
+        try sync.setSessionPinned(sessionId: "pin-session", isPinned: true)
+        try sync.setSessionPinned(sessionId: "pin-session", isPinned: false)
+        try sync.setSessionPinned(sessionId: "pin-session", isPinned: true)
+        XCTAssertEqual(try database.session(byId: "pin-session")?.isPinned, true)
+        XCTAssertEqual(sync.requests.replayCount, 1, "only the latest pin state is replayed")
+
+        recorder.failure = nil
+        sync.requests.reconnect()
+        let sent = try XCTUnwrap(recorder.sent.first)
+        XCTAssertTrue(sent.contains("\"isPinned\":true"), sent)
+        XCTAssertTrue(sent.contains("\"messageType\":\"pin\""), sent)
+    }
+
     /// Worktree creation had no tracker and no timeout: a desktop that never
     /// answered was indistinguishable from a slow one.
     @MainActor

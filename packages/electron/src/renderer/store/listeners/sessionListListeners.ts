@@ -86,6 +86,10 @@ export function initSessionListListeners(): () => void {
       }
       if (Object.keys(updates).length === 1) return;
     }
+    // The Agent mode header reads the pin from the open session, not the registry.
+    if (typeof updates.isPinned === 'boolean' && store.get(sessionStoreAtom(sessionId))) {
+      store.set(updateSessionStoreAtom, { sessionId, updates: { isPinned: updates.isPinned } });
+    }
     // console.log('[sessionListListeners] session-updated received:', sessionId, updates);
     // Live-only drain state; it is not a registry field, so a list refresh cannot drop it.
     if (Array.isArray(updates.backgroundTasks)) {

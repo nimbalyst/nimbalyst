@@ -46,6 +46,10 @@ enum SessionListItem: Identifiable {
     case session(SessionListRow)
     case group(SessionListPageItem)
 
+    init(_ item: SessionListPageItem) {
+        self = item.group.kind == .standalone ? .session(item.parent) : .group(item)
+    }
+
     var id: String {
         switch self {
         case .session(let row): return row.id
@@ -219,7 +223,8 @@ struct WorkstreamSection<HeaderMenu: View, ChildMenu: View>: View {
                     title: title,
                     childCount: 0,
                     status: item.group.status,
-                    isWorktree: isWorktree
+                    isWorktree: isWorktree,
+                    isPinned: item.parent.isPinned
                 )
                 .tag(WorkspaceSelection.session(item.parent.id))
                 .contextMenu { headerContextMenu() }
@@ -248,13 +253,15 @@ struct WorkstreamSection<HeaderMenu: View, ChildMenu: View>: View {
                     if !isWorktree && item.parent.sessionType != "workstream" {
                         Button(action: onSelectRoot) {
                             WorkstreamHeader(title: title, childCount: item.group.childCount,
-                                             status: item.group.status, isWorktree: false)
+                                             status: item.group.status, isWorktree: false,
+                                             isPinned: item.parent.isPinned)
                         }
                         .buttonStyle(.plain)
                         .contextMenu { headerContextMenu() }
                     } else {
                         WorkstreamHeader(title: title, childCount: item.group.childCount,
-                                         status: item.group.status, isWorktree: isWorktree)
+                                         status: item.group.status, isWorktree: isWorktree,
+                                         isPinned: item.parent.isPinned)
                             .contextMenu { headerContextMenu() }
                     }
                 }
@@ -286,6 +293,7 @@ struct WorkstreamHeader: View {
     let childCount: Int
     let status: AggregatedStatus
     var isWorktree: Bool = false
+    var isPinned: Bool = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -305,6 +313,8 @@ struct WorkstreamHeader: View {
                 .padding(.vertical, 2)
                 .background(Color.secondary.opacity(0.15))
                 .clipShape(Capsule())
+
+            if isPinned { PinIndicator() }
 
             Spacer()
 
@@ -342,6 +352,30 @@ struct AggregatedStatusIndicator: View {
     }
 }
 
+// MARK: - Pin
+
+struct PinIndicator: View {
+    var body: some View {
+        Image(systemName: "pin.fill")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .accessibilityLabel("Pinned")
+    }
+}
+
+/// Pin / Unpin menu item, shared by the session list and an open session.
+struct PinButton: View {
+    let isPinned: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin")
+        }
+        .accessibilityIdentifier("session-pin")
+    }
+}
+
 // MARK: - Session Row
 
 struct SessionRow: View {
@@ -364,6 +398,8 @@ struct SessionRow: View {
                         .fontWeight(session.hasUnread ? .semibold : .regular)
                         .lineLimit(1)
                         .foregroundStyle(session.isArchived ? .secondary : .primary)
+
+                    if session.isPinned { PinIndicator() }
 
                     Spacer()
 

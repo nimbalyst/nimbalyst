@@ -345,6 +345,21 @@ export function createWorktreeStore(db: PGliteLike, ensureDbReady?: EnsureReadyF
     },
 
     /**
+     * The session a phone draws a worktree group as: its oldest unarchived one,
+     * with how many unarchived sessions the group has.
+     */
+    async getGroupHeader(worktreeId: string): Promise<{ sessionId: string; sessionCount: number } | null> {
+      await ensureReady();
+      const { rows } = await db.query<{ id: string; session_count: number | string }>(
+        `SELECT id, COUNT(*) OVER () AS session_count FROM ai_sessions
+         WHERE worktree_id = $1 AND (is_archived = FALSE OR is_archived IS NULL)
+         ORDER BY created_at ASC, id ASC LIMIT 1`,
+        [worktreeId]
+      );
+      return rows[0] ? { sessionId: rows[0].id, sessionCount: Number(rows[0].session_count) } : null;
+    },
+
+    /**
      * Update display name only if it hasn't been set yet (atomic conditional update).
      * This is used to set the worktree's display name from the first session that gets named.
      *

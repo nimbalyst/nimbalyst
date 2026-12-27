@@ -11,6 +11,7 @@ import { createGit } from '../services/gitClient';
 import { FeatureUsageService, FEATURES } from '../services/FeatureUsageService';
 import { GitWorktreeService } from '../services/GitWorktreeService';
 import { WorktreeStore, createWorktreeStore } from '../services/WorktreeStore';
+import { setWorktreePinned } from '../services/worktreePin';
 import { createSuperLoopStore } from '../services/SuperLoopStore';
 import { getDatabase } from '../database/initialize';
 import { archiveProgressManager } from '../services/ArchiveProgressManager';
@@ -967,25 +968,7 @@ export function registerWorktreeHandlers(): void {
 
       logger.info('Updating worktree pinned status', { worktreeId, isPinned });
 
-      const db = getDatabase();
-      if (!db) {
-        throw new Error('Database not initialized');
-      }
-
-      const worktreeStore = createWorktreeStore(db);
-      await worktreeStore.updatePinned(worktreeId, isPinned);
-
-      // Notify all windows so every surface showing this worktree (sidebar
-      // group, Agent mode header) reflects the new pin state.
-      const windows = BrowserWindow.getAllWindows();
-      for (const window of windows) {
-        if (!window.isDestroyed()) {
-          window.webContents.send('worktree:pinned-updated', {
-            worktreeId,
-            isPinned,
-          });
-        }
-      }
+      await setWorktreePinned(worktreeId, isPinned);
 
       return {
         success: true,

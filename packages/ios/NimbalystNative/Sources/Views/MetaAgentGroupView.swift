@@ -213,7 +213,8 @@ struct MetaAgentGroupView<MenuContent: View>: View {
     private var metaHeaderRow: some View {
         HStack(spacing: 8) {
             chevronToggle
-            MetaAgentHeader(title: title, childCount: item.group.childCount, status: aggregateStatus)
+            MetaAgentHeader(title: title, childCount: item.group.childCount, status: aggregateStatus,
+                            isPinned: item.parent.isPinned)
         }
         .tag(WorkspaceSelection.session(item.parent.id))
     }
@@ -259,6 +260,7 @@ struct MetaAgentHeader: View {
     let title: String
     let childCount: Int
     let status: AggregatedStatus
+    var isPinned = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -280,6 +282,8 @@ struct MetaAgentHeader: View {
                     .background(Color.secondary.opacity(0.15))
                     .clipShape(Capsule())
             }
+
+            if isPinned { PinIndicator() }
 
             Spacer()
 

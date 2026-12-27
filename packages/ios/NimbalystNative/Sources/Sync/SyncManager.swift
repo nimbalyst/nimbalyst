@@ -1363,7 +1363,7 @@ public final class SyncManager: ObservableObject {
     /// desktops both cancelling, or both answering the same prompt.
     ///
     /// `republish` is opt-in and belongs only to controls that mirror a local
-    /// row (archive). An interactive prompt response must never be replayed on
+    /// row (archive, pin). An interactive prompt response must never be replayed on
     /// reconnect: by then the desktop has moved on and the answer is wrong.
     public func sendSessionControlMessage(
         sessionId: String,
@@ -1607,16 +1607,41 @@ public final class SyncManager: ObservableObject {
             payload: ["isArchived": isArchived],
             // The row is already flipped locally; a replay re-asserts whatever
             // it says now rather than the value that failed to send.
-            republish: { [weak self] in self?.rebuildArchiveControl(sessionId: sessionId) }
+            republish: { [weak self] in
+                self?.rebuildRowControl(sessionId: sessionId, messageType: "archive") { ["isArchived": AnyCodable($0.isArchived)] }
+            }
         )
     }
 
-    private func rebuildArchiveControl(sessionId: String) -> String? {
+    /// Pin or unpin a session. When it heads a worktree group, the desktop pins the
+    /// worktree as well.
+    public func setSessionPinned(sessionId: String, isPinned: Bool) throws {
+        try database.writer.write { db in
+            try db.execute(
+                sql: "UPDATE sessions SET isPinned = ? WHERE id = ?",
+                arguments: [isPinned, sessionId]
+            )
+        }
+
+        sendSessionControlMessage(
+            sessionId: sessionId,
+            messageType: "pin",
+            payload: ["isPinned": isPinned],
+            republish: { [weak self] in
+                self?.rebuildRowControl(sessionId: sessionId, messageType: "pin") { ["isPinned": AnyCodable($0.isPinned)] }
+            }
+        )
+    }
+
+    /// A control that mirrors a session row, rebuilt from what the row says now.
+    private func rebuildRowControl(
+        sessionId: String, messageType: String, payload: (Session) -> [String: AnyCodable]
+    ) -> String? {
         guard let session = try? database.session(byId: sessionId) else { return nil }
         let controlPayload = SessionControlPayload(
             sessionId: sessionId,
-            messageType: "archive",
-            payload: ["isArchived": AnyCodable(session.isArchived)],
+            messageType: messageType,
+            payload: payload(session),
             timestamp: Int(Date().timeIntervalSince1970 * 1000),
             sentBy: "mobile",
             sentByDeviceId: WebSocketClient.deviceId,

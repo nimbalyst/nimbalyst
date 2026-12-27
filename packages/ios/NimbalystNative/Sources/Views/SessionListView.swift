@@ -366,6 +366,21 @@ public struct SessionListView: View {
 
     @ViewBuilder
     private var sessionListRows: some View {
+        // Above the head loader: pins do not belong to the paged window.
+        if !model.pinnedItems.isEmpty {
+            Section {
+                ForEach(model.pinnedItems) { item in
+                    if item.group.kind == .metaAgent {
+                        metaAgentGroupView(item)
+                    } else {
+                        sessionListItemView(SessionListItem(item))
+                    }
+                }
+            } header: {
+                sectionHeader("Pinned")
+            }
+        }
+
         // Scrolling back up past the window's head re-attaches the page that was
         // dropped, so trimming is invisible rather than a dead end at the top.
         if model.canLoadPrevious {
@@ -606,7 +621,10 @@ public struct SessionListView: View {
                 onLoadMoreChildren: { model.loadMoreChildren(groupKey: pageItem.group.key) },
                 onSelectRoot: { selection = .session(pageItem.parent.id) },
                 headerContextMenu: { groupContextMenu(for: pageItem) },
-                childContextMenu: { row in moveToWorkstreamMenu(for: row) }
+                childContextMenu: { row in
+                    PinButton(isPinned: row.isPinned) { setPinned(row, !row.isPinned) }
+                    moveToWorkstreamMenu(for: row)
+                }
             )
         case .session(let row):
             SessionRow(
@@ -642,6 +660,8 @@ public struct SessionListView: View {
 
     @ViewBuilder
     private func metaAgentGroupContextMenu(for item: SessionListPageItem) -> some View {
+        PinButton(isPinned: item.parent.isPinned) { setPinned(item.parent, !item.parent.isPinned) }
+
         Button {
             archiveGroup(item, archive: !item.parent.isArchived)
         } label: {
@@ -660,6 +680,8 @@ public struct SessionListView: View {
 
     @ViewBuilder
     private func standaloneContextMenu(for row: SessionListRow) -> some View {
+        PinButton(isPinned: row.isPinned) { setPinned(row, !row.isPinned) }
+
         Button {
             convertToWorkstream(session: row)
         } label: {
@@ -707,6 +729,8 @@ public struct SessionListView: View {
 
     @ViewBuilder
     private func groupContextMenu(for item: SessionListPageItem) -> some View {
+        PinButton(isPinned: item.parent.isPinned) { setPinned(item.parent, !item.parent.isPinned) }
+
         if item.parent.sessionType != "workstream" && item.parent.sessionType != "blitz" {
             moveToWorkstreamMenu(for: item.parent)
         }
@@ -982,6 +1006,14 @@ public struct SessionListView: View {
             }
         } catch {
             print("Failed to convert to workstream: \(error)")
+        }
+    }
+
+    private func setPinned(_ row: SessionListRow, _ isPinned: Bool) {
+        do {
+            try appState.syncManager?.setSessionPinned(sessionId: row.id, isPinned: isPinned)
+        } catch {
+            print("Failed to \(isPinned ? "pin" : "unpin") session: \(error)")
         }
     }
 

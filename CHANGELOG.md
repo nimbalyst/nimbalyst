@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Remote hosts (alpha): an older Nimbalyst no longer opens or rewrites a host's saved state written by a newer version. That host shows as unavailable there and can be removed.
 - Remote hosts (alpha): a host can have several folders. Add or remove a folder on the host's card in Settings > Remote hosts; each folder has its own group in the session list.
 - Switch Project moved from Cmd/Ctrl+Shift+P to Cmd/Ctrl+P. The Projects start page, which used Cmd/Ctrl+P, is in the Window menu and no longer has a shortcut.
+- Pin sessions from the iOS app: the session list has a Pinned section, and pinning or unpinning on the phone or the desktop updates the other. A worktree pinned on the desktop before this version shows as pinned on the phone after you unpin and pin it again.
 - The iOS app has new project navigation. Inside a project, a project capsule at the top left opens a drawer of your projects (tap it or swipe from the left edge) showing how many sessions are running or waiting in each, with the computer indicator, account menu and Settings at the bottom. A floating bottom bar replaces the Sessions / Files / Wiki / Team control and holds search. Each project reopens on the tab you last chose, and the app reopens the last project. On iPad and wide landscape the project list opens in the sidebar instead of a drawer.
 
 ### Fixed
@@ -46,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - YouTube embeds in packaged desktop builds now send the Referer the player requires, which addresses "Error 153".
 - Remote hosts (alpha): a Codex session just created on a remote host showed your prompt but not the agent's reply. The reply now appears.
 - An open markdown document keeps your edits when an extension loads or is turned on or off. Previously the editor could go back to the text from when the document was opened, and the next autosave wrote that over the file.
+- Archiving a session from the phone updates the desktop session list right away.
 - iPhone: turning to landscape a second time hid the session sidebar, because the automatic collapse was saved as your sidebar choice. The choice is now saved only after it has lasted in the wide layout. A phone that already saved it needs the sidebar shown once.
 
 ### Removed

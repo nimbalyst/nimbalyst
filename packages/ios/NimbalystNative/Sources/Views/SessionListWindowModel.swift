@@ -42,6 +42,8 @@ final class SessionListWindowModel: ObservableObject {
     @Published private(set) var metaAgentItems: [SessionListPageItem] = []
     /// Everything else, grouped by time period.
     @Published private(set) var sections: [GroupedSessionItems] = []
+    /// Pinned rows and groups, drawn first and nowhere else.
+    @Published private(set) var pinnedItems: [SessionListPageItem] = []
     @Published private(set) var children: [String: [SessionListRow]] = [:]
     @Published private(set) var childrenHaveMore: Set<String> = []
     @Published private(set) var workstreamParents: [SessionListRow] = []
@@ -102,6 +104,7 @@ final class SessionListWindowModel: ObservableObject {
             focusSessionId = nil
             windowItems = []
             metaAgentItems = []
+            pinnedItems = []
             sections = []
             children = [:]
             workstreamParents = []
@@ -191,7 +194,9 @@ final class SessionListWindowModel: ObservableObject {
     func loadPreviousPage() {
         guard let previous = trimmedCursors.popLast() else { return }
         startCursor = previous
-        scrollAnchor = windowItems.first?.rowIdentity
+        // A pinned row is drawn at the top, not where the window starts.
+        let pinnedKeys = Set(pinnedItems.map(\.group.key))
+        scrollAnchor = windowItems.first { !pinnedKeys.contains($0.group.key) }?.rowIdentity
         restartObservation()
     }
 
@@ -357,9 +362,9 @@ final class SessionListWindowModel: ObservableObject {
         // cursors and expansion state. Live fallback queries do not use that cache.
         guard !snapshot.usedProjection || snapshot.pendingProjectionUpdates == 0 else { return }
 
-        var merged = snapshot.items
-        merged.append(contentsOf: snapshot.exceptions)
-        if let focus = snapshot.focus { merged.append(focus) }
+        let pinnedKeys = Set(snapshot.pinned.map(\.group.key))
+        var merged = (snapshot.items + snapshot.exceptions).filter { !pinnedKeys.contains($0.group.key) }
+        if let focus = snapshot.focus, !pinnedKeys.contains(focus.group.key) { merged.append(focus) }
         merged.sort { lhs, rhs in
             lhs.group.orderTimestamp == rhs.group.orderTimestamp
                 ? lhs.group.key > rhs.group.key
@@ -368,7 +373,8 @@ final class SessionListWindowModel: ObservableObject {
 
         // Exceptions and focused rows must not move the main history cursor.
         windowItems = snapshot.items
-        renderedItemCount = merged.count
+        renderedItemCount = merged.count + snapshot.pinned.count
+        pinnedItems = snapshot.pinned
         metaAgentItems = merged.filter { $0.group.kind == .metaAgent }
         sections = Self.sections(for: merged.filter { $0.group.kind != .metaAgent })
         // A projection refresh can replace a live snapshot with identical tree
@@ -385,7 +391,7 @@ final class SessionListWindowModel: ObservableObject {
         state = .loaded
         failure = nil
 
-        applyPersistedExpansion(to: merged)
+        applyPersistedExpansion(to: snapshot.pinned + merged)
     }
 
     /// Fold pending session writes into the group projection off the main actor. The
@@ -449,10 +455,7 @@ final class SessionListWindowModel: ObservableObject {
     nonisolated static func sections(for items: [SessionListPageItem]) -> [GroupedSessionItems] {
         var byPeriod: [TimePeriod: [SessionListItem]] = [:]
         for item in items {
-            let listItem: SessionListItem = item.group.kind == .standalone
-                ? .session(item.parent)
-                : .group(item)
-            byPeriod[TimePeriod.classify(epochMs: item.group.orderTimestamp), default: []].append(listItem)
+            byPeriod[TimePeriod.classify(epochMs: item.group.orderTimestamp), default: []].append(SessionListItem(item))
         }
         return TimePeriod.allCases.compactMap { period in
             guard let periodItems = byPeriod[period], !periodItems.isEmpty else { return nil }

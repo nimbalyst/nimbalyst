@@ -455,7 +455,8 @@ enum SessionListProjection {
     static func page(
         _ db: Database,
         filter: SessionListFilter,
-        attentionOnly: Bool,
+        attentionOnly: Bool = false,
+        pinnedOnly: Bool = false,
         after cursor: SessionListCursor?,
         limit: Int
     ) throws -> SessionListPage {
@@ -463,6 +464,10 @@ enum SessionListProjection {
         if let phaseColumn = phaseColumn(filter.phase) { predicates.append("g.\(phaseColumn) = 1") }
         if attentionOnly {
             predicates.append("g.needsAttention = 1")
+        }
+        if pinnedOnly {
+            // `needsAttention` includes any pinned member and is the indexed column.
+            predicates.append("g.needsAttention = 1 AND p.isPinned = 1")
         }
         if cursor != nil {
             predicates.append("(g.orderTimestamp < :cursorTs OR (g.orderTimestamp = :cursorTs AND g.groupKey < :cursorKey))")

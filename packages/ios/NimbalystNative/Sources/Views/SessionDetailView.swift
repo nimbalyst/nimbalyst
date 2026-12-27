@@ -492,6 +492,14 @@ public struct SessionDetailView: View {
             }
             #endif
 
+            PinButton(isPinned: displaySession.isPinned) {
+                do {
+                    try appState.syncManager?.setSessionPinned(sessionId: session.id, isPinned: !displaySession.isPinned)
+                } catch {
+                    print("Failed to pin session: \(error)")
+                }
+            }
+
             if runSheet != nil {
                 Button {
                     openRunSheet()

@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => {
     onPromptResolved: vi.fn(),
     getDatabase: vi.fn(() => null),
     createWorktreeStore: vi.fn(),
+    updateMetadata: vi.fn(async () => {}),
+    windowSend: vi.fn(),
   };
 });
 
@@ -34,7 +36,7 @@ vi.mock('electron', async () => ({
     emit: mocks.ipcEmit,
   },
   BrowserWindow: {
-    getAllWindows: () => [],
+    getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: mocks.windowSend } }],
   },
 }));
 
@@ -56,6 +58,7 @@ vi.mock('@nimbalyst/runtime/ai/server', () => ({
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
   AISessionsRepository: {
     get: mocks.getSession,
+    updateMetadata: mocks.updateMetadata,
   },
 }));
 vi.mock('@nimbalyst/runtime/storage/repositories/AgentMessagesRepository', () => ({
@@ -488,5 +491,62 @@ describe('mobile Stop', () => {
     receive!({ type: 'cancel', sessionId: 'session-1' });
     await vi.waitFor(() => expect(callbacks.cancelSessionTurn).toHaveBeenCalledWith('session-1'));
     expect(abort).not.toHaveBeenCalled();
+  });
+});
+
+describe('mobile pin and archive', () => {
+  let receive: (message: unknown) => void;
+  let sessionCount = 2;
+  const updatePinned = vi.fn(async () => {});
+
+  beforeEach(() => {
+    mocks.updateMetadata.mockClear();
+    mocks.windowSend.mockClear();
+    updatePinned.mockClear();
+    mocks.getSession.mockResolvedValue({});
+    sessionCount = 2;
+    mocks.getDatabase.mockReturnValue({} as never);
+    mocks.createWorktreeStore.mockReturnValue({ updatePinned, getGroupHeader: async () => ({ sessionId: 'header', sessionCount }) });
+    initMobileSessionControlHandler(
+      { onSessionControlMessage: (fn: (message: unknown) => void) => { receive = fn; return () => {}; } } as never,
+      () => null,
+      {} as never,
+    );
+  });
+
+  // `sessions:session-updated` is the channel the session list listens on.
+  it.each([
+    ['pin', { isPinned: true }],
+    ['pin', { isPinned: false }],
+    ['archive', { isArchived: true }],
+  ])('stores a phone %s %o and tells the session list', async (type, payload) => {
+    receive({ type, sessionId: 'session-1', payload });
+    await vi.waitFor(() => expect(mocks.windowSend).toHaveBeenCalledWith('sessions:session-updated', 'session-1', payload));
+    expect(mocks.updateMetadata).toHaveBeenCalledWith('session-1', payload);
+    expect(updatePinned).not.toHaveBeenCalled();
+  });
+
+  it('pins the worktree record too when the session heads a worktree group', async () => {
+    mocks.getSession.mockResolvedValue({ worktreeId: 'wt-1' });
+    receive({ type: 'pin', sessionId: 'header', payload: { isPinned: true } });
+    await vi.waitFor(() => expect(mocks.updateMetadata).toHaveBeenCalledWith('header', { isPinned: true }));
+    expect(updatePinned).toHaveBeenCalledWith('wt-1', true);
+    expect(mocks.windowSend).toHaveBeenCalledWith('worktree:pinned-updated', { worktreeId: 'wt-1', isPinned: true });
+  });
+
+  it.each([['a later session of the group', 'later', 2], ['the only session', 'header', 1]])(
+    'leaves the worktree record alone for %s', async (_name, sessionId, count) => {
+      sessionCount = count;
+      mocks.getSession.mockResolvedValue({ worktreeId: 'wt-1' });
+      receive({ type: 'pin', sessionId, payload: { isPinned: true } });
+      await vi.waitFor(() => expect(mocks.updateMetadata).toHaveBeenCalledWith(sessionId, { isPinned: true }));
+      expect(updatePinned).not.toHaveBeenCalled();
+    });
+
+  it('ignores a pin without a value', async () => {
+    receive({ type: 'pin', sessionId: 'session-1', payload: {} });
+    receive({ type: 'pin', sessionId: 'session-2', payload: { isPinned: true } });
+    await vi.waitFor(() => expect(mocks.updateMetadata).toHaveBeenCalledWith('session-2', { isPinned: true }));
+    expect(mocks.updateMetadata).toHaveBeenCalledTimes(1);
   });
 });
