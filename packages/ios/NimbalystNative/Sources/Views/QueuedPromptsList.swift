@@ -1,34 +1,45 @@
 import SwiftUI
 
-/// Displays queued prompts waiting to be processed by the desktop agent.
-/// Shown between the transcript and compose bar when prompts are queued.
+/// Prompts the desktop agent has not started yet, shown between the transcript
+/// and the compose bar. A prompt reads "Sending" until the desktop has it, then
+/// "Queued" until its turn starts and the transcript shows it with "Thinking".
 struct QueuedPromptsList: View {
     let prompts: [QueuedPrompt]
 
+    static func title(for prompts: [QueuedPrompt]) -> String {
+        let sending = prompts.filter(\.isSending).count
+        let queued = prompts.count - sending
+        return [queued > 0 ? "\(queued) queued" : nil, sending > 0 ? "Sending…" : nil]
+            .compactMap { $0 }
+            .joined(separator: " · ")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.caption2)
-                    .foregroundStyle(NimbalystColors.warning)
-                Text("\(prompts.count) QUEUED")
-                    .font(.caption2)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(NimbalystColors.textMuted)
-                Spacer()
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 6)
+            Text(Self.title(for: prompts))
+                .font(.caption2)
+                .fontWeight(.semibold)
+                .foregroundStyle(NimbalystColors.textMuted)
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+                .accessibilityIdentifier("queued-prompts-title")
 
-            ForEach(Array(prompts.enumerated()), id: \.element.id) { index, prompt in
+            ForEach(prompts) { prompt in
                 HStack(spacing: 8) {
-                    Text("\(index + 1)")
-                        .font(.caption2)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(NimbalystColors.primary)
-                        .frame(width: 18, height: 18)
-                        .background(NimbalystColors.backgroundTertiary)
-                        .clipShape(Circle())
+                    Group {
+                        if prompt.isSending {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(NimbalystColors.primary)
+                                .accessibilityLabel("Sending")
+                        } else {
+                            Image(systemName: "clock")
+                                .font(.caption2)
+                                .foregroundStyle(NimbalystColors.warning)
+                                .accessibilityLabel("Queued")
+                        }
+                    }
+                    .frame(width: 18, height: 18)
 
                     Text(prompt.promptTextDecrypted ?? "...")
                         .font(.caption)
@@ -36,12 +47,6 @@ struct QueuedPromptsList: View {
                         .lineLimit(1)
 
                     Spacer()
-
-                    if let source = prompt.source {
-                        Image(systemName: source == "keyboard" || source == "voice" ? "iphone" : "desktopcomputer")
-                            .font(.caption2)
-                            .foregroundStyle(NimbalystColors.textFaint)
-                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)

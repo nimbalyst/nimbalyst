@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- iOS: a prompt queued during a running turn stays in the queue strip, marked Sending and then Queued, instead of appearing mid-turn in the transcript and hiding one of the agent's messages.
+- iOS: fixed three cases where the Thinking indicator was missing while a session was running.
 
 ### Removed
 <!-- Removed features go here -->

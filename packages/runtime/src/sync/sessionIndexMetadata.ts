@@ -1,8 +1,25 @@
 import type { SyncedQueuedPrompt, SyncedSessionMetadata } from './types';
 
-/** Local queue removals must survive older index pages and broadcasts. */
+/** How long a finished turn outranks a server row that still says it is running. */
+const TURN_END_GUARD_MS = 10_000;
+
+/**
+ * Local queue removals and the local execution state must survive older index
+ * pages and broadcasts. A phone's draft or read receipt that the server handled
+ * just before this device's turn-start write comes back with the old
+ * `isExecuting`; caching it made the next publish tell the phone the running
+ * turn was idle.
+ */
 export function createSessionQueueReconciler() {
   const removed = new Map<string, Set<string>>();
+  const executing = new Map<string, { value: boolean; at: number }>();
+  const keepExecution = (entry: CachedSessionIndex): CachedSessionIndex => {
+    const local = executing.get(entry.sessionId);
+    if (!local || !!entry.isExecuting === local.value) return entry;
+    // Idle here is only briefly authoritative: another computer may run the session next.
+    if (!local.value && Date.now() - local.at > TURN_END_GUARD_MS) return entry;
+    return { ...entry, isExecuting: local.value };
+  };
   return {
     record(sessionId: string, previous: SyncedQueuedPrompt[] | undefined, next: SyncedQueuedPrompt[]) {
       const ids = removed.get(sessionId) ?? new Set<string>();
@@ -15,13 +32,15 @@ export function createSessionQueueReconciler() {
       if (ids.size) removed.set(sessionId, ids);
       else removed.delete(sessionId);
     },
-    merge(entry: CachedSessionIndex): CachedSessionIndex {
+    recordExecution(sessionId: string, value: boolean) { executing.set(sessionId, { value, at: Date.now() }); },
+    merge(row: CachedSessionIndex): CachedSessionIndex {
+      const entry = keepExecution(row);
       const ids = removed.get(entry.sessionId);
       if (!ids || !entry.queuedPrompts?.some(prompt => ids.has(prompt.id))) return entry;
       const queuedPrompts = entry.queuedPrompts.filter(prompt => !ids.has(prompt.id));
       return { ...entry, queuedPrompts, queuedPromptCount: queuedPrompts.length };
     },
-    delete(sessionId: string) { removed.delete(sessionId); },
+    delete(sessionId: string) { removed.delete(sessionId); executing.delete(sessionId); },
   };
 }
 

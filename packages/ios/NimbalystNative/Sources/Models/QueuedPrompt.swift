@@ -9,10 +9,14 @@ public struct QueuedPrompt: Codable, Identifiable, Hashable, Sendable {
     public var iv: String
     public var createdAt: Int
     public var sentAt: Int?  // nil until acknowledged by desktop
-    /// Decrypted prompt text for display (nil for locally-encrypted outgoing prompts)
+    /// Decrypted prompt text for display
     public var promptTextDecrypted: String?
-    /// Source device/input: "desktop", "keyboard", "voice"
+    /// Source device/input: "desktop", "keyboard", "voice". Nil while the prompt
+    /// is this phone's own and no desktop has listed it in the session's queue.
     public var source: String?
+
+    /// On its way: the desktop has not yet said it has this prompt.
+    public var isSending: Bool { source == nil }
 }
 
 // MARK: - GRDB Conformance

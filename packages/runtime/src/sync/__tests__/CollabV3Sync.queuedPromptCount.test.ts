@@ -260,6 +260,37 @@ describe('CollabV3 queued prompt clearing', () => {
     } finally { provider.disconnectAll(); }
   });
 
+  it('keeps publishing a running turn when a phone write crossed the turn start', async () => {
+    const { provider, indexSocket } = await createIndexedProvider();
+    const patches = () => indexSocket.send.mock.calls.map(([p]) => JSON.parse(p as string))
+      .filter(m => m.type === 'indexClientMetadataPatch' || m.type === 'indexUpdate')
+      .map(m => (m.patch ?? m.session).isExecuting);
+    const cachedReadAt = () => (provider.getCachedIndexEntry?.('session-1') as { lastReadAt?: number } | undefined)?.lastReadAt;
+    try {
+      const idleRow = { ...indexUpdates(indexSocket).at(-1)!.session, isExecuting: false };
+      await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { isExecuting: true, updatedAt: 2_000 } });
+      // The server handled the phone's draft or read receipt before our write, so its row still says idle.
+      indexSocket.receive({ type: 'indexBroadcast', session: { ...idleRow, lastReadAt: 1_900 } });
+      await vi.waitFor(() => expect(cachedReadAt()).toBe(1_900));
+      const before = patches().length;
+      await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { title: 'Named mid-turn' } });
+      expect(patches().slice(before)).toEqual([true]);
+      expect(provider.getCachedIndexEntry?.('session-1')?.isExecuting).toBe(true);
+
+      // The same crossing at the end of the turn must not bring the running flag back.
+      await provider.pushChange('session-1', { type: 'metadata_updated', metadata: { isExecuting: false, updatedAt: 3_000 } });
+      indexSocket.receive({ type: 'indexBroadcast', session: { ...idleRow, isExecuting: true, lastReadAt: 2_900 } });
+      await vi.waitFor(() => expect(cachedReadAt()).toBe(2_900));
+      expect(provider.getCachedIndexEntry?.('session-1')?.isExecuting).toBe(false);
+
+      // Much later, another computer may be running this session.
+      vi.setSystemTime(60_000);
+      indexSocket.receive({ type: 'indexBroadcast', session: { ...idleRow, isExecuting: true, lastReadAt: 50_000 } });
+      await vi.waitFor(() => expect(cachedReadAt()).toBe(50_000));
+      expect(provider.getCachedIndexEntry?.('session-1')?.isExecuting).toBe(true);
+    } finally { provider.disconnectAll(); }
+  });
+
   it('turns an empty session-room queue payload into an explicit clear', async () => {
     const provider = createCollabV3Sync({
       serverUrl: 'wss://sync.example.test',

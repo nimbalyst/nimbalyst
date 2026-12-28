@@ -387,6 +387,25 @@ public final class DatabaseManager: @unchecked Sendable {
             }
         }
 
+        // Older builds stored a sent prompt under the next server sequence, so the
+        // message that owned it was dropped and the cursor moved past it. Rewind
+        // the cursor to just before the first such row: the next open of the
+        // session fetches from there and the server's rows replace the copies.
+        // Synced rows hold a JSON envelope; a local copy holds the bare prompt.
+        migrator.registerMigration("v21_refetch_displaced_messages") { db in
+            try db.execute(sql: """
+                UPDATE syncState SET lastSequence = MIN(lastSequence, (
+                    SELECT MIN(m.sequence) - 1 FROM messages m
+                    WHERE m.sessionId = syncState.roomId AND m.source = 'user' AND m.direction = 'input'
+                      AND m.contentDecrypted NOT LIKE '{%'
+                ))
+                WHERE roomId IN (
+                    SELECT sessionId FROM messages
+                    WHERE source = 'user' AND direction = 'input' AND contentDecrypted NOT LIKE '{%'
+                )
+            """)
+        }
+
         try migrator.migrate(writer)
         // The projection is derived data with its own shape marker; a recorded
         // migration says nothing about which shape it created.
@@ -531,17 +550,20 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     public func appendMessage(_ message: Message) throws {
-        try writer.write { db in
-            // Use INSERT OR IGNORE to skip duplicates (same sessionId + sequence).
-            // This handles the case where we store a message locally (e.g. a sent prompt)
-            // and then receive the same message back via a session room broadcast.
-            try message.insert(db, onConflict: .ignore)
-        }
+        try appendMessages([message])
     }
 
     public func appendMessages(_ messages: [Message]) throws {
         try writer.write { db in
             for message in messages {
+                // The server owns sequences. Another row holding this one is the
+                // local copy of a sent prompt that older builds stored under a
+                // guessed sequence; ignoring the conflict dropped the real message.
+                try Message
+                    .filter(Message.Columns.sessionId == message.sessionId)
+                    .filter(Message.Columns.sequence == message.sequence)
+                    .filter(Message.Columns.id != message.id)
+                    .deleteAll(db)
                 try message.insert(db, onConflict: .ignore)
             }
         }
@@ -583,6 +605,30 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
+    /// Shows a prompt this phone is sending until the desktop's queue takes over.
+    func recordOutgoingPrompt(_ prompt: QueuedPrompt) throws {
+        try writer.write { db in try prompt.save(db) }
+    }
+
+    func deleteOutgoingPrompt(_ promptId: String) throws {
+        try writer.write { db in
+            try db.execute(sql: "DELETE FROM queuedPrompts WHERE id = ? AND source IS NULL", arguments: [promptId])
+        }
+    }
+
+    /// Applies the desktop's queue for a session. A prompt this phone is sending
+    /// becomes the desktop's row once listed. One the desktop never listed is
+    /// kept while this snapshot may have left before the prompt arrived, then
+    /// dropped: the desktop took it and ran it while this phone was not listening.
+    static func applyRemoteQueue(_ prompts: [QueuedPrompt], sessionId: String,
+                                 now: Int = Int(Date().timeIntervalSince1970 * 1000), in db: Database) throws {
+        try db.execute(sql: """
+            DELETE FROM queuedPrompts WHERE sessionId = ?
+              AND (source IS NOT NULL OR sentAt < ? OR createdAt < ?)
+        """, arguments: [sessionId, now - 5_000, now - 120_000])
+        for prompt in prompts { try prompt.save(db) }
+    }
+
     /// All queued prompts for a session (including synced from desktop), ordered by creation time.
     public func queuedPrompts(forSession sessionId: String) throws -> [QueuedPrompt] {
         try writer.read { db in
@@ -596,16 +642,7 @@ public final class DatabaseManager: @unchecked Sendable {
     /// Replace all queued prompts for a session with the given list (used for sync updates).
     public func replaceQueuedPrompts(forSession sessionId: String, with prompts: [QueuedPrompt]) throws {
         try writer.write { db in
-            // Delete existing prompts for this session that were synced from remote
-            // (keep locally-created ones that haven't been sent yet)
-            try QueuedPrompt
-                .filter(QueuedPrompt.Columns.sessionId == sessionId)
-                .filter(QueuedPrompt.Columns.source != nil)
-                .deleteAll(db)
-            // Insert the new synced prompts
-            for prompt in prompts {
-                try prompt.save(db)
-            }
+            try Self.applyRemoteQueue(prompts, sessionId: sessionId, in: db)
         }
     }
 

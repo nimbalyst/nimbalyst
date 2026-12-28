@@ -1277,7 +1277,7 @@ public final class SyncManager: ObservableObject {
     @discardableResult
     public func sendPrompt(sessionId: String, text: String, attachments: [PendingAttachment] = [], promptId: String = UUID().uuidString) async throws -> String {
         logger.info("[SendPrompt] Starting: sessionId=\(sessionId), textLength=\(text.count), attachments=\(attachments.count), wsConnected=\(self.indexClient.isConnected), roomOrgId=\(self.orgId ?? "nil")")
-        guard indexClient.isConnected else {
+        guard sender != nil || indexClient.isConnected else {
             logger.error("[SendPrompt] WebSocket not connected - cannot send prompt")
             throw PromptSendError.webSocketSendFailed("Not connected to sync server")
         }
@@ -1287,8 +1287,17 @@ public final class SyncManager: ObservableObject {
         }
 
         let now = Int(Date().timeIntervalSince1970 * 1000)
-        // Encrypt the prompt text
         let encryptedPrompt = try crypto.encrypt(plaintext: text)
+
+        // Shown as "Sending" until the desktop lists it as queued or starts it.
+        // It joins the transcript only as the server's own message: a local copy
+        // needs a server sequence, and any guess displaces a real message.
+        try database.recordOutgoingPrompt(QueuedPrompt(
+            id: promptId, sessionId: sessionId, promptTextEncrypted: encryptedPrompt.encrypted,
+            iv: encryptedPrompt.iv, createdAt: now, promptTextDecrypted: text
+        ))
+        var delivered = false
+        defer { if !delivered { try? database.deleteOutgoingPrompt(promptId) } }
 
         // Encrypt image attachments
         var encryptedAttachments: [WireEncryptedAttachment]? = nil
@@ -1335,28 +1344,15 @@ public final class SyncManager: ObservableObject {
 
         // Send via WebSocket with completion handler to detect failures
         let sendResult = await withCheckedContinuation { continuation in
-            indexClient.sendRaw(json) { error in
-                continuation.resume(returning: error)
-            }
+            let completion: @MainActor @Sendable (Error?) -> Void = { continuation.resume(returning: $0) }
+            if let sender { sender(.index, json, completion) } else { indexClient.sendRaw(json, completion: completion) }
         }
         if let sendError = sendResult {
             throw PromptSendError.webSocketSendFailed(sendError.localizedDescription)
         }
 
-        // Store the prompt locally for immediate display in transcript
-        let localSeq = try database.nextSequence(forSession: sessionId)
-        let localMessage = Message(
-            id: promptId,
-            sessionId: sessionId,
-            sequence: localSeq,
-            source: "user",
-            direction: "input",
-            encryptedContent: encryptedPrompt.encrypted,
-            iv: encryptedPrompt.iv,
-            contentDecrypted: text,
-            createdAt: now
-        )
-        try database.appendMessage(localMessage)
+        delivered = true
+        try database.markPromptSent(promptId)
         return promptId
     }
 
