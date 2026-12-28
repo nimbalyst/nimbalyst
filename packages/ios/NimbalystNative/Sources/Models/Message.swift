@@ -34,6 +34,18 @@ public struct Message: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+extension Message {
+    /// The queued prompt this message is the start of, as recorded by the desktop
+    /// in the synced envelope. A prompt sent from this phone keeps the id it was sent with.
+    var queuedPromptId: String? {
+        guard direction == "input", let contentDecrypted, contentDecrypted.contains("\"queuedPromptId\""),
+              let envelope = try? JSONSerialization.jsonObject(with: Data(contentDecrypted.utf8)) as? [String: Any],
+              let metadata = envelope["metadata"] as? [String: Any],
+              let provenance = metadata["promptProvenance"] as? [String: Any] else { return nil }
+        return provenance["queuedPromptId"] as? String
+    }
+}
+
 // MARK: - GRDB Conformance
 
 extension Message: FetchableRecord, PersistableRecord {

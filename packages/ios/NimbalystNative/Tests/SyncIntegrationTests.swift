@@ -806,6 +806,25 @@ final class SyncIntegrationTests: XCTestCase {
         XCTAssertTrue(try apply([], after: 6_000).isEmpty)
     }
 
+    /// An idle desktop starts a prompt at once and reports its empty queue inside
+    /// the window in which that report is not trusted. Nothing else follows, so
+    /// "Sending" stayed up beside the prompt in the transcript.
+    @MainActor
+    func testSendingEndsWhenThePromptReachesTheTranscript() async throws {
+        let sync = manager(SendRecorder())
+        try seedSession("idle")
+        for id in ["first", "second"] { try await sync.sendPrompt(sessionId: "idle", text: "continue", promptId: id) }
+        try database.replaceQueuedPrompts(forSession: "idle", with: [])
+        XCTAssertEqual(try database.queuedPrompts(forSession: "idle").count, 2)
+
+        let started = Message(
+            id: "server-1", sessionId: "idle", sequence: 1, source: "user", direction: "input", encryptedContent: "", iv: "",
+            contentDecrypted: #"{"content":"{\"prompt\":\"continue\"}","hidden":false,"metadata":{"mode":"agent","promptProvenance":{"actor":"human","origin":"mobile","queuedPromptId":"first"}}}"#,
+            createdAt: 1)
+        try database.appendMessage(started)
+        XCTAssertEqual(try database.queuedPrompts(forSession: "idle").map(\.id), ["second"])
+    }
+
     /// Phones that already lost messages to the old local copies fetch them again.
     func testDisplacedMessagesAreRefetchedAfterUpgrade() throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("displaced-\(UUID().uuidString).sqlite").path

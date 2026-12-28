@@ -565,6 +565,12 @@ public final class DatabaseManager: @unchecked Sendable {
                     .filter(Message.Columns.id != message.id)
                     .deleteAll(db)
                 try message.insert(db, onConflict: .ignore)
+                // The transcript shows the prompt now, so it is neither sending nor
+                // queued. An idle desktop never lists it: this is the only sign.
+                if let promptId = message.queuedPromptId {
+                    try db.execute(sql: "DELETE FROM queuedPrompts WHERE id = ? AND sessionId = ?",
+                                   arguments: [promptId, message.sessionId])
+                }
             }
         }
     }
