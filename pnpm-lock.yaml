@@ -183,7 +183,7 @@ patchedDependencies:
   '@lexical/yjs@0.53.0': ad48e26bbd354e0d891e179bccdb522621907671cf8f6967fd33c900a227399f
   '@revolist/revogrid@4.21.4': c1fbe0323c46436ce9bf37b5f96fbeff48a5755ed400b4452b80555a92e728dd
   app-builder-lib@26.15.3: 15db002513a1606730bfa3575668ce8edccfbcdd5b3381e48768ccf73764989e
-  ghostty-web@0.4.0-next.20.g1858a59: 481285757c4a8eefc09d79e7715622ada5336f8bd368168b807ac8c225c6ebd7
+  ghostty-web@0.4.0-next.20.g1858a59: a0b3d60e39e14d7c5a81839b3ddf4396c26389d662e1d75c7085bb9ff2450d84
   react-dom@19.2.7: ae8a3da582fb1e2f191ccdf6230837b3647f17abb2c7c203bd45dcd04b8e8e2e
 
 importers:
@@ -786,7 +786,7 @@ importers:
         version: 6.0.3
       ghostty-web:
         specifier: 0.4.0-next.20.g1858a59
-        version: 0.4.0-next.20.g1858a59(patch_hash=481285757c4a8eefc09d79e7715622ada5336f8bd368168b807ac8c225c6ebd7)
+        version: 0.4.0-next.20.g1858a59(patch_hash=a0b3d60e39e14d7c5a81839b3ddf4396c26389d662e1d75c7085bb9ff2450d84)
       gifwrap:
         specifier: ^0.10.1
         version: 0.10.1
@@ -15182,7 +15182,7 @@ snapshots:
     dependencies:
       pump: 3.0.3
 
-  ghostty-web@0.4.0-next.20.g1858a59(patch_hash=481285757c4a8eefc09d79e7715622ada5336f8bd368168b807ac8c225c6ebd7): {}
+  ghostty-web@0.4.0-next.20.g1858a59(patch_hash=a0b3d60e39e14d7c5a81839b3ddf4396c26389d662e1d75c7085bb9ff2450d84): {}
 
   gifuct-js@2.1.2:
     dependencies:
