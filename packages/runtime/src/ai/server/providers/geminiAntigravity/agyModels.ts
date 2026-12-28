@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
@@ -25,17 +25,31 @@ const inFlightAgyModelListings = new Set<{
   promise: Promise<AIModel[]>;
 }>();
 
+/**
+ * The Antigravity editor's macOS shell command also installs an `agy`, a link
+ * to the launcher inside the app bundle. Running it opens the editor.
+ */
+function isAntigravityEditorLauncher(candidate: string, realPath: (candidate: string) => string): boolean {
+  try {
+    return /\/Antigravity[^/]*\.app\/Contents\/Resources\/app\/bin\//.test(realPath(candidate));
+  } catch {
+    return false;
+  }
+}
+
 export function resolveAgyBinaryPath(options?: {
   enhancedPath?: string | null;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
   fileExists?: (candidate: string) => boolean;
+  realPath?: (candidate: string) => string;
 }): string | null {
   const platform = options?.platform ?? process.platform;
   const env = options?.env ?? process.env;
   const home = options?.homeDir ?? os.homedir();
   const check = options?.fileExists ?? existsSync;
+  const realPath = options?.realPath ?? realpathSync;
   const exeName = platform === 'win32' ? 'agy.exe' : 'agy';
 
   const candidates: string[] = [];
@@ -67,7 +81,7 @@ export function resolveAgyBinaryPath(options?: {
 
   for (const candidate of candidates) {
     try {
-      if (check(candidate)) return candidate;
+      if (check(candidate) && !isAntigravityEditorLauncher(candidate, realPath)) return candidate;
     } catch {
       // Unreadable path -- keep searching.
     }
