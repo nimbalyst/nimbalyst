@@ -21,9 +21,10 @@ public enum ImageCompressor {
     /// images in a single row, which cannot exceed 2MB, and base64 adds a third.
     static let maxPromptBytes = 1200 * 1024
 
-    /// What each image of a prompt may use so that together they fit.
-    static func byteLimit(imageCount: Int) -> Int {
-        min(maxBytes, maxPromptBytes / max(imageCount, 1))
+    /// What each image of a prompt may use so that together they fit beside
+    /// `reserved` bytes of pasted text.
+    static func byteLimit(imageCount: Int, reserved: Int = 0) -> Int {
+        min(maxBytes, max(0, maxPromptBytes - reserved) / max(imageCount, 1))
     }
 
     #if canImport(UIKit)

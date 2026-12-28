@@ -1299,32 +1299,7 @@ public final class SyncManager: ObservableObject {
         var delivered = false
         defer { if !delivered { try? database.deleteOutgoingPrompt(promptId) } }
 
-        // Encrypt image attachments
-        var encryptedAttachments: [WireEncryptedAttachment]? = nil
-        #if canImport(UIKit)
-        if !attachments.isEmpty {
-            let limit = ImageCompressor.byteLimit(imageCount: attachments.count)
-            let images = attachments.map(\.image)
-            // Off the main actor: several photos take long enough to freeze the screen.
-            let compressedImages = await Task.detached(priority: .userInitiated) {
-                images.map { ImageCompressor.compress($0, limit: limit) }
-            }.value
-            encryptedAttachments = try zip(attachments, compressedImages).compactMap { attachment, compressed in
-                guard let compressed else { return nil }
-                let encrypted = try crypto.encryptData(compressed.data)
-                return WireEncryptedAttachment(
-                    id: attachment.id,
-                    filename: attachment.filename,
-                    mimeType: "image/jpeg",
-                    encryptedData: encrypted.encrypted,
-                    iv: encrypted.iv,
-                    size: compressed.data.count,
-                    width: compressed.width,
-                    height: compressed.height
-                )
-            }
-        }
-        #endif
+        let encryptedAttachments = try await OutgoingAttachments.encrypt(attachments, crypto: crypto)
 
         var queuedPrompt = EncryptedQueuedPrompt(
             id: promptId,

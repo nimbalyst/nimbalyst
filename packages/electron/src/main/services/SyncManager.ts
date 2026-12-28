@@ -2,6 +2,7 @@ import type { SessionSyncStatus } from '../../shared/sessionSyncStatus';
 import { directoryDeviceId } from './sync/directoryDeviceIdentity';
 import { remoteSessions } from './ai/remoteSessions';
 import { registerSessionHierarchyPublication } from './sync/sessionHierarchyPublication';
+import { decodeMobileAttachment } from './sync/mobileAttachmentPayload';
 import Store from '../utils/privateSettingsStore';
 import { getProviderCredentials, subscribeProviderCredentialChanges } from './credentials/providerCredentials';
 /** Manages optional personal sync, provider lifecycle, and session-store wrapping. */
@@ -1062,6 +1063,7 @@ export async function decryptMobileAttachments(
     size: number;
     width?: number;
     height?: number;
+    compression?: string;
   }>,
   workspacePath: string,
   sessionId: string,
@@ -1088,9 +1090,8 @@ export async function decryptMobileAttachments(
       // Decrypt using AES-GCM (same format as iOS CryptoManager: ciphertext + tag concatenated)
       const decrypted = await aesGcmDecrypt(key, iv, ciphertext);
 
-      const imageBuffer = Buffer.from(decrypted);
       const result = await attachmentService.saveAttachment(
-        imageBuffer,
+        decodeMobileAttachment(new Uint8Array(decrypted), att.compression),
         att.filename,
         att.mimeType,
         sessionId,

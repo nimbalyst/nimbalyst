@@ -278,6 +278,26 @@ final class NavigationContinuityTests: XCTestCase {
         try capture("composer-pasted-image")
     }
 
+    /// A long paste becomes an attachment instead of filling the message field.
+    @MainActor
+    func testComposerAttachesALargePastedText() throws {
+        continueAfterFailure = false
+        let app = openComposer()
+        defer { app.terminate() }
+        UIPasteboard.general.setItems([["public.utf8-plain-text": String(repeating: "a line of a log\n", count: 290_000)]],
+                                      options: [.localOnly: true])
+        let compose = app.descendants(matching: .any)["session-compose-input"].firstMatch
+        compose.tap()
+        compose.press(forDuration: 1.2)
+        let paste = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Paste'")).firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["pasted-text-attachment"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(compose.value as? String ?? "", "", "The text must not also land in the field")
+        XCTAssertTrue(app.buttons["session-compose-send"].isEnabled)
+        try capture("composer-pasted-text")
+    }
+
     /// Several photos in one visit to a picker that leaves the session visible.
     @MainActor
     func testComposerAddsSeveralPhotosFromAHalfHeightPicker() throws {

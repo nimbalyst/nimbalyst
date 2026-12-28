@@ -52,7 +52,8 @@
               "iv": "2yXf8+QHEZiOcq6l",
               "size": 2048,
               "width": 640,
-              "height": 480
+              "height": 480,
+              "compression": "deflate"
             }
           ]
         }

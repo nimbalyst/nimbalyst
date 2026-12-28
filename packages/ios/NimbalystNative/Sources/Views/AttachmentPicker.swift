@@ -3,20 +3,36 @@ import SwiftUI
 import PhotosUI
 #endif
 
-/// Represents a pending image attachment ready for compression and encryption.
+/// An image or a large pasted text waiting in the composer.
 public struct PendingAttachment: Identifiable {
+    enum Content {
+        #if canImport(UIKit)
+        case image(UIImage)
+        #endif
+        case text(PastedText)
+    }
+
     public let id: String
-    #if canImport(UIKit)
-    public let image: UIImage
-    #endif
+    let content: Content
     public let filename: String
+
+    var pastedText: PastedText? {
+        if case .text(let text) = content { return text }
+        return nil
+    }
+
+    init(pastedText: PastedText) {
+        id = UUID().uuidString
+        content = .text(pastedText)
+        filename = PastedText.filename()
+    }
 
     #if canImport(UIKit)
     /// Holds the image at the size it can be sent at: several full-resolution
     /// photos decoded for their thumbnails can exhaust the phone's memory.
     public init(image: UIImage, filename: String = "photo.jpg") {
         self.id = UUID().uuidString
-        self.image = ImageCompressor.fitted(image, maxPixels: ImageCompressor.maxDimension)
+        self.content = .image(ImageCompressor.fitted(image, maxPixels: ImageCompressor.maxDimension))
         self.filename = filename
     }
     #endif

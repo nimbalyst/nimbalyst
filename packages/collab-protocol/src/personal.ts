@@ -913,6 +913,8 @@ export interface IndexEncryptedQueuedPrompt {
     size: number;
     width?: number;
     height?: number;
+    /** "deflate" when the plaintext bytes are raw DEFLATE. Absent otherwise. */
+    compression?: 'deflate';
   }>;
 }
 

@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 <!-- Changes to existing functionality go here -->
 - iOS message box: the add button, text and send button line up, several photos can be added at once, photos and camera open as half-height sheets, and images paste from the text field's own menu.
+- iOS: a long paste is attached as a text file instead of filling the message field; pastes over about 300 KB need this desktop version.
 
 ### Fixed
 <!-- Bug fixes go here -->

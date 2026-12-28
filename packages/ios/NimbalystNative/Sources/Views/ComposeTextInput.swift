@@ -20,6 +20,8 @@ struct ComposeTextInput: UIViewRepresentable {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// The pasted images, and how many more could not be read.
     let onPasteImages: ([UIImage], Int) -> Void
+    /// Text too long to belong in the prompt.
+    let onPasteLargeText: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -37,6 +39,7 @@ struct ComposeTextInput: UIViewRepresentable {
         view.textContainer.lineFragmentPadding = 0
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.onPasteImages = { context.coordinator.parent.onPasteImages($0, $1) }
+        view.onPasteLargeText = { context.coordinator.parent.onPasteLargeText($0) }
         view.text = text
         updateInsets(of: view)
         return view
@@ -106,6 +109,7 @@ struct ComposeTextInput: UIViewRepresentable {
 
 final class ImagePastingTextView: UITextView {
     var onPasteImages: (([UIImage], Int) -> Void)?
+    var onPasteLargeText: ((String) -> Void)?
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -121,9 +125,13 @@ final class ImagePastingTextView: UITextView {
 
     override func paste(_ sender: Any?) {
         let pasteboard = UIPasteboard.general
-        guard pasteboard.hasImages,
-              PastePolicy.prefersImages(over: pasteboard.hasStrings ? pasteboard.string : nil) else {
-            super.paste(sender)
+        let string = pasteboard.hasStrings ? pasteboard.string : nil
+        guard pasteboard.hasImages, PastePolicy.prefersImages(over: string) else {
+            if let string, let onPasteLargeText, PastedText.shouldAttach(string) {
+                onPasteLargeText(string)
+            } else {
+                super.paste(sender)
+            }
             return
         }
         // Not `pasteboard.images`: it can be empty while `hasImages` is true.

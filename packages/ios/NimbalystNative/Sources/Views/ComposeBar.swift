@@ -31,6 +31,7 @@ public struct ComposeBar: View {
     @State private var showCamera = false
     @State private var showActionPicker = false
     @State private var unreadableImageCount = 0
+    @State private var isPastedTextTooLarge = false
 
     private var canSend: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingAttachments.isEmpty
@@ -96,6 +97,11 @@ public struct ComposeBar: View {
             Button("OK") {}
         } message: {
             Text("\(unreadableImageCount) could not be read.")
+        }
+        .alert("Pasted text is too large", isPresented: $isPastedTextTooLarge) {
+            Button("OK") {}
+        } message: {
+            Text("It does not fit in one prompt from the phone. Paste a smaller part, or save it as a file on your computer.")
         }
         #endif
         .sheet(isPresented: $showActionPicker) {
@@ -165,10 +171,17 @@ public struct ComposeBar: View {
     @ViewBuilder
     private var textInput: some View {
         #if canImport(UIKit)
-        ComposeTextInput(text: $text, isFocused: $isFocused, focusRequest: focusRequest) { images, unreadable in
+        ComposeTextInput(text: $text, isFocused: $isFocused, focusRequest: focusRequest, onPasteImages: { images, unreadable in
             pendingAttachments += images.map { PendingAttachment(image: $0, filename: "pasted.jpg") }
             unreadableImageCount = unreadable
-        }
+        }, onPasteLargeText: { pasted in
+            let used = pendingAttachments.reduce(0) { $0 + ($1.pastedText?.payload.count ?? 0) }
+            if let text = PastedText(pasted, usedBytes: used) {
+                pendingAttachments.append(PendingAttachment(pastedText: text))
+            } else {
+                isPastedTextTooLarge = true
+            }
+        })
         #else
         TextField("", text: $text, axis: .vertical)
             .accessibilityIdentifier("session-compose-input")

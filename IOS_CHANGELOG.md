@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- Changes to existing functionality go here -->
 - Message box: the add button, text and send button line up, several photos can be added at once, photos and camera open as half-height sheets, and images paste from the text field's own menu
 - A sent prompt shows Sending, then Queued, until its turn starts
+- Pasted text of 25 or more lines or 2,000 or more characters is attached as a text file instead of filling the message field; attaching more than about 300 KB needs an updated desktop
 
 ### Fixed
 <!-- Bug fixes go here -->

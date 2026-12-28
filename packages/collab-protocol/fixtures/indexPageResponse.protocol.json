@@ -55,7 +55,8 @@
                 "iv": "5pxhlBfODSFnFy9v",
                 "size": 2048,
                 "width": 640,
-                "height": 480
+                "height": 480,
+                "compression": "deflate"
               }
             ],
             "source": "mobile"

@@ -38,6 +38,12 @@ else
 	OUT_DIR=$ROOT/nimbalyst-local/ios-upload/$(plist "$INFO" CFBundleShortVersionString)-$(plist "$INFO" CFBundleVersion)
 	ARCHIVE=$OUT_DIR/NimbalystApp.xcarchive
 	mkdir -p "$OUT_DIR"
+	# The editor web bundle imports this package's gitignored dist, which a fresh
+	# worktree does not have.
+	pnpm -C "$SOURCE_DIR" --filter @nimbalyst/extension-sdk build >"$OUT_DIR/workspace-deps.log" 2>&1 || {
+		echo "error: extension-sdk build failed; see $OUT_DIR/workspace-deps.log" >&2
+		exit 1
+	}
 	echo "Archiving $(git -C "$SOURCE_DIR" log -1 --format='%h %s')"
 	xcodebuild archive -project "$SOURCE_DIR/$IOS/NimbalystApp.xcodeproj" -scheme NimbalystApp \
 		-destination 'generic/platform=iOS' -archivePath "$ARCHIVE" -allowProvisioningUpdates \

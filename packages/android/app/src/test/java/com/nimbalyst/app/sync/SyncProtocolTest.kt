@@ -204,7 +204,7 @@ class SyncProtocolTest {
         assertRoundTrip(msg)
         assertKeys(
             msg,
-            "id", "filename", "mimeType", "encryptedData", "iv", "size", "width", "height"
+            "id", "filename", "mimeType", "encryptedData", "iv", "size", "width", "height", "compression"
         )
     }
 
@@ -528,7 +528,8 @@ class SyncProtocolTest {
         iv = "aXY=",
         size = 2048,
         width = 800,
-        height = 600
+        height = 600,
+        compression = "deflate"
     )
 
     private fun sampleEncryptedQueuedPrompt() = EncryptedQueuedPrompt(

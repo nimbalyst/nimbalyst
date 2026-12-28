@@ -57,7 +57,7 @@ public struct WireEncryptedAttachment: Codable {
     public let id: String
     public let filename: String
     public let mimeType: String
-    /// Base64 AES-GCM ciphertext of the compressed image data.
+    /// Base64 AES-GCM ciphertext of the image data or text.
     public let encryptedData: String
     /// Base64 IV for decryption.
     public let iv: String
@@ -65,6 +65,8 @@ public struct WireEncryptedAttachment: Codable {
     public let size: Int
     public let width: Int?
     public let height: Int?
+    /// "deflate" when the plaintext bytes are raw DEFLATE. Absent otherwise.
+    public let compression: String?
 }
 
 struct ContextInfo: Codable {
