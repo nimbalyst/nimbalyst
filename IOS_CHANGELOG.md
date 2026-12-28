@@ -13,9 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+- Message box: the add button, text and send button line up, several photos can be added at once, photos and camera open as half-height sheets, and images paste from the text field's own menu
+- A sent prompt shows Sending, then Queued, until its turn starts
 
 ### Fixed
 <!-- Bug fixes go here -->
+- A prompt queued during a running turn no longer appears mid-turn in the transcript or hides one of the agent's messages
+- Three cases where the Thinking indicator was missing while a session was running (two need an updated desktop)
 
 ### Removed
 <!-- Removed features go here -->
