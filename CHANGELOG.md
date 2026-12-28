@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Images in earlier chat messages load again after you restart Nimbalyst.
 
 ### Removed
 <!-- Removed features go here -->
