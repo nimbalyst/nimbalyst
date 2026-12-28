@@ -368,12 +368,9 @@ function schedulePersist(workspacePath: string, patch: LayoutPatch): void {
       ? { sessionHistoryLayout: { ...pending.sessionHistoryLayout, ...patch.sessionHistoryLayout } }
       : {}),
   });
-  const existing = persistTimers.get(workspacePath);
-  if (existing) {
-    clearTimeout(existing);
-  }
+  clearTimeout(persistTimers.get(workspacePath));
 
-  const timer = setTimeout(async () => {
+  const persist = async () => {
     persistTimers.delete(workspacePath);
     const layoutPatch = pendingPatches.get(workspacePath);
     pendingPatches.delete(workspacePath);
@@ -384,9 +381,15 @@ function schedulePersist(workspacePath: string, patch: LayoutPatch): void {
     } catch (err) {
       console.error('[agentMode] Failed to persist layout:', err);
     }
-  }, 500);
+  };
 
-  persistTimers.set(workspacePath, timer);
+  // A column toggle is one click, not a drag, so it is sent at once. A delayed
+  // send is lost on reload, and a workspace switch back reads the old layout.
+  if (patch.sessionHistoryLayout?.collapsedKanbanColumns) {
+    void persist();
+  } else {
+    persistTimers.set(workspacePath, setTimeout(persist, 500));
+  }
 }
 
 // ============================================================

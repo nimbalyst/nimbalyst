@@ -60,3 +60,23 @@ it('keeps a column collapsed after leaving the board and after a restart, per wo
   fireEvent.click(document.querySelector('[data-phase="backlog"]')!);
   expect(collapseButtons()).toBe(allExpanded);
 });
+
+const collapseBacklog = () => fireEvent.click(document.querySelector('[data-phase="backlog"] [title="Collapse column"]')!);
+
+it('keeps a toggle when the workspace is switched away and back before any timer runs', async () => {
+  openBoard();
+  const allExpanded = collapseButtons();
+  collapseBacklog();
+  cleanup();
+
+  await initAgentModeLayout('/other');
+  await initAgentModeLayout('/project');
+  openBoard();
+  expect(collapseButtons()).toBe(allExpanded - 1);
+});
+
+it('saves a toggle at once, so a reload cannot drop it', () => {
+  openBoard();
+  collapseBacklog();
+  expect(states['/project'].agenticCodingWindowState.sessionHistoryLayout.collapsedKanbanColumns).toEqual(['backlog']);
+});
