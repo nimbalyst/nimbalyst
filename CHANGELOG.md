@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Resuming a Claude session after a restart or unarchive no longer re-bills the whole conversation because of a new commit or session name.
 
 ### Removed
 <!-- Removed features go here -->
