@@ -234,3 +234,14 @@ it('persists a backgrounded command\'s checkout-deferred edits when the turn end
   await claudeShellEndTurn('claude-a');
   expect(await takeClaudeShellAttributedFiles('claude-a')).toEqual([file]);
 });
+
+it('captures no checkout baseline for a read-only command, and still captures one for the next writer', async () => {
+  await register('claude-a');
+  const prepare = vi.fn(async () => undefined);
+  checkout.prepare = prepare;
+  await claudeShellPre('claude-a', 'read', { command: 'cat a.ts 2>/dev/null | head -20' });
+  claudeShellPost('claude-a', 'read');
+  expect(prepare).not.toHaveBeenCalled();
+  await claudeShellPre('claude-a', 'write', { command: 'python3 edit.py' });
+  expect(prepare).toHaveBeenCalledTimes(1);
+});

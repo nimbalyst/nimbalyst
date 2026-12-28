@@ -11,6 +11,8 @@
  * tracker abstains and records a coverage reason instead of guessing.
  */
 
+import { isReadOnlyShellCommand } from './readOnlyShellCommand';
+
 export interface ClaudeShellTrackingSink {
   /** Opens a window before the command runs. Resolves once the baseline is captured. */
   pre(sessionId: string, toolUseId: string): Promise<void>;
@@ -50,6 +52,9 @@ export function isClaudeShellTrackingActive(sessionId: string | undefined): bool
 export async function claudeShellPre(sessionId: string | undefined, toolUseId: string | undefined, input: unknown): Promise<void> {
   if (!sink || !sessionId || !toolUseId || !sink.isTracking(sessionId)) return;
   const args = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  // Opening a window snapshots every checkout in the workspace; a command that
+  // cannot write has nothing to attribute. Its later post finds no window.
+  if (isReadOnlyShellCommand(args.command)) return;
   if (args.run_in_background === true) {
     let ids = background.get(sessionId);
     if (!ids) background.set(sessionId, ids = new Set());
