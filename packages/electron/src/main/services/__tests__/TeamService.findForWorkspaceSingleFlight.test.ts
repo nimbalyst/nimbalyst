@@ -331,6 +331,21 @@ describe('workspace org resolution without a git remote', () => {
     );
   });
 
+  it('reports a failed git lookup as incomplete, never as "no organization"', async () => {
+    gitRemoteMock.mockRejectedValueOnce(new Error('git timed out')).mockResolvedValue(REMOTE);
+    const find = handlers.get('team:find-for-workspace')!;
+
+    expect(await find(null, '/workspace/one')).toEqual({ success: true, team: null, complete: false });
+    expect(await find(null, '/workspace/one')).toMatchObject({ team: { orgId: 'org-1' }, complete: true });
+  });
+
+  it('still uses the recorded org when the git lookup fails', async () => {
+    gitRemoteMock.mockRejectedValue(new Error('git timed out'));
+    workspaceStates.set('/projects/plain-folder', { localOrgBinding: { orgId: 'org-2' } });
+
+    expect((await findTeamForWorkspace('/projects/plain-folder'))?.orgId).toBe('org-2');
+  });
+
   it('still reports no org for a remote-less workspace with no recorded binding', async () => {
     gitRemoteMock.mockResolvedValue(null);
 
