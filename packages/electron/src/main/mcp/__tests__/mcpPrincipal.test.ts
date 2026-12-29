@@ -8,7 +8,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   sessions: {} as Record<string, { provider: string; workspacePath: string }>,
@@ -26,7 +26,7 @@ vi.mock('../tools/interactiveToolHandlers', async (importOriginal) => ({
 import { McpConfigService, type McpConfigServiceDeps } from '@nimbalyst/runtime/ai/server/services/McpConfigService';
 import { setProjectAskTools } from '../projectAskTools';
 import { generateMcpAuthToken, mintMcpToken } from '../mcpAuth';
-import { shutdownHttpServer, startMcpHttpServer } from '../httpServer';
+import { shutdownHttpServer, startMcpHttpServer, updateDocumentState } from '../httpServer';
 import { shutdownExtensionDevServer, startExtensionDevServer } from '../extensionDevServer';
 
 const OWN = '/projects/own';
@@ -82,6 +82,38 @@ function openSse(token: string, url: string): Promise<{ status: number; endpoint
     });
     req.on('error', reject);
   });
+}
+
+/** The stream on which a client waits for messages from the server. */
+function listen(token: string, url: string, transport: string): Promise<{ text: () => string; close: () => void }> {
+  return new Promise((resolve, reject) => {
+    const headers = { Authorization: `Bearer ${token}`, Accept: 'text/event-stream', 'mcp-session-id': transport };
+    const req = http.get(url, { headers }, (res) => {
+      let text = '';
+      res.on('data', (chunk) => { text += chunk; });
+      res.on('error', () => {});
+      if (res.statusCode === 200) resolve({ text: () => text, close: () => req.destroy() });
+      else reject(new Error(`listen: ${res.statusCode}`));
+    });
+    req.on('error', reject);
+  });
+}
+
+/** Start a request, and send its body only when told to. */
+async function sendSlowly(token: string, url: string, transport: string, body: unknown): Promise<{ finish: () => Promise<number>; close: () => void }> {
+  const headers = {
+    Authorization: `Bearer ${token}`, Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json',
+    'mcp-session-id': transport, Expect: '100-continue',
+  };
+  const req = http.request(url, { method: 'POST', headers });
+  const status = new Promise<number>((resolve, reject) => {
+    req.on('response', (res) => { res.resume(); resolve(res.statusCode!); });
+    req.on('error', reject);
+  });
+  req.flushHeaders();
+  // The server says "continue" as it hands the request to its handler.
+  await Promise.race([status, new Promise((resolve) => req.once('continue', resolve))]);
+  return { finish: () => { req.end(JSON.stringify(body)); return status; }, close: () => req.destroy() };
 }
 
 describe.each(['unified', 'extension-dev'] as const)('a session token on the %s server', (name) => {
@@ -255,5 +287,98 @@ it('no config handed to a session-bound agent carries the launch token', async (
       const res = await send(server.headers.Authorization.slice('Bearer '.length), server.url, { body: initialize });
       expect(res.status, server.url).toBe(200);
     }
+  }
+});
+
+const toolsList = { jsonrpc: '2.0', id: 2, method: 'tools/list' };
+async function openConnection(token: string, url: string): Promise<string> {
+  const res = await send(token, url, { body: initialize });
+  await res.text(); // Until then the request that opened it is still in use.
+  return res.headers.get('mcp-session-id')!;
+}
+const later = (hours: number) => vi.setSystemTime(Date.now() + hours * 3_600_000);
+
+// The nim CLI never sends DELETE, so every command left its connection in
+// memory until the app closed.
+describe.each(['unified', 'extension-dev'] as const)('an unused connection on the %s server', (name) => {
+  const url = () => mcp({ workspacePath: OWN }, name === 'unified' ? port : devPort);
+  const open = (token = launchToken) => openConnection(token, url());
+  const use = async (transport: string, token = launchToken) => (await send(token, url(), { transport, body: toolsList })).status;
+
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('is closed two hours after an outside client left it, when the next one opens', async () => {
+    const [left, used] = [await open(), await open()];
+    later(1.5);
+    expect(await use(used)).toBe(200);
+    expect(await use(left, sessionToken())).toBe(403); // somebody else's request does not keep it
+    later(1);
+    await open();
+    expect(await use(left)).toBe(404);
+    expect(await use(used)).toBe(200);
+  });
+
+  it('is kept for an agent, however long it is silent', async () => {
+    const tokens = [sessionToken(), mintMcpToken({ workspacePath: OWN })!];
+    const agents = await Promise.all(tokens.map((token) => open(token)));
+    later(72);
+    await open();
+    expect(await Promise.all(agents.map((agent, i) => use(agent, tokens[i])))).toEqual([200, 200]);
+  });
+
+  it('is kept while an outside client listens on it', async () => {
+    const listening = await open();
+    const listener = await listen(launchToken, url(), listening);
+    try {
+      later(5);
+      await open();
+      expect(await use(listening)).toBe(200);
+    } finally {
+      listener.close();
+    }
+    // The server hears of the closed stream a moment later.
+    await vi.waitFor(async () => {
+      later(3);
+      await open();
+      expect(await use(listening)).toBe(404);
+    });
+  });
+
+  it('is kept when a request on it has begun', async () => {
+    const connection = await open();
+    later(3);
+    const request = await sendSlowly(launchToken, url(), connection, toolsList);
+    try {
+      await open();
+      expect(await request.finish()).toBe(200);
+    } finally {
+      request.close();
+    }
+  });
+});
+
+it('an outside client that names a session does not cut its agent off from tool changes', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const url = mcp({ workspacePath: OWN, sessionId: 'mine' });
+  const before = await openConnection(launchToken, url);
+  const agent = await listen(sessionToken(), url, await openConnection(sessionToken(), url));
+  try {
+    const after = await openConnection(launchToken, url);
+    const changed = async (file: string, times: number) => {
+      updateDocumentState({ workspacePath: OWN, filePath: `${OWN}/${file}` }, 'mine');
+      await vi.waitFor(() => expect(agent.text().split('notifications/tools/list_changed')).toHaveLength(times + 1));
+    };
+    await changed('one.md', 1);
+
+    later(3);
+    await openConnection(launchToken, mcp({ workspacePath: OWN }));
+    for (const left of [before, after]) {
+      expect((await send(launchToken, url, { transport: left, body: toolsList })).status).toBe(404);
+    }
+    await changed('two.md', 2);
+  } finally {
+    agent.close();
+    vi.useRealTimers();
   }
 });

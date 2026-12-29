@@ -35,6 +35,12 @@ import { reuseOpenWorkspaceWindow } from "../window/reuseOpenWorkspaceWindow";
 import { getRestartSignalPath, getPackageRoot } from "../utils/appPaths";
 import { setActiveExtensionDevTools, type ExtensionDevToolHandlers } from "./mcpToolProxy";
 import { authenticateMcpRequest, sameMcpPrincipal, type McpPrincipal } from "./mcpAuth";
+import {
+  closeUnusedMcpConnections,
+  newMcpConnectionUse,
+  trackMcpRequest,
+  type McpConnectionUse,
+} from "./mcpConnectionUse";
 import { identifyMcpConnection } from "./mcpConnectionIdentity";
 import { selectRestartSessions } from "./restartContinuationSelection";
 import { tailFile, grepTailFile } from "./logTail";
@@ -616,6 +622,7 @@ interface StreamableTransportMetadata {
   transport: StreamableHTTPServerTransport;
   principal: McpPrincipal;
   workspacePath?: string;
+  use: McpConnectionUse;
 }
 const activeStreamableTransports = new Map<
   string,
@@ -2834,6 +2841,7 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
               return;
             }
 
+            trackMcpRequest(metadata.use, res);
             try {
               await metadata.transport.handleRequest(req, res);
             } catch (error) {
@@ -2926,6 +2934,13 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
           }
 
           // Streamable HTTP flow (initialize or existing session)
+          const openConnection = mcpSessionIdHeader
+            ? activeStreamableTransports.get(mcpSessionIdHeader)
+            : undefined;
+          // Before its body arrives, so it is not closed in the meantime.
+          if (openConnection && sameMcpPrincipal(openConnection.principal, principal)) {
+            trackMcpRequest(openConnection.use, res);
+          }
           const parsedBody = await readJsonBody(req);
 
           if (
@@ -2973,7 +2988,9 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
               return;
             }
             const { workspacePath, sessionId } = identity;
+            closeUnusedMcpConnections(activeStreamableTransports);
             const server = createExtensionDevMcpServer(workspacePath, sessionId);
+            const use = newMcpConnectionUse();
             const transport = new StreamableHTTPServerTransport({
               sessionIdGenerator: () => randomUUID(),
               onsessioninitialized: (streamableSessionId) => {
@@ -2981,6 +2998,7 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
                   transport,
                   principal,
                   workspacePath,
+                  use,
                 });
               },
             });
@@ -3000,7 +3018,8 @@ async function tryCreateExtensionDevServer(port: number): Promise<any> {
             };
 
             await server.connect(transport);
-            streamableMetadata = { transport, principal, workspacePath };
+            streamableMetadata = { transport, principal, workspacePath, use };
+            trackMcpRequest(use, res);
           }
 
           try {
