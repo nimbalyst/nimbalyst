@@ -15,6 +15,7 @@ import {
   type CalloutPosition,
 } from '../WalkthroughService';
 import { getShortcutDisplay } from '../../../shared/KeyboardShortcuts';
+import { isShortcutClaimedByTarget } from '../../hooks/useKeyboardShortcuts';
 
 /**
  * Parse basic markdown in walkthrough body text.
@@ -158,7 +159,8 @@ export function WalkthroughCallout({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        e.stopPropagation();
+        // The message box claims Escape while it can stop a reply (#2319).
+        if (!isShortcutClaimedByTarget(e.target, 'escape')) e.stopPropagation();
         onDismiss();
       }
     };

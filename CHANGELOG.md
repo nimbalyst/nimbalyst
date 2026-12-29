@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Teammates that finish at the same time are all removed from the team list, instead of some staying listed
 - Teammate, task board and todo updates no longer undo a session's phase or other details changed at the same moment
 - The sessions Kanban board remembers which columns are collapsed in each workspace.
+- Pressing Escape in the message box while a reply is running stops the reply even when a walkthrough callout is open. Previously the first press only closed the callout.
 
 ### Removed
 <!-- Removed features go here -->
