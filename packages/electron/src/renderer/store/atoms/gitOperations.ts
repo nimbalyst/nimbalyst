@@ -62,6 +62,28 @@ export function pruneGitOperationsWorkspaceState(workspacePath: string): void {
 }
 
 /**
+ * The git-state slots of one workspace, independent of the active one.
+ *
+ * Work that finishes after an await (a commit, a status refresh) writes here,
+ * so a project switch in the meantime cannot send the result to the other
+ * project's slot.
+ *
+ * Args:
+ *     workspacePath::string: The project path the slots belong to.
+ *
+ * Returns:
+ *     { status, commits, isCommitting }: The project's own status, recent
+ *         commits and commit-in-progress atoms.
+ */
+export function gitStateAtomsFor(workspacePath: string) {
+  return {
+    status: gitStatusAtomFamily(workspacePath),
+    commits: gitCommitsAtomFamily(workspacePath),
+    isCommitting: isCommittingAtomFamily(workspacePath),
+  };
+}
+
+/**
  * Git status for the active workspace. Updated by file watcher / GitRefWatcher.
  */
 export const gitStatusAtom = atom<GitStatus | null, [GitStatus | null], void>(
