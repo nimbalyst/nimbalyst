@@ -22,8 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - iOS: fixed three cases where the Thinking indicator was missing while a session was running.
 - Change tracking skips named pipes and other non-regular files in a workspace instead of waiting to read them.
 - When many files change at once, the file tree lists each affected folder once per batch.
-- Resuming a Claude session after a restart or unarchive no longer re-bills the whole conversation because of a new commit or session name.
-- Images in earlier chat messages load again after you restart Nimbalyst.
+- The git snapshot and session-naming choice from a Claude session's first turn are saved with the session and reused after a restart or unarchive.
+- Saved images in earlier chat messages can be shown after a restart without attaching something new first.
+- On macOS, looking up the `agy` command line tool skips the Antigravity editor's launcher of the same name.
+- Project sync: a newer version from another device that arrives during an unchanged local save is still written if a later message about the file cannot be decrypted.
+- Terminals at a fractional display scale, such as 125%, compare whole-pixel sizes, so an unchanged size does not trigger a full repaint on every frame.
 
 ### Removed
 <!-- Removed features go here -->
