@@ -57,6 +57,16 @@ describe('mergeWithDefaults - sessionHistoryLayout.showContextUsage', () => {
   });
 });
 
+describe('mergeWithDefaults - sessionHistoryLayout.collapsedKanbanColumns (#1855)', () => {
+  it('defaults older layouts to no collapsed columns and drops malformed values', () => {
+    const load = (sessionHistoryLayout: object) =>
+      mergeWithDefaults({ sessionHistoryLayout: sessionHistoryLayout as never }).sessionHistoryLayout.collapsedKanbanColumns;
+    expect(load({ sortOrder: 'created' })).toEqual([]);
+    expect(load({ collapsedKanbanColumns: 'backlog' })).toEqual([]);
+    expect(load({ collapsedKanbanColumns: ['backlog', 3, null] })).toEqual(['backlog']);
+  });
+});
+
 describe('mergeWithDefaults - manual order (#2028)', () => {
   it('restores Manual and the saved order after a reload, and older layouts load with no order', () => {
     const saved = mergeWithDefaults({ sessionHistoryLayout: { sortOrder: 'manual', manualOrder: ['b', 'a'] } as never });

@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tracker items shared by a teammate keep their real creation date instead of the date this computer received them
 - Teammates that finish at the same time are all removed from the team list, instead of some staying listed
 - Teammate, task board and todo updates no longer undo a session's phase or other details changed at the same moment
+- The sessions Kanban board remembers which columns are collapsed in each workspace.
 
 ### Removed
 <!-- Removed features go here -->
