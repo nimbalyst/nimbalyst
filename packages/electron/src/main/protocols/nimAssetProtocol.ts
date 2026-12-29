@@ -23,7 +23,7 @@
 import { protocol, app, net } from "electron";
 import { realpath, stat } from "fs/promises";
 import { createReadStream, realpathSync } from "fs";
-import { resolve, sep, extname } from "path";
+import { dirname, isAbsolute, relative, resolve, sep, extname } from "path";
 import { pathToFileURL } from "url";
 
 export const NIM_ASSET_SCHEME = "nim-asset";
@@ -70,6 +70,15 @@ const SERVABLE_EXTENSIONS = new Set<string>([
 ]);
 
 const allowedRoots = new Set<string>();
+// Unlike general roots, these only admit saved session images. Keep the trusted
+// temp/custom base so a redirected project or saved directory cannot grant access.
+const savedImageRoots = new Map<string, string>();
+
+export function addSavedImageRoot(workspace: string, base: string, saved: string): void {
+  if (isPathInsideNimAssetRoot(resolve(saved), resolve(workspace))) return;
+  savedImageRoots.set(normalizeNimAssetKey(saved), base);
+}
+
 /**
  * Individual files explicitly opened by the user (e.g. via `FileOpener` or a
  * `file://` link in a transcript) that may live outside an open workspace root.
@@ -168,6 +177,7 @@ export function removeNimAssetRoot(rootAbsolutePath: string): void {
  */
 export function clearNimAssetRoots(): void {
   allowedRoots.clear();
+  savedImageRoots.clear();
 }
 
 /**
@@ -478,10 +488,23 @@ export async function serveMediaWithRange(
   });
 }
 
-/**
- * Wire up the actual handler. Call once after `app.whenReady`. Adds the
- * userData/chat-attachments root automatically.
- */
+async function resolveSavedImage(decoded: string): Promise<string | null | "not-found"> {
+  if (!savedImageRoots.size || !isAbsolute(decoded) || !IMAGE_EXTENSIONS.has(extname(decoded).toLowerCase())) return null;
+  // AttachmentService writes saved/<session>/<file>. Only touch the matching drive.
+  const saved = dirname(dirname(normalizeNimAssetKey(decoded)));
+  const base = savedImageRoots.get(saved);
+  if (!base) return null;
+  const file = validateNimAssetPath(decoded, [saved]);
+  if (!file) return null;
+  try {
+    const expected = resolve(await realpath(base), relative(base, file));
+    const real = await realpath(file);
+    return normalizeNimAssetKey(real) === normalizeNimAssetKey(expected) ? real : null;
+  } catch {
+    return "not-found";
+  }
+}
+
 /**
  * Decide whether a decoded `nim-asset://` path may be served. Returns the
  * realpath to serve, `null` when forbidden, or `"not-found"` when the file
@@ -492,7 +515,7 @@ export async function resolveAuthorizedNimAssetPath(
   decoded: string,
 ): Promise<string | null | "not-found"> {
   const resolved = validateNimAssetPath(decoded, allowedRoots, allowedAssetFiles);
-  if (!resolved) return null;
+  if (!resolved) return resolveSavedImage(decoded);
 
   // realpath throws if the file does not exist.
   let real: string;
@@ -513,6 +536,7 @@ export async function resolveAuthorizedNimAssetPath(
   return null;
 }
 
+/** Wire up the handler once after `app.whenReady`. */
 export function registerNimAssetProtocolHandler(): void {
   // Auto-allow chat-attachments (the renderer's AttachmentPreview component
   // points at files under here).

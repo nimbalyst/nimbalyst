@@ -1,9 +1,17 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { resolveSavedAttachmentDirectory, resolveWorkspaceAttachmentStagingDirectory } from '../../services/attachments/attachmentStagingRoot';
+import { clearNimAssetRoots, encodeNimAssetUrl, registerNimAssetProtocolHandler } from '../../protocols/nimAssetProtocol';
 
 const mocks = vi.hoisted(() => ({
   created: [] as any[],
   startWorkspaceWatcher: vi.fn(),
+  handle: vi.fn<(scheme: string, handler: (request: Request) => Promise<Response>) => void>(),
+  fetch: vi.fn<(url: string) => Promise<Response>>(),
   backgroundInit: vi.fn(),
   startWatchingWorkspaceConfig: vi.fn(),
   recoverAfterWindowClosed: vi.fn(),
@@ -35,7 +43,9 @@ vi.mock('electron', async () => {
   }
   return {
     BrowserWindow: FakeBrowserWindow,
-    app: Object.assign(new EventEmitter(), { getAppPath: () => '/app', isPackaged: false }),
+    app: Object.assign(new EventEmitter(), { getAppPath: () => '/app', getPath: () => tmpdir(), isPackaged: false }),
+    protocol: { handle: mocks.handle },
+    net: { fetch: mocks.fetch },
     nativeImage: { createFromPath: vi.fn() },
     ipcMain: { emit: vi.fn() },
     screen: {
@@ -52,6 +62,7 @@ vi.mock('../../utils/ipcRegistry', () => ({
 }));
 vi.mock('../windowIcon', () => ({ resolveWindowIconPath: () => null }));
 vi.mock('../../utils/store', () => ({
+  getAttachmentStagingConfig: vi.fn(() => ({ mode: 'temp' })),
   getTheme: () => 'dark', saveWorkspaceWindowState: vi.fn(), getWorkspaceNavigationHistory: () => null,
   saveWorkspaceNavigationHistory: vi.fn(), getWorkspaceWindowState: mocks.getWorkspaceWindowState, getAttachedFolders: () => [],
 }));
@@ -75,7 +86,7 @@ vi.mock('../../services/analytics/AnalyticsService', () => ({ AnalyticsService: 
 vi.mock('../../services/analytics/FeatureTrackingService', () => ({ FeatureTrackingService: { getInstance: () => ({ isFirstUse: () => false }) } }));
 vi.mock('../../services/ExtensionLogService', () => ({ ExtensionLogService: { getInstance: () => ({ addRendererLog: vi.fn() }) } }));
 vi.mock('../../mcpConfigServiceRef', () => ({ getMcpConfigService: () => ({ startWatchingWorkspaceConfig: mocks.startWatchingWorkspaceConfig }) }));
-vi.mock('../../protocols/nimAssetProtocol', () => ({ addNimAssetRoot: vi.fn() }));
+vi.mock('../../utils/logger', () => ({ logger: { main: { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() } } }));
 vi.mock('../../protocols/nimPreviewProtocol', () => ({ addNimPreviewWorkspaceRoot: vi.fn() }));
 vi.mock('../../services/attachments/attachmentStagingCleanup', () => ({ scheduleAttachmentStagingCleanup: vi.fn() }));
 vi.mock('../sessionSaveOnClose', () => ({ shouldSaveSessionOnWindowClose: () => false }));
@@ -83,7 +94,7 @@ vi.mock('../windowChrome', () => ({ registerCustomTitleBarWindow: vi.fn(), regis
 vi.mock('../../mcp/httpServer', () => ({ unregisterWindow: vi.fn() }));
 
 import { bindWorkspaceToWindow, createWindow } from '../WindowManager';
-import { saveWorkspaceWindowState } from '../../utils/store';
+import { getAttachmentStagingConfig, saveWorkspaceWindowState } from '../../utils/store';
 import { getEmptyWindow, getWindowIdForWindow, onWorkspaceBoundToWindow, setWorkspaceBackgroundInit, windows, windowStates } from '../windowState';
 
 const originalEnv = process.env.NODE_ENV;
@@ -102,6 +113,10 @@ afterEach(async () => {
   // mock before the environment is torn down.
   vi.useRealTimers();
   await vi.dynamicImportSettled();
+  clearNimAssetRoots();
+  vi.unstubAllEnvs();
+  vi.mocked(getAttachmentStagingConfig).mockReset();
+  mocks.fetch.mockReset();
   process.env.NODE_ENV = originalEnv;
 });
 
@@ -168,6 +183,48 @@ describe('the empty window and bindWorkspaceToWindow', () => {
     unsubscribe();
   });
 
+  it.each(['temp', 'custom'] as const)('serves a previous %s image on window bind before any attachment IPC', async mode => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'img-')));
+    try {
+      const workspace = join(root, 'ws');
+      const temp = join(root, 'tmp');
+      const customPath = join(root, 'ext');
+      mkdirSync(workspace);
+      for (const name of ['TEMP', 'TMP', 'TMPDIR']) vi.stubEnv(name, temp);
+      vi.mocked(getAttachmentStagingConfig).mockReturnValue(mode === 'custom' ? { mode, customPath } : { mode });
+
+      // Recreate only the files that survive a restart, without priming any attachment service.
+      const staging = resolveWorkspaceAttachmentStagingDirectory(workspace);
+      expect(staging.startsWith(join(mode === 'custom' ? customPath : temp, 'nimbalyst-attachments'))).toBe(true);
+      const session = join(resolveSavedAttachmentDirectory(staging), 'session');
+      mkdirSync(session, { recursive: true });
+      const png = readFileSync(resolve(__dirname, '../../../../icon.png'));
+      const saved = join(session, 'earlier.png');
+      const control = join(workspace, 'control.png');
+      for (const file of [saved, control]) writeFileSync(file, png);
+      clearNimAssetRoots();
+      registerNimAssetProtocolHandler();
+      const [scheme, handle] = mocks.handle.mock.calls[0];
+      expect(scheme).toBe('nim-asset');
+      const window = createWindow(false, true, null, undefined, { empty: true });
+      bindWorkspaceToWindow(window, getWindowIdForWindow(window)!, workspace);
+
+      for (const file of [control, saved]) {
+        expect(readFileSync(file).equals(png)).toBe(true);
+        mocks.fetch.mockImplementationOnce(async url => {
+          const path = fileURLToPath(url);
+          if (path !== file) throw new Error('Unexpected file URL');
+          return new Response(readFileSync(path));
+        });
+        const response = await handle(new Request(encodeNimAssetUrl(file)));
+        expect(response.status).toBe(200);
+        expect(Buffer.from(await response.arrayBuffer()).equals(png)).toBe(true);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('a new project window runs the same bind steps', async () => {
     const window: any = createWindow(false, true, '/projects/beta');
     window.webContents.emit('did-finish-load');
@@ -179,11 +236,13 @@ describe('the empty window and bindWorkspaceToWindow', () => {
     expect(window.loadURL).toHaveBeenCalledTimes(1);
   });
 
-  it('tells recovery which kind of window closed', () => {
+  it('tells recovery which kind of window closed', async () => {
     const startPage: any = createWindow(false, true, null, undefined, { empty: true });
     const project: any = createWindow(false, true, '/projects/gamma');
     startPage.emit('close', { defaultPrevented: false });
     startPage.emit('closed');
+    // Let the first lazy MCP import resolve against the mock before the next close.
+    await vi.dynamicImportSettled();
     project.emit('close', { defaultPrevented: false });
     project.emit('closed');
 

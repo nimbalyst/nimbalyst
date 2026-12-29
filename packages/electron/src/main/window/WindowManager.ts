@@ -27,6 +27,7 @@ import { FeatureTrackingService } from '../services/analytics/FeatureTrackingSer
 import { ExtensionLogService } from '../services/ExtensionLogService';
 import { getMcpConfigService } from '../mcpConfigServiceRef';
 import { addNimAssetRoot } from '../protocols/nimAssetProtocol';
+import { registerProjectAttachmentAssetRoots } from '../protocols/nimAssetAttachmentRoots';
 import { addNimPreviewWorkspaceRoot } from '../protocols/nimPreviewProtocol';
 import { scheduleAttachmentStagingCleanup } from '../services/attachments/attachmentStagingCleanup';
 import { windows, windowStates, resolveDocumentServicePath, getWindowIdForWindow, notifyWorkspaceBoundToWindow, requestSessionStateSave, runWorkspaceBackgroundInit, isInstallingUpdate, shouldPromptOnClose } from './windowState';
@@ -774,6 +775,7 @@ export function bindWorkspaceToWindow(
     // happens before the renderer mounts, so the allowlist is ready when
     // image components first render.
     addNimAssetRoot(workspacePath);
+    registerProjectAttachmentAssetRoots(workspacePath);
     addNimPreviewWorkspaceRoot(workspacePath);
     scheduleAttachmentStagingCleanup(workspacePath);
 

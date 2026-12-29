@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Change tracking skips named pipes and other non-regular files in a workspace instead of waiting to read them.
 - When many files change at once, the file tree lists each affected folder once per batch.
 - Resuming a Claude session after a restart or unarchive no longer re-bills the whole conversation because of a new commit or session name.
+- Images in earlier chat messages load again after you restart Nimbalyst.
 
 ### Removed
 <!-- Removed features go here -->

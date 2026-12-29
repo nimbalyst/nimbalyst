@@ -27,7 +27,7 @@
  */
 
 import { BrowserWindow, dialog } from 'electron';
-import { basename } from 'path';
+import { basename, isAbsolute } from 'path';
 import { notifyContentModeChanged } from '../menu/menuShortcuts';
 import { existsSync, statSync } from 'fs';
 import { safeHandle } from '../utils/ipcRegistry';
@@ -49,6 +49,7 @@ import { ElectronDocumentService, setupDocumentServiceHandlers } from '../servic
 import { ElectronFileSystemService } from '../services/ElectronFileSystemService';
 import { clearWorkspaceRepoCache } from '../services/workspaceRepos';
 import { addNimAssetRoot } from '../protocols/nimAssetProtocol';
+import { registerProjectAttachmentAssetRoots } from '../protocols/nimAssetAttachmentRoots';
 import { addNimPreviewWorkspaceRoot } from '../protocols/nimPreviewProtocol';
 import { getMcpConfigService } from '../index';
 import {
@@ -94,10 +95,10 @@ function resolveDocumentServiceForEvent(event: Electron.IpcMainInvokeEvent | Ele
  * either here would tear down whatever the active path is currently using
  * (the watcher is single-active-per-window, the FS getter is a singleton).
  */
-function ensureServicesForPath(window: BrowserWindow, workspacePath: string): void {
+function ensureServicesForPath(window: BrowserWindow, workspacePath: string): boolean {
     if (!existsSync(workspacePath)) {
         logger.main.warn('[MultiProject] Refusing to register non-existent path:', workspacePath);
-        return;
+        return false;
     }
 
     addNimAssetRoot(workspacePath);
@@ -129,6 +130,7 @@ function ensureServicesForPath(window: BrowserWindow, workspacePath: string): vo
             navigationHistoryService.restoreNavigationState(windowId, navHistory);
         }
     }
+    return true;
 }
 
 /**
@@ -176,7 +178,9 @@ export function registerMultiProjectRailHandlers(): void {
         const additional = state.additionalWorkspacePaths ?? [];
         state.additionalWorkspacePaths = [...additional, workspacePath];
 
-        ensureServicesForPath(window, workspacePath);
+        if (ensureServicesForPath(window, workspacePath) && isAbsolute(workspacePath)) {
+            registerProjectAttachmentAssetRoots(workspacePath);
+        }
         addToRecentItems('workspaces', workspacePath, basename(workspacePath));
         notifyWorkspaceUsageChanged();
 
