@@ -47,7 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Windows builds that ship without update configuration check for new versions and report them, but do not try to download or install them.
 - In chat, Markdown links to file paths with spaces open the file, Windows and network paths with spaces in inline code are linked whole, and file paths can contain non-Latin letters.
 - When git times out while the app looks up a project's team, the lookup is tried again instead of recording that the project has no team.
-- Automatic CPU profiles from the database worker are saved in the app's logs folder, where the existing cleanup removes old ones.
+- Automatic CPU profiles from the SQLite worker are saved in the app's logs folder, where the existing cleanup removes old ones.
 - Opening a pull request in a worktree fetches it from the remote that matches the pull request's repository, such as `upstream` in a fork, and reports an error when no single remote matches.
 - When an agent runs a command such as `cd <worktree>; ...`, a shell operator directly after the worktree path is not taken as part of its name. (#2309)
 
