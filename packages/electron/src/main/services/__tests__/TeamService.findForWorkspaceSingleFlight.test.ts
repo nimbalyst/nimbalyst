@@ -346,6 +346,15 @@ describe('workspace org resolution without a git remote', () => {
     expect((await findTeamForWorkspace('/projects/plain-folder'))?.orgId).toBe('org-2');
   });
 
+  it('keeps a failed git lookup incomplete when the bound project was removed from its org', async () => {
+    gitRemoteMock.mockRejectedValueOnce(new Error('git timed out')).mockResolvedValue(REMOTE);
+    workspaceStates.set('/workspace/one', { localOrgBinding: { orgId: 'org-2', teamProjectId: 'tp-removed' } });
+    const find = handlers.get('team:find-for-workspace')!;
+
+    expect(await find(null, '/workspace/one')).toEqual({ success: true, team: null, complete: false });
+    expect(await find(null, '/workspace/one')).toMatchObject({ team: { orgId: 'org-1' }, complete: true });
+  });
+
   it('still reports no org for a remote-less workspace with no recorded binding', async () => {
     gitRemoteMock.mockResolvedValue(null);
 

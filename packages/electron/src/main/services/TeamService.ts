@@ -1518,7 +1518,10 @@ export async function resolveTeamForWorkspace(
         t.orgId === binding.orgId
         && (!t.membershipType || t.membershipType === 'active_member')
       ));
-      if (bound) return { team: pinBoundProject(bound, binding.teamProjectId), complete: true };
+      // A bound project that was removed from the org is a miss like any other,
+      // so it is only final when git and the directory both answered.
+      const pinned = bound ? pinBoundProject(bound, binding.teamProjectId) : null;
+      if (pinned) return { team: pinned, complete: true };
     }
 
     if (teams.length > 0) {
