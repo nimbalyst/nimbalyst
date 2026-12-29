@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - iOS: fixed three cases where the Thinking indicator was missing while a session was running.
 - Change tracking skips named pipes and other non-regular files in a workspace instead of waiting to read them.
 - When many files change at once, the file tree lists each affected folder once per batch.
+- Resuming a Claude session after a restart or unarchive no longer re-bills the whole conversation because of a new commit or session name.
 
 ### Removed
 <!-- Removed features go here -->

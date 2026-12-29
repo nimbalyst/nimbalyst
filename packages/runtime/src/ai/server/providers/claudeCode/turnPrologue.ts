@@ -200,7 +200,7 @@ export interface TurnQueryHost {
   /** 'meta-agent' selects the restricted tool set and prompt. */
   getAgentRole(sessionId?: string): Promise<'standard' | 'meta-agent'>;
   getWorkflowPreset(sessionId?: string): Promise<MetaAgentWorkflowPreset>;
-  /** Resolves and freezes the git snapshot; must be awaited before buildSystemPrompt (#1177). */
+  /** Freezes the git snapshot and the naming decision; must be awaited before buildSystemPrompt (#1177). */
   ensureGitContext(workspacePath?: string): Promise<void>;
   /** Freezes the caller directive and the saved app instructions before buildSystemPrompt. */
   ensureSessionPromptInputs(sessionId: string | undefined, isMetaAgent: boolean): Promise<void>;
@@ -306,11 +306,13 @@ export async function buildTurnQuery(
   const isMetaAgent = (await host.getAgentRole(sessionId)) === 'meta-agent';
   const workflowPreset = isMetaAgent ? await host.getWorkflowPreset(sessionId) : 'default';
   // Resolve-and-freeze the git snapshot before the (synchronous) prompt
-  // build. First turn pays the git call; every later turn reads the frozen
-  // value, which is what keeps the prompt byte-stable (#1177).
+  // build. The session's first turn pays the git call and saves the result;
+  // every later turn, also on a new provider after a restart, reuses it, which
+  // is what keeps the prompt byte-stable (#1177, #2343).
   // workspacePath is the CLI's cwd (see buildSdkOptions), so it is also the
-  // repo the suppressed CLI block would have described.
-  await host.ensureGitContext(workspacePath);
+  // repo the suppressed CLI block would have described. The meta-agent prompt
+  // states neither value.
+  if (!isMetaAgent) await host.ensureGitContext(workspacePath);
   await host.ensureSessionPromptInputs(sessionId, isMetaAgent);
   const systemPrompt = host.buildSystemPrompt(documentContext, enableAgentTeams, isMetaAgent, workflowPreset);
 

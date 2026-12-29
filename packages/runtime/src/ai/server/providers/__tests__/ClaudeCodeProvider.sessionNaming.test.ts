@@ -120,11 +120,12 @@ describe('ClaudeCodeProvider frozen git context (#1177)', () => {
 
   afterEach(() => {
     ClaudeCodeDeps.gitContextLoader = null;
+    AISessionsRepository.clearStore();
   });
 
   type GitProvider = {
     buildSystemPrompt(documentContext?: { hasBeenNamed?: boolean }): string;
-    ensureGitContext(workspacePath?: string): Promise<void>;
+    ensureGitContext(workspacePath?: string, sessionId?: string, documentContext?: { hasBeenNamed?: boolean }): Promise<void>;
   };
 
   function createProvider(sessionId: string): GitProvider {
@@ -167,6 +168,88 @@ describe('ClaudeCodeProvider frozen git context (#1177)', () => {
       const turn2 = provider.buildSystemPrompt({ hasBeenNamed: true });
 
       expect(turn1).not.toContain('Current branch');
+      expect(turn2).toBe(turn1);
+    } finally {
+      ProviderFactory.destroyProvider(sessionId, 'claude-code');
+    }
+  });
+
+  function useStore(metadata: Record<string, unknown> = {}) {
+    const store = {
+      get: vi.fn(async () => ({ metadata: { ...metadata } })),
+      updateMetadata: vi.fn(async (_id: string, update: { metadata: object }) => { Object.assign(metadata, update.metadata); }),
+    };
+    AISessionsRepository.setStore(store as never);
+    return store;
+  }
+
+  /** The prompt one turn sends, optionally from a provider made after a restart. */
+  async function turnPrompt(sessionId: string, hasBeenNamed: boolean, provider = createProvider(sessionId)): Promise<string> {
+    await provider.ensureGitContext('/tmp/workspace', sessionId, { hasBeenNamed });
+    return provider.buildSystemPrompt({ hasBeenNamed });
+  }
+
+  // #2343: an app restart gives a resumed session a new provider. By then the
+  // agent has committed and named the session, so both live values have moved.
+  it.each([
+    ['a snapshot', 'Current branch: first'],
+    ['no git context', null],
+  ])('a new provider for the same session reuses the first turn: %s', async (_label, first) => {
+    const sessionId = 'git-context-restart';
+    useStore();
+    const loader = vi.fn().mockResolvedValueOnce(first).mockResolvedValue('Current branch: moved');
+    ClaudeCodeDeps.gitContextLoader = loader;
+    try {
+      const beforeRestart = await turnPrompt(sessionId, false);
+      ProviderFactory.destroyProvider(sessionId, 'claude-code');
+      const afterRestart = await turnPrompt(sessionId, true);
+
+      expect(beforeRestart).toContain('CRITICAL: You MUST call this tool');
+      expect(afterRestart).toBe(beforeRestart);
+      expect(loader).toHaveBeenCalledTimes(1);
+    } finally {
+      ProviderFactory.destroyProvider(sessionId, 'claude-code');
+    }
+  });
+
+  it('does not replace the saved values when they cannot be read, and uses them on the retry', async () => {
+    const sessionId = 'git-context-read-failure';
+    const store = useStore({ claudePromptContext: { gitContext: 'Current branch: saved', namedOutOfBand: false } });
+    store.get.mockRejectedValueOnce(new Error('database busy'));
+    ClaudeCodeDeps.gitContextLoader = async () => 'Current branch: moved';
+    const provider = createProvider(sessionId);
+    try {
+      await expect(turnPrompt(sessionId, true, provider)).rejects.toThrow('Retry your message');
+      expect(await turnPrompt(sessionId, true, provider)).toContain('Current branch: saved');
+      expect(store.updateMetadata).not.toHaveBeenCalled();
+    } finally {
+      ProviderFactory.destroyProvider(sessionId, 'claude-code');
+    }
+  });
+
+  it('still sends the turn when the values cannot be saved', async () => {
+    const sessionId = 'git-context-write-failure';
+    useStore().updateMetadata.mockRejectedValueOnce(new Error('database busy'));
+    ClaudeCodeDeps.gitContextLoader = async () => 'Current branch: main';
+    try {
+      expect(await turnPrompt(sessionId, false)).toContain('Current branch: main');
+    } finally {
+      ProviderFactory.destroyProvider(sessionId, 'claude-code');
+    }
+  });
+
+  it('makes an overlapping second turn wait for the snapshot instead of sending none', async () => {
+    const sessionId = 'git-context-overlap';
+    useStore();
+    let release!: (context: string) => void;
+    ClaudeCodeDeps.gitContextLoader = () => new Promise((resolve) => { release = resolve; });
+    const provider = createProvider(sessionId);
+    try {
+      const turns = Promise.all([turnPrompt(sessionId, false, provider), turnPrompt(sessionId, false, provider)]);
+      await vi.waitFor(() => expect(release).toBeDefined());
+      release('Current branch: main');
+      const [turn1, turn2] = await turns;
+      expect(turn2).toContain('Current branch: main');
       expect(turn2).toBe(turn1);
     } finally {
       ProviderFactory.destroyProvider(sessionId, 'claude-code');

@@ -4,10 +4,12 @@ import { AISessionsRepository } from '../../../storage/repositories/AISessionsRe
 interface SessionPromptInputs {
   directive?: string;
   claudeInstructions?: ClaudeInstructionPreference;
+  /** What Claude Code's first turn stated in the prompt. An empty `gitContext` is a saved "none". */
+  claudePromptContext?: { gitContext: string; namedOutOfBand: boolean };
 }
 
 /**
- * Reads the session directive and its saved Claude instructions together once per session.
+ * Reads the prompt inputs saved on the session together, once per provider instance.
  *
  * The directive is part of the system prompt, which providers re-send at the
  * head of the prompt-cache prefix every turn (NIM-1988): a value that changed
@@ -49,10 +51,15 @@ export class FrozenSessionDirectives {
       inputs = Promise.resolve()
         .then(() => AISessionsRepository.get(sessionId))
         .then((session) => {
-          const value = (session?.metadata as Record<string, unknown> | undefined)?.sessionDirective;
+          const metadata = session?.metadata as Record<string, any> | undefined;
+          const value = metadata?.sessionDirective;
+          const context = metadata?.claudePromptContext;
           return {
             directive: typeof value === 'string' && value.trim() ? value : undefined,
             claudeInstructions: getSessionClaudeInstructions(session?.metadata, 'claude-code'),
+            claudePromptContext: typeof context?.gitContext === 'string' && typeof context.namedOutOfBand === 'boolean'
+              ? { gitContext: context.gitContext, namedOutOfBand: context.namedOutOfBand }
+              : undefined,
           };
         });
       this.frozen.set(sessionId, inputs);
