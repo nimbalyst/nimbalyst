@@ -13,6 +13,7 @@ import {
 } from '../../../store/atoms/pullRequests';
 import { windowModeAtom } from '../../../store/atoms/windowMode';
 import { PullRequestMode } from '../PullRequestMode';
+import { ErrorToastContainer } from '../../ErrorToast/ErrorToast';
 
 const mocks = vi.hoisted(() => ({
   createSession: vi.fn(),
@@ -264,6 +265,22 @@ describe('PullRequestMode review session action', () => {
 
     await waitFor(() => expect(store.get(windowModeAtom)).toBe('agent'));
     expect(mocks.openWorktree).toHaveBeenCalledWith('/workspace', 'nimbalyst/nimbalyst', 1408, 'github.com');
+  });
+
+  it('shows the reason when the worktree cannot be opened', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.openWorktree.mockReset().mockRejectedValue(new Error('No git remote points at nimbalyst/nimbalyst.'));
+    render(
+      <JotaiProvider store={store}>
+        <PullRequestMode workspacePath="/workspace" workspaceName="workspace" isActive />
+        <ErrorToastContainer />
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId('open-worktree'));
+
+    await screen.findByText('No git remote points at nimbalyst/nimbalyst.');
+    expect(store.get(windowModeAtom)).toBe('pr-review');
   });
 
   it('links a review session started before overlays existed when the PR shows none (NIM-7657)', async () => {

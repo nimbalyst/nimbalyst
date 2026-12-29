@@ -24,6 +24,7 @@ import {
   getPullRequestService,
   type PullRequestRow,
 } from '../../services/RendererPullRequestService';
+import { errorNotificationService } from '../../services/ErrorNotificationService';
 import { buildPrUrl } from '@nimbalyst/runtime/plugins/TrackerPlugin/prReferences';
 import { findPrOverlay, planPrReviewOverlayWrite, resolveReviewStatus } from './prOverlay';
 import {
@@ -249,6 +250,10 @@ export function usePullRequestPanel({
       setWindowMode('agent');
     } catch (err) {
       console.error('[usePullRequestPanel] Failed to open PR worktree', err);
+      errorNotificationService.showError(
+        'Could not open the pull request in a worktree',
+        err instanceof Error ? err.message : String(err),
+      );
     }
   }, [selectedPr, remote, host, workspacePath, setWindowMode, linkSessionsToPrTrackers]);
 
