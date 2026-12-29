@@ -1485,7 +1485,12 @@ export class MessageStreamingHandler {
       permissionsPath = session.worktreeProjectPath || permissionsPath;
       return true;
     };
-    const worktreeFoundAtCall = new WeakSet<object>();
+    // A worktree a command created is adopted when its result arrives, which can
+    // be after a later call or file edit moved the session. Each call is numbered
+    // so that such a result does not move it back.
+    let worktreeSequence = 0;
+    let worktreeSelectedAt = 0;
+    const shellCallSequence = new WeakMap<object, number>();
 
     // The turn is in flight from here. The tray's ambient surfaces call a
     // running session "not responding" after a silence, and a turn sitting
@@ -1888,6 +1893,7 @@ export class MessageStreamingHandler {
                 const inferredWorktreePath = this.svc.inferWorktreePathFromFilePath(workspacePath, absPath);
                 if (inferredWorktreePath) {
                   await this.svc.adoptWorktreeForSession(session, inferredWorktreePath, event);
+                  worktreeSelectedAt = ++worktreeSequence;
                   effectiveWorkspacePath = session.worktreePath || effectiveWorkspacePath;
                   permissionsPath = session.worktreeProjectPath || permissionsPath;
                   break;
@@ -2044,9 +2050,9 @@ export class MessageStreamingHandler {
                   // extraction logic applies to every provider's shell calls.
                   const { name: trackToolName, args: trackArgs } = normalizeShellToolCall(chunk.toolCall);
 
-                  if (await adoptWorktreeFromShellCall(chunk.toolCall)) {
-                    worktreeFoundAtCall.add(chunk.toolCall);
-                  }
+                  const sequence = ++worktreeSequence;
+                  shellCallSequence.set(chunk.toolCall, sequence);
+                  if (await adoptWorktreeFromShellCall(chunk.toolCall)) worktreeSelectedAt = sequence;
 
                   // Codex reuses raw item IDs (e.g. `item_0`) across turns, so we
                   // never persist them as toolUseId directly. The provider stamps
@@ -2370,22 +2376,23 @@ export class MessageStreamingHandler {
           // the Git journal, whose entry would otherwise show as running for the
           // rest of the turn and then settle as `interrupted` even when the
           // command succeeded.
-          case 'tool_result':
-            // A call that already named an existing worktree is not checked again:
-            // it may finish after a later call moved the session elsewhere.
+          case 'tool_result': {
+            // Only when neither this call nor a later one has selected a worktree.
+            const sequence = (chunk.toolCall && shellCallSequence.get(chunk.toolCall)) ?? 0;
             if (
               chunk.toolCall
               && !(chunk.toolCall as { isError?: boolean }).isError
-              && !worktreeFoundAtCall.has(chunk.toolCall)
+              && sequence > worktreeSelectedAt
             ) {
               try {
-                await adoptWorktreeFromShellCall(chunk.toolCall);
+                if (await adoptWorktreeFromShellCall(chunk.toolCall)) worktreeSelectedAt = sequence;
               } catch (adoptError) {
                 logger.ai.error('[AIService] Failed to adopt a worktree after a command finished', adoptError);
               }
             }
             await recordGitActivity(chunk.toolCall, effectiveWorkspacePath);
             break;
+          }
 
           case 'tool_error':
             if (chunk.toolError) {

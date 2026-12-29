@@ -571,6 +571,28 @@ describe("MessageStreamingHandler worktree adoption from Bash", () => {
     expect(log).toEqual(["adopted task", "tool_call handled", "adopted task-2", "tool_call handled", "tool_result handled"]);
   });
 
+  it.each([
+    ["names an existing worktree", true],
+    ["creates another worktree and finishes first", false],
+  ])("does not move to a worktree created by an earlier command when a later one %s", async (_, exists) => {
+    const later = `${worktree}-later`;
+    if (exists) fs.mkdirSync(later, { recursive: true });
+    const log = await adoptions(function* (step) {
+      const slow = bash(`mkdir -p ${worktree}`);
+      yield step("tool_call", slow);
+      const second = bash(`mkdir -p ${later}`, "call-2");
+      yield step("tool_call", second);
+      fs.mkdirSync(later, { recursive: true });
+      second.result = "done";
+      yield step("tool_result", second);
+      fs.mkdirSync(worktree, { recursive: true });
+      slow.result = "done";
+      yield step("tool_result", slow);
+    });
+    expect(log.filter((entry) => entry.startsWith("adopted"))).toEqual(["adopted task-later"]);
+    expect(log.filter((entry) => entry === "tool_result handled")).toHaveLength(2);
+  });
+
   it("finishes the turn when adoption on a result fails", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const log = await adoptions(function* (step) {
