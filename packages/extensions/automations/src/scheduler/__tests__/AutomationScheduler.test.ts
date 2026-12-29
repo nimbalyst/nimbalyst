@@ -252,16 +252,21 @@ describe('AutomationScheduler timer firing', () => {
     scheduler.dispose();
   });
 
-  it('fires a long (>24h) schedule exactly once at the true time, not early at the cap', async () => {
+  // The clock is pinned and the target is the schedule's own 09:00, as the scheduler
+  // computes it. A target of "now + 3 days" is off the schedule, so when the suite ran
+  // just before 09:00 the real 09:00 occurrence followed it and counted as a second run.
+  it.each([
+    ['mid-afternoon', new Date(2026, 11, 29, 15, 0, 0)],
+    ['just before the scheduled time', new Date(2026, 11, 29, 8, 58, 30)],
+  ])('fires a long (>24h) schedule exactly once at the true time, not early at the cap, from %s', async (_, now) => {
+    vi.setSystemTime(now);
     const path = 'nimbalyst-local/automations/weekly.md';
-    // Weekly schedule ~ up to 7 days out; guaranteed > 24h in most cases.
-    // Force a far-future target via a persisted nextRun 3 days out.
-    const nextRun = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+    const target = new Date(2027, 0, 1, 9, 0, 0);
     const fs = makeFs({
       [path]: automationFile({
         id: 'weekly',
         scheduleYaml: '    type: weekly\n    days: [mon, tue, wed, thu, fri, sat, sun]\n    time: "09:00"',
-        nextRun,
+        nextRun: target.toISOString(),
       }),
     });
     const scheduler = new AutomationScheduler(fs, makeUi());
@@ -270,13 +275,13 @@ describe('AutomationScheduler timer firing', () => {
 
     await scheduler.initialize();
 
-    // Past the 24h cap but before the true target — must NOT fire early.
-    await vi.advanceTimersByTimeAsync(25 * 60 * 60 * 1000);
+    // Past the 24h cap but before the true target: must NOT fire early.
+    await vi.advanceTimersByTimeAsync(target.getTime() - now.getTime() - 60 * 1000);
     expect(fire).not.toHaveBeenCalled();
 
-    // Advance to just past the true 3-day target — fires once at the target,
-    // proving the cap re-arm honors the absolute time rather than firing early.
-    await vi.advanceTimersByTimeAsync(47 * 60 * 60 * 1000 + 2 * 60 * 1000);
+    // Just past the target: fires once, proving the cap re-arm honors the
+    // absolute time rather than firing early.
+    await vi.advanceTimersByTimeAsync(3 * 60 * 1000);
     expect(fire).toHaveBeenCalledTimes(1);
 
     scheduler.dispose();
