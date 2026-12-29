@@ -71,7 +71,8 @@ const LOCAL_ONLY_DATA_KEYS = ['linkedSessions'] as const;
  * Normalize a payload timestamp (epoch ms number, ISO string, or Date) into
  * epoch milliseconds. Returns undefined when the value is missing or
  * unparseable so callers can fall back. Used to honor an item's authoritative
- * `updatedAt` when writing the `updated` column (NIM-1559).
+ * `updatedAt` when writing the `updated` column (NIM-1559), and its
+ * `createdAt` when a remote item is first written.
  */
 function toEpochMs(value: unknown): number | undefined {
   if (value == null) return undefined;
@@ -455,7 +456,7 @@ export class TrackerPGLiteStore implements TrackerPersistence {
         $6, $7, $8, $9,
         'synced', $10, $11, NULL,
         $12, $13, $14, $15::jsonb,
-        NOW(), to_timestamp($16 / 1000.0), NOW()
+        to_timestamp($17 / 1000.0), to_timestamp($16 / 1000.0), NOW()
       )
       ON CONFLICT (id) DO UPDATE SET
         type = EXCLUDED.type,
@@ -497,6 +498,9 @@ export class TrackerPGLiteStore implements TrackerPersistence {
         // than advancing `updated` to the receive time. `last_indexed` still
         // reflects local receive time.
         envelope.updatedAt ?? Date.now(),
+        // Same for `created`: the sender's creation time, not the receive
+        // time. Only a first insert writes it; ON CONFLICT leaves it alone.
+        toEpochMs(payload.system?.createdAt) ?? Date.now(),
       ],
     );
   }
