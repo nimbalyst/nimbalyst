@@ -183,7 +183,8 @@ object WikiFormat {
     private val LINK = Regex(
         """(!?)\[((?:[^\[\]\\\n]|\\.)*)\]\([ \t]*(<[^<>\n]*>|[^\s()<>]*(?:\([^\s()]*\)[^\s()<>]*)*)(?:[ \t]+"((?:[^"\\\n]|\\.)*)")?[ \t]*\)"""
     )
-    private val INLINE_CODE = Regex("""(`+)[^`\n][\s\S]*?\1""")
+    /** A code span may wrap lines but, as in CommonMark, never crosses a blank line. */
+    private val INLINE_CODE = Regex("""(`+)[^`\n](?:(?!\r?\n[ \t]*\r?\n)[\s\S])*?\1""")
     private val FENCE = Regex("^ {0,3}(`{3,}|~{3,})")
     private val ID_TITLE = Regex("^id=([A-Za-z0-9_-]+)$")
     private val SCHEME = Regex("^[a-z][a-z0-9+.-]*:", RegexOption.IGNORE_CASE)

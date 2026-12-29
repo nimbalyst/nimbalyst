@@ -38,7 +38,8 @@ function excludedRanges(body: string): Array<[number, number]> {
   }
   if (open) ranges.push([open.start, body.length]);
   let match: RegExpExecArray | null;
-  const inline = /(`+)[^`\n][\s\S]*?\1/g;
+  // A code span may wrap lines but, as in CommonMark, never crosses a blank line.
+  const inline = /(`+)[^`\n](?:(?!\r?\n[ \t]*\r?\n)[\s\S])*?\1/g;
   while ((match = inline.exec(body))) {
     const at = match.index;
     if (!ranges.some(([s, e]) => at >= s && at < e)) ranges.push([at, at + match[0].length]);

@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The desktop sidebar clears a session's waiting-for-input badge after you answer or cancel a form, and keeps it while another form in that session is open.
 - Merging or approving a pull request reports success when GitHub accepted the action but the follow-up refresh failed.
 - Switching projects during a commit keeps the git panel's commit status with the project the commit was started in.
+- A stray backtick in a wiki page does not hide page links in later paragraphs from renames and moves.
 
 ### Removed
 <!-- Removed features go here -->
