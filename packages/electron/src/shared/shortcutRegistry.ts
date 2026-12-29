@@ -14,6 +14,7 @@
  * an open dialog or menu, tracker-local keys and the terminal's own keys.
  */
 
+import { shortcutKey } from '@nimbalyst/runtime/utils/shortcutKey';
 import { KeyboardShortcuts } from './KeyboardShortcuts';
 
 type Table = typeof KeyboardShortcuts;
@@ -220,16 +221,17 @@ function matchesKey(event: ShortcutKeyEvent, token: string, physicalKey: boolean
   // matched the way the dictation chord always was.
   if (token === '`') return event.code === 'Backquote';
   if (token === 'Space') return event.code === 'Space';
+  const key = shortcutKey(event);
   if (/^[A-Za-z]$/.test(token)) {
     const letter = token.toLowerCase();
-    if (event.key?.toLowerCase() === letter) return true;
+    if (key?.toLowerCase() === letter) return true;
     // Option rewrites the character on macOS (Option+M is "µ"), so for a
     // chord that includes Alt the letter is matched on the physical key as
     // well. Where Alt is only tolerated, the character is still required, as
     // the old handlers required it (Cmd+Option+O typing "ø" never opened).
     return (physicalKey || (wantAlt && event.altKey)) && event.code === `Key${letter.toUpperCase()}`;
   }
-  return event.key === token;
+  return key === token;
 }
 
 /**

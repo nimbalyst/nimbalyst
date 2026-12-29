@@ -6,6 +6,7 @@ import {
 } from '../KeyboardShortcuts';
 import {
   SHORTCUT_IDS,
+  getShortcutChord,
   getShortcutAccelerator,
   isShortcutConfigurable,
   matchesShortcut,
@@ -270,5 +271,64 @@ describe('registry entries keep the inputs their old handlers accepted', () => {
 
   it('Close Project in the rail takes a lower-case w with Shift', () => {
     expect(matchesShortcut(press({ key: 'w', code: 'KeyW', metaKey: true, shiftKey: true }), 'window.closeRailProject', { isMac: true })).toBe(true);
+  });
+});
+
+describe('non-Latin and remapped layouts', () => {
+  const US = 'abcdefghijklmnopqrstuvwxyz';
+  const RUSSIAN = 'фисвуапршолдьтщзйкыегмцчня';
+  const press = (over: Partial<ShortcutKeyEvent>): ShortcutKeyEvent => ({
+    key: '', code: '', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...over,
+  });
+  const letterPress = (letters: string, index: number, over: Partial<ShortcutKeyEvent>): ShortcutKeyEvent => press({
+    key: over.shiftKey ? letters[index].toUpperCase() : letters[index],
+    code: `Key${US[index].toUpperCase()}`,
+    ...over,
+  });
+  const letterIds = SHORTCUT_IDS.filter(id => /^[A-Z]$/.test(getShortcutChord(id).split('+').pop()!));
+
+  it.each(letterIds)('%s matches on a Russian layout', (id) => {
+    const tokens = getShortcutChord(id).split('+');
+    const index = US.indexOf(tokens.pop()!.toLowerCase());
+    const modifiers = {
+      ctrlKey: true,
+      shiftKey: tokens.includes('Shift'),
+      altKey: tokens.includes('Alt') || tokens.includes('Option'),
+    };
+    expect(matchesShortcut(letterPress(US, index, modifiers), id, { isMac: false })).toBe(true);
+    expect(matchesShortcut(letterPress(RUSSIAN, index, modifiers), id, { isMac: false })).toBe(true);
+    expect(matchesShortcut(letterPress(RUSSIAN, index, modifiers), id, { isMac: false, disabled: [id] }))
+      .toBe(!isShortcutConfigurable(id, false));
+  });
+
+  it('answers the same as on a US layout for every letter key', () => {
+    for (const id of SHORTCUT_IDS) {
+      for (let index = 0; index < US.length; index++) {
+        for (const shiftKey of [false, true]) {
+          for (const ctrlKey of [false, true]) {
+            const us = matchesShortcut(letterPress(US, index, { shiftKey, ctrlKey }), id, { isMac: false });
+            const russian = matchesShortcut(letterPress(RUSSIAN, index, { shiftKey, ctrlKey }), id, { isMac: false });
+            expect(russian, `${id} on ${US[index]}, ctrl=${ctrlKey}, shift=${shiftKey}`).toBe(us);
+          }
+        }
+      }
+    }
+  });
+
+  it('follows the letter, not its position, on Latin layouts', () => {
+    const matches = (key: string, code: string, id: Parameters<typeof matchesShortcut>[1], shiftKey = false) =>
+      matchesShortcut(press({ key, code, ctrlKey: true, shiftKey }), id, { isMac: false });
+    // Dvorak: B is on the N key, and the B key types X.
+    expect(matches('b', 'KeyN', 'view.toggleSidebar')).toBe(true);
+    expect(matches('x', 'KeyB', 'view.toggleSidebar')).toBe(false);
+    // Bépo: the W key types É.
+    expect(matches('É', 'KeyW', 'window.closeRailProject', true)).toBe(false);
+  });
+
+  it('leaves AltGr characters alone', () => {
+    // Chromium drops both Ctrl and Alt from an event whose AltGr types a character.
+    expect(matchesShortcut(press({ key: '“', code: 'KeyK' }), 'view.agentMode', { isMac: false })).toBe(false);
+    // With no AltGr character on the key both stay set.
+    expect(matchesShortcut(press({ key: 'л', code: 'KeyK', ctrlKey: true, altKey: true }), 'view.agentMode', { isMac: false })).toBe(false);
   });
 });

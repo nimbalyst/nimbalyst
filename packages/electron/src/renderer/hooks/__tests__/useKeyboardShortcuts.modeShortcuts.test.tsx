@@ -365,3 +365,47 @@ describe('a shortcut turned off in the Keyboard Shortcuts dialog', () => {
     }
   });
 });
+
+describe('on a Russian layout', () => {
+  const turnOff = (ids: string[]) => store.set(settingAtom('keyboard.disabledShortcuts'), ids);
+
+  it.each([
+    ['е', 'KeyT', 'tracker'],
+    ['в', 'KeyD', 'collab'],
+    ['л', 'KeyK', 'agent'],
+  ])('switches modes with %s on %s', (key, code, mode) => {
+    render(<Harness activeMode="files" />);
+    pressAppModifier(key, { code });
+    expect(setActiveMode).toHaveBeenCalledTimes(1);
+    expect(setActiveMode).toHaveBeenCalledWith(mode);
+  });
+
+  it('toggles the left pane with the B key, unless it is turned off', () => {
+    render(<Harness activeMode="files" />);
+    pressAppModifier('и', { code: 'KeyB' });
+    expect(toggleActiveLeftPane).toHaveBeenCalledTimes(1);
+    turnOff(['view.toggleSidebar']);
+    try {
+      pressAppModifier('и', { code: 'KeyB' });
+      expect(toggleActiveLeftPane).toHaveBeenCalledTimes(1);
+    } finally {
+      turnOff([]);
+    }
+  });
+
+  it('leaves the B key to a rich-text editor, where it is bold', () => {
+    const { container } = render(
+      <>
+        <Harness activeMode="files" />
+        <div contentEditable suppressContentEditableWarning><span>text</span></div>
+      </>,
+    );
+    const isMac = navigator.platform.startsWith('Mac');
+    const event = new KeyboardEvent('keydown', {
+      key: 'и', code: 'KeyB', metaKey: isMac, ctrlKey: !isMac, bubbles: true, cancelable: true,
+    });
+    container.querySelector('span')!.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(toggleActiveLeftPane).not.toHaveBeenCalled();
+  });
+});

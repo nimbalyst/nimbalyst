@@ -1,3 +1,4 @@
+import { shortcutKey } from "../utils/shortcutKey";
 import {
   CANVAS_COMMANDS,
   getCommand,
@@ -52,7 +53,7 @@ export function resolveCanvasKey(
   if (event.key === "Escape") return "escape";
   if (ctx.activeCardId || event.altKey) return null;
   const mod = event.metaKey || event.ctrlKey;
-  const key = event.key.toLowerCase();
+  const key = shortcutKey(event).toLowerCase();
   let id: CanvasCommandId | null = null;
   if (mod) {
     if (key === "g") id = event.shiftKey ? "ungroup" : "group";
