@@ -7,7 +7,8 @@
  * button appear.
  *
  * Covered: gutter button -> pr-review mode -> PR #42 row -> detail panel
- * (Conversation) -> "Open in Worktree" action present.
+ * (Conversation) -> "Open in Worktree" action present, and the message it
+ * shows when the pull request cannot be fetched.
  *
  * NOT covered here: actually creating the worktree (needs a fetchable origin
  * with a pull/N/head ref); the handler logic is exercised separately.
@@ -122,5 +123,25 @@ test.describe('PR review golden path', () => {
       };
     });
     expect(colors.operator).toBe(colors.theme);
+  });
+
+  test('says why a pull request cannot be opened in a worktree, without git output', async () => {
+    const open = page.locator('[data-testid="pr-open-in-worktree"]');
+
+    // The panel read the list from origin; it now points at another repository.
+    git(workspaceDir, 'remote set-url origin https://github.com/nimbalyst/other.git');
+    await open.click();
+    await expect(page.getByText('Git remote "origin" no longer points at nimbalyst/test.')).toBeVisible({
+      timeout: TEST_TIMEOUTS.TAB_SWITCH,
+    });
+
+    // Same repository, but the fetch fails and git quotes the URL.
+    git(workspaceDir, 'remote set-url origin "https://example.invalid/nimbalyst/test.git?access_token=SYNTHETIC_MARKER"');
+    await open.click();
+    await expect(page.getByText('Could not open this pull request in a worktree. Check your git remote connection')).toBeVisible({
+      timeout: TEST_TIMEOUTS.EDITOR_LOAD,
+    });
+    await expect(page.locator('body')).not.toContainText('SYNTHETIC_MARKER');
+    expect(execSync('git branch --list "pr-*"', { cwd: workspaceDir, encoding: 'utf8' })).toBe('');
   });
 });
