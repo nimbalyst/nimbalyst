@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   pollNow: vi.fn(),
   getOrCreateOverlay: vi.fn(),
   findReviewSessions: vi.fn(),
+  openWorktree: vi.fn(),
   emptyTrackerContext: { items: [], primary: null, sessions: [] as Array<{ id: string }> },
   trackerContextByPr: new Map<
     number,
@@ -48,6 +49,7 @@ vi.mock('../../../services/RendererPullRequestService', () => ({
     pollNow: mocks.pollNow,
     getOrCreateOverlay: mocks.getOrCreateOverlay,
     findReviewSessions: mocks.findReviewSessions,
+    openWorktree: mocks.openWorktree,
   }),
 }));
 
@@ -105,8 +107,10 @@ vi.mock('../PullRequestDetail', () => ({
   PullRequestDetail: ({
     onStartReviewSession,
     onOpenSession,
+    onOpenInWorktree,
   }: {
     onStartReviewSession: () => void;
+    onOpenInWorktree?: () => void;
     onOpenSession?: (sessionId: string) => void;
   }) => (
     <>
@@ -115,6 +119,9 @@ vi.mock('../PullRequestDetail', () => ({
       </button>
       <button data-testid="open-linked-session" onClick={() => onOpenSession?.('session-linked')}>
         Open linked
+      </button>
+      <button data-testid="open-worktree" onClick={onOpenInWorktree}>
+        Open in Worktree
       </button>
     </>
   ),
@@ -243,6 +250,20 @@ describe('PullRequestMode review session action', () => {
     expect(
       screen.getByTestId('mock-chat-sidebar').getAttribute('data-collapsed'),
     ).toBe('false');
+  });
+
+  it('asks for a worktree from the host the panel selected', async () => {
+    mocks.openWorktree.mockReset().mockResolvedValue({ id: 'wt-1' });
+    render(
+      <JotaiProvider store={store}>
+        <PullRequestMode workspacePath="/workspace" workspaceName="workspace" isActive />
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId('open-worktree'));
+
+    await waitFor(() => expect(store.get(windowModeAtom)).toBe('agent'));
+    expect(mocks.openWorktree).toHaveBeenCalledWith('/workspace', 'nimbalyst/nimbalyst', 1408, 'github.com');
   });
 
   it('links a review session started before overlays existed when the PR shows none (NIM-7657)', async () => {

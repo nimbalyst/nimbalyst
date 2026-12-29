@@ -575,6 +575,7 @@ export function registerPullRequestHandlers(): void {
       workspacePath: string,
       remote: string,
       number: number,
+      host?: string,
     ): Promise<IPCResponse<Worktree>> => {
       if (!workspacePath || !remote || !number) {
         return { success: false, error: 'workspacePath, remote, number required' };
@@ -599,7 +600,7 @@ export function registerPullRequestHandlers(): void {
         const branchName = await gitOperationLock.withLock(
           workspacePath,
           'pr-fetch',
-          () => fetchPullRequestHead(workspacePath, remote, number),
+          () => fetchPullRequestHead(workspacePath, remote, number, host),
         );
 
         // Create the worktree on a branch based off the fetched PR head, then

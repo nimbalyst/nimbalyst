@@ -1947,6 +1947,7 @@ interface ElectronAPI {
     workspacePath: string,
     remote: string,
     number: number,
+    host: string,
   ) => Promise<{
     success: boolean;
     error?: string;

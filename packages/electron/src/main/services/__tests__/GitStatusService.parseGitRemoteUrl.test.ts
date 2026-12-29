@@ -132,6 +132,17 @@ describe('remoteNameForRepo', () => {
     expect(() => remoteNameForRepo(mirrored, 'maintainer/project')).toThrow(/different hosts.*origin.*upstream/);
   });
 
+  it('uses the selected host to choose between an SSH alias and the canonical remote', () => {
+    const aliased = [
+      { name: 'origin', refs: { fetch: 'git@github-work:o/r.git' } },
+      { name: 'upstream', refs: { fetch: 'https://github.com/o/r.git' } },
+    ];
+    expect(remoteNameForRepo(aliased, 'o/r', 'github.com')).toBe('upstream');
+    expect(remoteNameForRepo(aliased, 'o/r', 'github-work')).toBe('origin');
+    expect(() => remoteNameForRepo(aliased, 'o/r', 'ghe.example.com')).toThrow(/different hosts/);
+    expect(() => remoteNameForRepo(aliased, 'someone/else', 'github.com')).toThrow('No git remote points at someone/else');
+  });
+
   it('accepts two remotes for the same repository on one host', () => {
     const duplicated = [
       { name: 'ssh', refs: { fetch: 'git@GitHub.com:maintainer/project.git' } },
@@ -183,6 +194,17 @@ describe('fetchPullRequestHead', () => {
 
     expect(await fetchPullRequestHead(workspace, 'contributor/project', 7)).toBe('pr-7-2');
     expect(git(workspace, 'log', '-1', '--format=%s', 'pr-7-2')).toBe('fork pr');
+    expect(git(workspace, 'log', '-1', '--format=%s', 'pr-7')).toBe('upstream pr');
+  });
+
+  it('fetches from the selected remote when an SSH alias has the same owner/repo', async () => {
+    const workspace = forkWorkspace();
+    remoteListing.value = [
+      { name: 'origin', refs: { fetch: 'git@github-work:maintainer/project.git', push: '' } },
+      { name: 'upstream', refs: { fetch: 'https://github.com/maintainer/project.git', push: '' } },
+    ];
+
+    expect(await fetchPullRequestHead(workspace, 'maintainer/project', 7, 'github.com')).toBe('pr-7');
     expect(git(workspace, 'log', '-1', '--format=%s', 'pr-7')).toBe('upstream pr');
   });
 

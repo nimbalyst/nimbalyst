@@ -1371,16 +1371,20 @@ export function parseGitRemoteUrl(url: string): { remote: string; host: string }
  *     remotes::Array<{ name: string; refs: { fetch: string } }>: Remotes as
  *         simple-git `getRemotes(true)` returns them.
  *     repo::string: The `owner/repo` slug, compared without regard to case.
+ *     host::string: The host of the remote the caller selected, as
+ *         `parseGitHubRemote` returns it. It decides between remotes that have
+ *         the same slug on different hosts, such as an SSH alias.
  *
  * Returns:
  *     string: The matching remote name.
  *
  * Throws when no remote matches, or when the slug matches on more than one
- * host: a guess could name a different repository.
+ * host and `host` is none of them: a guess could name a different repository.
  */
 export function remoteNameForRepo(
   remotes: Array<{ name: string; refs: { fetch: string } }>,
   repo: string,
+  host?: string,
 ): string {
   const wanted = repo.toLowerCase();
   const matches = remotes.flatMap(({ name, refs }) => {
@@ -1390,8 +1394,10 @@ export function remoteNameForRepo(
   if (matches.length === 0) {
     throw new Error(`No git remote points at ${repo}. Add a remote for it and try again.`);
   }
-  if (matches.some(({ host }) => host !== matches[0].host)) {
-    const names = matches.map(({ name, host }) => `${name} (${host})`).join(', ');
+  const selected = matches.find((match) => match.host === host?.toLowerCase());
+  if (selected) return selected.name;
+  if (matches.some((match) => match.host !== matches[0].host)) {
+    const names = matches.map((match) => `${match.name} (${match.host})`).join(', ');
     throw new Error(`Git remotes on different hosts point at ${repo}: ${names}. Cannot tell which one has the pull request.`);
   }
   return matches[0].name;

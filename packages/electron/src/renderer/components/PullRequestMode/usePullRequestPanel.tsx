@@ -44,6 +44,8 @@ interface PullRequestPanelOptions {
   workspacePath: string;
   /** The workspace's GitHub remote, or null when it has none. */
   remote: string | null;
+  /** The host of that remote, null along with it. */
+  host: string | null;
   /** Whether the GitHub panel itself is the active content mode. */
   isActive: boolean;
   /** Whether the PR list is the one currently showing in the panel. */
@@ -54,6 +56,7 @@ interface PullRequestPanelOptions {
 export function usePullRequestPanel({
   workspacePath,
   remote,
+  host,
   isActive,
   isVisible,
   chatRef,
@@ -226,12 +229,13 @@ export function usePullRequestPanel({
   // merged), then jump to Agent mode with that worktree selected so the dev
   // can work the branch with an agent.
   const handleOpenInWorktree = useCallback(async () => {
-    if (!selectedPr || !remote) return;
+    if (!selectedPr || !remote || !host) return;
     try {
       const worktree = await getPullRequestService().openWorktree(
         workspacePath,
         remote,
         selectedPr.number,
+        host,
       );
       // Reuse the worktree's existing session or spawn one, then select it —
       // selecting by worktree id alone leaves the agent view empty because the
@@ -246,7 +250,7 @@ export function usePullRequestPanel({
     } catch (err) {
       console.error('[usePullRequestPanel] Failed to open PR worktree', err);
     }
-  }, [selectedPr, remote, workspacePath, setWindowMode, linkSessionsToPrTrackers]);
+  }, [selectedPr, remote, host, workspacePath, setWindowMode, linkSessionsToPrTrackers]);
 
   return {
     sidebar: (

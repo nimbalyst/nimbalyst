@@ -219,8 +219,9 @@ export class RendererPullRequestService {
     workspaceId: string,
     remote: string,
     number: number,
+    host: string,
   ): Promise<{ id: string; name: string; path: string; branch: string }> {
-    const res = await requireApi().prOpenWorktree(workspaceId, remote, number);
+    const res = await requireApi().prOpenWorktree(workspaceId, remote, number, host);
     return unwrap(res, 'pr:open-worktree');
   }
 

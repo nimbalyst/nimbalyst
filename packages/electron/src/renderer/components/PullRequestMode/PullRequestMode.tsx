@@ -59,8 +59,8 @@ export const PullRequestMode = forwardRef<PullRequestModeRef, PullRequestModePro
   const prList = useAtomValue(prListAtom);
   const issueList = useAtomValue(githubIssueListAtom);
 
-  const remoteForWorkspace =
-    remote && remote.workspacePath === workspacePath ? remote.remote : null;
+  const remoteInfo = remote && remote.workspacePath === workspacePath ? remote : null;
+  const remoteForWorkspace = remoteInfo?.remote ?? null;
   const chatRef = useRef<GithubPanelChatHandle>(null);
   const activeList = layout.activeGithubList;
 
@@ -74,6 +74,7 @@ export const PullRequestMode = forwardRef<PullRequestModeRef, PullRequestModePro
   const prSlots = usePullRequestPanel({
     workspacePath,
     remote: remoteForWorkspace,
+    host: remoteInfo?.host ?? null,
     isActive,
     isVisible: activeList === 'prs',
     chatRef,

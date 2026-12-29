@@ -12,11 +12,17 @@ import { remoteNameForRepo } from './GitStatusService';
  *     workspacePath::string: The repository to fetch into.
  *     repo::string: The pull request's `owner/repo` slug.
  *     number::number: The pull request number.
+ *     host::string: The host of the remote selected in the pull request panel.
  *
  * Returns:
  *     Promise<string>: The new branch name, `pr-<number>` or `pr-<number>-<n>`.
  */
-export async function fetchPullRequestHead(workspacePath: string, repo: string, number: number): Promise<string> {
+export async function fetchPullRequestHead(
+  workspacePath: string,
+  repo: string,
+  number: number,
+  host?: string,
+): Promise<string> {
   const git = createGit(workspacePath);
   const local = await git.branchLocal();
   let candidate = `pr-${number}`;
@@ -25,7 +31,7 @@ export async function fetchPullRequestHead(workspacePath: string, repo: string, 
     candidate = `pr-${number}-${suffix}`;
     suffix += 1;
   }
-  const remoteName = remoteNameForRepo(await git.getRemotes(true), repo);
+  const remoteName = remoteNameForRepo(await git.getRemotes(true), repo, host);
   await git.fetch(remoteName, `pull/${number}/head:${candidate}`);
   return candidate;
 }

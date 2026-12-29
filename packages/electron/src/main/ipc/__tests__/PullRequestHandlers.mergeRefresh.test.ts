@@ -6,7 +6,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { handlers, service, sent, applyPrMergeToTrackers } = vi.hoisted(() => ({
+const { handlers, service, sent, applyPrMergeToTrackers, fetchPullRequestHead } = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => any>(),
   service: {
     mergePullRequest: vi.fn(),
@@ -15,6 +15,7 @@ const { handlers, service, sent, applyPrMergeToTrackers } = vi.hoisted(() => ({
   },
   sent: [] as Array<{ channel: string; payload: unknown }>,
   applyPrMergeToTrackers: vi.fn(async () => undefined),
+  fetchPullRequestHead: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -48,14 +49,16 @@ vi.mock('../../services/GithubServices', () => ({
 vi.mock('../../services/PrTrackerLifecycle', () => ({ applyPrMergeToTrackers }));
 vi.mock('../../services/GitStatusService', () => ({ GitStatusService: class {} }));
 vi.mock('../../services/GitWorktreeService', () => ({ GitWorktreeService: class {} }));
-vi.mock('../../database/initialize', () => ({ getDatabase: vi.fn() }));
+vi.mock('../../database/initialize', () => ({ getDatabase: () => ({}) }));
 vi.mock('../../file/GitRefWatcher', () => ({ gitRefWatcher: {} }));
-vi.mock('../../services/GitOperationLock', () => ({ gitOperationLock: {} }));
+vi.mock('../../services/GitOperationLock', () => ({
+  gitOperationLock: { withLock: (_path: string, _name: string, run: () => unknown) => run() },
+}));
+vi.mock('../../services/pullRequestHeadFetch', () => ({ fetchPullRequestHead }));
 vi.mock('../../services/GhCliDetector', () => ({ ghCliDetector: {} }));
 vi.mock('../../services/GithubPrOverlayService', () => ({ getGithubPrOverlayService: vi.fn() }));
 vi.mock('../../services/prReviewSessionRecovery', () => ({ findPrReviewSessionIds: vi.fn() }));
-vi.mock('../../services/WorktreeStore', () => ({ createWorktreeStore: vi.fn() }));
-vi.mock('../../services/gitClient', () => ({ createGit: vi.fn() }));
+vi.mock('../../services/WorktreeStore', () => ({ createWorktreeStore: () => ({ findByPullRequest: async () => null }) }));
 vi.mock('../../utils/store', () => ({
   getEffectiveGhAccount: vi.fn(),
   getPrReviewDefaultGhAccount: vi.fn(),
@@ -101,5 +104,18 @@ describe('pull request actions whose follow-up refresh fails', () => {
 
     expect(result).toMatchObject({ success: false });
     expect(service.getPullRequest).not.toHaveBeenCalled();
+  });
+});
+
+describe('pr:open-worktree', () => {
+  it('fetches from the host the panel selected and returns the reason when that is refused', async () => {
+    handlers.clear();
+    registerPullRequestHandlers();
+    fetchPullRequestHead.mockRejectedValue(new Error('No git remote points at o/r.'));
+
+    const result = await handlers.get('pr:open-worktree')!({}, '/ws', 'o/r', 7, 'github.com');
+
+    expect(fetchPullRequestHead).toHaveBeenCalledWith('/ws', 'o/r', 7, 'github.com');
+    expect(result).toEqual({ success: false, error: 'No git remote points at o/r.' });
   });
 });
