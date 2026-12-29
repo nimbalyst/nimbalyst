@@ -23,12 +23,28 @@ import { launchElectronApp, createTempWorkspace, TEST_TIMEOUTS } from '../helper
 import { dismissAPIKeyDialog, waitForWorkspaceReady } from '../utils/testHelpers';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
+import {
+  assertGitSandbox,
+  FIXTURE_IDENTITY_ARGS,
+  gitSandboxEnv,
+  sandboxProcessGitEnv,
+} from '../../src/main/services/testSupport/gitTestSandbox';
 
 const MOCK_GH = path.resolve(__dirname, '../_fixtures/mock-gh/mock-gh.mjs');
 
-function git(cwd: string, args: string): void {
-  execSync(`git ${args}`, { cwd, stdio: 'pipe' });
+/** Runs git in the scratch workspace, refusing if git resolves to any other repository. */
+function git(repo: string, ...args: string[]): string {
+  assertGitSandbox(repo);
+  return execFileSync('git', args, { cwd: repo, env: gitSandboxEnv(), encoding: 'utf8', stdio: 'pipe' });
+}
+
+/** The GIT_* variables for the app: no global or system configuration, no discovery above the temp folder. */
+function sandboxGitVariables(): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(gitSandboxEnv()).filter((entry): entry is [string, string] =>
+      entry[0].startsWith('GIT_') && entry[1] !== undefined),
+  );
 }
 
 test.describe('PR review golden path', () => {
@@ -37,21 +53,39 @@ test.describe('PR review golden path', () => {
   let electronApp: ElectronApplication;
   let page: Page;
   let workspaceDir: string;
+  // Git writes a trace into this folder if it can see the global configuration
+  // or an inherited GIT_* variable set below. It stays empty when every git
+  // process of the spec and of the app is isolated from the developer's own.
+  let gitTraceDir: string;
+  let restoreGitEnv: (() => void) | undefined;
+  const { XDG_CONFIG_HOME: savedXdg, GIT_TRACE2_EVENT: savedTrace } = process.env;
 
   test.beforeAll(async () => {
+    gitTraceDir = await createTempWorkspace();
+    const xdgConfig = path.join(gitTraceDir, 'xdg');
+    await fs.mkdir(path.join(xdgConfig, 'git'), { recursive: true });
+    await fs.writeFile(
+      path.join(xdgConfig, 'git', 'config'),
+      `[trace2]\n\tnormalTarget = ${JSON.stringify(path.join(gitTraceDir, 'global-config.trace'))}\n`,
+      'utf8',
+    );
+    process.env.XDG_CONFIG_HOME = xdgConfig;
+    process.env.GIT_TRACE2_EVENT = path.join(gitTraceDir, 'inherited-env.trace');
+    // The launcher passes process.env on to the app, so the inherited GIT_*
+    // variables have to be gone from there too.
+    restoreGitEnv = sandboxProcessGitEnv();
+
     workspaceDir = await createTempWorkspace();
-    git(workspaceDir, 'init');
-    git(workspaceDir, 'config user.email "test@example.com"');
-    git(workspaceDir, 'config user.name "Test User"');
+    execFileSync('git', ['init', '--quiet', workspaceDir], { env: gitSandboxEnv(), stdio: 'pipe' });
     // The github.com origin is what gates the PR-review gutter button.
-    git(workspaceDir, 'remote add origin git@github.com:nimbalyst/test.git');
+    git(workspaceDir, 'remote', 'add', 'origin', 'git@github.com:nimbalyst/test.git');
     await fs.writeFile(path.join(workspaceDir, 'README.md'), '# Test\n', 'utf8');
-    git(workspaceDir, 'add .');
-    git(workspaceDir, 'commit -m "init"');
+    git(workspaceDir, 'add', '.');
+    git(workspaceDir, ...FIXTURE_IDENTITY_ARGS, 'commit', '-m', 'init');
 
     electronApp = await launchElectronApp({
       workspace: workspaceDir,
-      env: { NIMBALYST_GH_PATH: MOCK_GH },
+      env: { NIMBALYST_GH_PATH: MOCK_GH, ...sandboxGitVariables() },
     });
     page = await electronApp.firstWindow();
     await page.waitForLoadState('domcontentloaded');
@@ -61,7 +95,13 @@ test.describe('PR review golden path', () => {
 
   test.afterAll(async () => {
     if (electronApp) await electronApp.close();
+    restoreGitEnv?.();
+    for (const [key, value] of [['XDG_CONFIG_HOME', savedXdg], ['GIT_TRACE2_EVENT', savedTrace]] as const) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     if (workspaceDir) await fs.rm(workspaceDir, { recursive: true, force: true });
+    if (gitTraceDir) await fs.rm(gitTraceDir, { recursive: true, force: true });
   });
 
   test('shows the PR-review gutter button and opens the mode', async () => {
@@ -129,19 +169,20 @@ test.describe('PR review golden path', () => {
     const open = page.locator('[data-testid="pr-open-in-worktree"]');
 
     // The panel read the list from origin; it now points at another repository.
-    git(workspaceDir, 'remote set-url origin https://github.com/nimbalyst/other.git');
+    git(workspaceDir, 'remote', 'set-url', 'origin', 'https://github.com/nimbalyst/other.git');
     await open.click();
     await expect(page.getByText('Git remote "origin" no longer points at nimbalyst/test.')).toBeVisible({
       timeout: TEST_TIMEOUTS.TAB_SWITCH,
     });
 
     // Same repository, but the fetch fails and git quotes the URL.
-    git(workspaceDir, 'remote set-url origin "https://example.invalid/nimbalyst/test.git?access_token=SYNTHETIC_MARKER"');
+    git(workspaceDir, 'remote', 'set-url', 'origin', 'https://example.invalid/nimbalyst/test.git?access_token=SYNTHETIC_MARKER');
     await open.click();
     await expect(page.getByText('Could not open this pull request in a worktree. Check your git remote connection')).toBeVisible({
       timeout: TEST_TIMEOUTS.EDITOR_LOAD,
     });
     await expect(page.locator('body')).not.toContainText('SYNTHETIC_MARKER');
-    expect(execSync('git branch --list "pr-*"', { cwd: workspaceDir, encoding: 'utf8' })).toBe('');
+    expect(git(workspaceDir, 'branch', '--list', 'pr-*')).toBe('');
+    expect(await fs.readdir(gitTraceDir)).toEqual(['xdg']);
   });
 });
