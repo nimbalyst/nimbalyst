@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   getOrCreateOverlay: vi.fn(),
   findReviewSessions: vi.fn(),
   openWorktree: vi.fn(),
+  openWorktreeSession: vi.fn(),
   emptyTrackerContext: { items: [], primary: null, sessions: [] as Array<{ id: string }> },
   trackerContextByPr: new Map<
     number,
@@ -39,7 +40,7 @@ vi.mock('@nimbalyst/runtime', () => ({
 
 vi.mock('../../../store/actions/sessionHistoryActions', () => ({
   dispatchCreateNewSession: mocks.createSession,
-  dispatchOpenWorktreeSession: vi.fn(),
+  dispatchOpenWorktreeSession: mocks.openWorktreeSession,
 }));
 
 vi.mock('../../../services/RendererPullRequestService', () => ({
@@ -253,7 +254,13 @@ describe('PullRequestMode review session action', () => {
     ).toBe('false');
   });
 
-  it('asks for a worktree from the host the panel selected', async () => {
+  it('asks for a worktree from the git remote the panel selected', async () => {
+    store.set(prRemoteAtom, {
+      workspacePath: '/workspace',
+      remote: 'nimbalyst/nimbalyst',
+      host: 'github.com',
+      remoteName: 'upstream',
+    });
     mocks.openWorktree.mockReset().mockResolvedValue({ id: 'wt-1' });
     render(
       <JotaiProvider store={store}>
@@ -264,7 +271,21 @@ describe('PullRequestMode review session action', () => {
     fireEvent.click(screen.getByTestId('open-worktree'));
 
     await waitFor(() => expect(store.get(windowModeAtom)).toBe('agent'));
-    expect(mocks.openWorktree).toHaveBeenCalledWith('/workspace', 'nimbalyst/nimbalyst', 1408, 'github.com');
+    expect(mocks.openWorktree).toHaveBeenCalledWith('/workspace', 'nimbalyst/nimbalyst', 1408, 'upstream');
+  });
+
+  it('still asks for a worktree when the remote name is unknown', async () => {
+    mocks.openWorktree.mockReset().mockResolvedValue({ id: 'wt-1' });
+    render(
+      <JotaiProvider store={store}>
+        <PullRequestMode workspacePath="/workspace" workspaceName="workspace" isActive />
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId('open-worktree'));
+
+    await waitFor(() => expect(store.get(windowModeAtom)).toBe('agent'));
+    expect(mocks.openWorktree).toHaveBeenCalledWith('/workspace', 'nimbalyst/nimbalyst', 1408, undefined);
   });
 
   it('shows the reason when the worktree cannot be opened', async () => {
@@ -280,6 +301,26 @@ describe('PullRequestMode review session action', () => {
     fireEvent.click(screen.getByTestId('open-worktree'));
 
     await screen.findByText('No git remote points at nimbalyst/nimbalyst.');
+    expect(store.get(windowModeAtom)).toBe('pr-review');
+  });
+
+  it('shows a fixed message when the session for the worktree cannot be opened', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.openWorktree.mockReset().mockResolvedValue({ id: 'wt-1' });
+    mocks.openWorktreeSession.mockRejectedValueOnce(
+      new Error('https://example.invalid/o/r.git?access_token=SYNTHETIC_CREDENTIAL_MARKER'),
+    );
+    render(
+      <JotaiProvider store={store}>
+        <PullRequestMode workspacePath="/workspace" workspaceName="workspace" isActive />
+        <ErrorToastContainer />
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId('open-worktree'));
+
+    await screen.findByText('The worktree is ready, but its session could not be opened. Check the logs for details.');
+    expect(document.body.textContent).not.toMatch(/SYNTHETIC_CREDENTIAL_MARKER|example\.invalid/);
     expect(store.get(windowModeAtom)).toBe('pr-review');
   });
 

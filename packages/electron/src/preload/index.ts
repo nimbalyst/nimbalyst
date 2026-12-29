@@ -1701,8 +1701,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('pr:poll-now', workspacePath),
   prFocus: (workspacePath: string, focused: boolean) =>
     ipcRenderer.send('pr:focus', { workspacePath, focused }),
-  prOpenWorktree: (workspacePath: string, remote: string, number: number, host: string) =>
-    ipcRenderer.invoke('pr:open-worktree', workspacePath, remote, number, host),
+  prOpenWorktree: (workspacePath: string, remote: string, number: number, remoteName?: string) =>
+    ipcRenderer.invoke('pr:open-worktree', workspacePath, remote, number, remoteName),
 
   // PR review panel — per-project gh account selection (issue #307)
   prGhAccounts: () => ipcRenderer.invoke('pr:gh-accounts'),

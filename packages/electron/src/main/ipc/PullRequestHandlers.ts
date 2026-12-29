@@ -24,7 +24,7 @@ import {
   type ReviewThreadsResult,
 } from '../services/GhApiService';
 import { computePrPermissions, type PrPermissions } from '../services/prPermissions';
-import { GitStatusService } from '../services/GitStatusService';
+import { GitStatusService, PullRequestRemoteError } from '../services/GitStatusService';
 import { GitWorktreeService } from '../services/GitWorktreeService';
 import { fetchPullRequestHead } from '../services/pullRequestHeadFetch';
 import { createWorktreeStore, type Worktree } from '../services/WorktreeStore';
@@ -57,6 +57,7 @@ import type {
   PullRequestCommitRow,
   PullRequestCheckRow,
 } from '../services/PullRequestsStore';
+import { redactRemoteAddresses } from '../../shared/orgProjectWalk';
 import { errorResponse, ghErrorResponse, type IPCResponse } from './githubIpcErrors';
 
 const logger = log.scope('PullRequestHandlers');
@@ -218,7 +219,7 @@ export function registerPullRequestHandlers(): void {
     async (
       _event,
       workspacePath: string,
-    ): Promise<IPCResponse<{ remote: string; host: string } | null>> => {
+    ): Promise<IPCResponse<{ remote: string; host: string; remoteName: string } | null>> => {
       if (!workspacePath) {
         return { success: false, error: 'workspacePath required' };
       }
@@ -575,7 +576,7 @@ export function registerPullRequestHandlers(): void {
       workspacePath: string,
       remote: string,
       number: number,
-      host?: string,
+      remoteName?: string,
     ): Promise<IPCResponse<Worktree>> => {
       if (!workspacePath || !remote || !number) {
         return { success: false, error: 'workspacePath, remote, number required' };
@@ -600,7 +601,7 @@ export function registerPullRequestHandlers(): void {
         const branchName = await gitOperationLock.withLock(
           workspacePath,
           'pr-fetch',
-          () => fetchPullRequestHead(workspacePath, remote, number, host),
+          () => fetchPullRequestHead(workspacePath, remote, number, remoteName),
         );
 
         // Create the worktree on a branch based off the fetched PR head, then
@@ -628,8 +629,19 @@ export function registerPullRequestHandlers(): void {
         const linked = await worktreeStore.get(worktree.id);
         return { success: true, data: linked ?? worktree };
       } catch (error: unknown) {
-        logger.error('pr:open-worktree failed', { remote, number, error });
-        return errorResponse(error);
+        logger.error('pr:open-worktree failed', {
+          remote,
+          number,
+          error: redactRemoteAddresses(error instanceof Error ? error.message : String(error)),
+        });
+        // The panel shows this text. Git quotes remote URLs, which can carry
+        // credentials, so only the refusal written for the user is passed on.
+        return {
+          success: false,
+          error: error instanceof PullRequestRemoteError
+            ? error.message
+            : 'Could not open this pull request in a worktree. Check your git remote connection and logs for details.',
+        };
       }
     },
   );

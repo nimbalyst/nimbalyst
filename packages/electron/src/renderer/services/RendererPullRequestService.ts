@@ -37,7 +37,7 @@ export type ReviewThreadsResult = MainReviewThreadsResult;
 /** What the user may do on a PR, per `gh` access control. */
 export type PullRequestPermissions = MainPrPermissions;
 
-type PrRemote = { remote: string; host: string };
+type PrRemote = { remote: string; host: string; remoteName: string };
 
 function requireApi(): NonNullable<typeof window.electronAPI> {
   if (!window.electronAPI) {
@@ -214,14 +214,17 @@ export class RendererPullRequestService {
     return requireApi().onPrListUpdated(callback);
   }
 
-  /** Create (or reuse) a worktree bound to a PR and return it. */
+  /**
+   * Create (or reuse) a worktree bound to a PR and return it. A failure's
+   * message is written for the user by the main process and safe to show.
+   */
   async openWorktree(
     workspaceId: string,
     remote: string,
     number: number,
-    host: string,
+    remoteName?: string,
   ): Promise<{ id: string; name: string; path: string; branch: string }> {
-    const res = await requireApi().prOpenWorktree(workspaceId, remote, number, host);
+    const res = await requireApi().prOpenWorktree(workspaceId, remote, number, remoteName);
     return unwrap(res, 'pr:open-worktree');
   }
 

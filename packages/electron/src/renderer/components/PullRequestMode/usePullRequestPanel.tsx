@@ -45,8 +45,8 @@ interface PullRequestPanelOptions {
   workspacePath: string;
   /** The workspace's GitHub remote, or null when it has none. */
   remote: string | null;
-  /** The host of that remote, null along with it. */
-  host: string | null;
+  /** The git remote it was read from, or null when that is not known. */
+  remoteName: string | null;
   /** Whether the GitHub panel itself is the active content mode. */
   isActive: boolean;
   /** Whether the PR list is the one currently showing in the panel. */
@@ -57,7 +57,7 @@ interface PullRequestPanelOptions {
 export function usePullRequestPanel({
   workspacePath,
   remote,
-  host,
+  remoteName,
   isActive,
   isVisible,
   chatRef,
@@ -230,14 +230,24 @@ export function usePullRequestPanel({
   // merged), then jump to Agent mode with that worktree selected so the dev
   // can work the branch with an agent.
   const handleOpenInWorktree = useCallback(async () => {
-    if (!selectedPr || !remote || !host) return;
+    if (!selectedPr || !remote) return;
+    let worktree;
     try {
-      const worktree = await getPullRequestService().openWorktree(
+      worktree = await getPullRequestService().openWorktree(
         workspacePath,
         remote,
         selectedPr.number,
-        host,
+        remoteName ?? undefined,
       );
+    } catch (err) {
+      console.error('[usePullRequestPanel] Failed to open PR worktree', err);
+      errorNotificationService.showError(
+        'Could not open the pull request in a worktree',
+        err instanceof Error ? err.message : String(err),
+      );
+      return;
+    }
+    try {
       // Reuse the worktree's existing session or spawn one, then select it —
       // selecting by worktree id alone leaves the agent view empty because the
       // selection id must be a session id.
@@ -249,13 +259,13 @@ export function usePullRequestPanel({
       }
       setWindowMode('agent');
     } catch (err) {
-      console.error('[usePullRequestPanel] Failed to open PR worktree', err);
+      console.error('[usePullRequestPanel] Failed to open a session for the PR worktree', err);
       errorNotificationService.showError(
         'Could not open the pull request in a worktree',
-        err instanceof Error ? err.message : String(err),
+        'The worktree is ready, but its session could not be opened. Check the logs for details.',
       );
     }
-  }, [selectedPr, remote, host, workspacePath, setWindowMode, linkSessionsToPrTrackers]);
+  }, [selectedPr, remote, remoteName, workspacePath, setWindowMode, linkSessionsToPrTrackers]);
 
   return {
     sidebar: (

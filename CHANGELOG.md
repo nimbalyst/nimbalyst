@@ -48,7 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In chat, Markdown links to file paths with spaces open the file, Windows and network paths with spaces in inline code are linked whole, and file paths can contain non-Latin letters.
 - When git times out while the app looks up a project's team, the lookup is tried again instead of recording that the project has no team.
 - Automatic CPU profiles from the SQLite worker are saved in the app's logs folder, where the existing cleanup removes old ones.
-- Opening a pull request in a worktree fetches it from the remote that matches the pull request's repository, such as `upstream` in a fork, and reports an error when no single remote matches.
+- Opening a pull request in a worktree fetches it from the git remote the pull request list was read from, such as `upstream` in a fork, and shows a message when that remote is gone, points at another repository, or the worktree cannot be opened.
 - A session follows the worktree named in an agent's command when exactly one existing worktree folder matches it, so a shell operator directly after the path, as in `cd <worktree>; ...`, is not taken as part of the name. (#2309)
 
 ### Removed

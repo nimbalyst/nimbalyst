@@ -26,7 +26,7 @@ vi.mock('../gitClient', async (importOriginal) => {
     },
   };
 });
-import { GitStatusService, parseGitRemoteUrl, remoteNameForRepo } from '../GitStatusService';
+import { GitStatusService, parseGitRemoteUrl, PullRequestRemoteError, remoteNameForRepo } from '../GitStatusService';
 import { createGit } from '../gitClient';
 import { fetchPullRequestHead } from '../pullRequestHeadFetch';
 
@@ -109,6 +109,8 @@ describe('parseGitRemoteUrl', () => {
 });
 
 describe('remoteNameForRepo', () => {
+  const listing = (urls: Record<string, string>) =>
+    Object.entries(urls).map(([name, fetch]) => ({ name, refs: { fetch } }));
   const remotes = [
     { name: 'origin', refs: { fetch: 'git@github.com:contributor/project.git', push: '' } },
     { name: 'upstream', refs: { fetch: 'https://github.com/Maintainer/project.git', push: '' } },
@@ -122,25 +124,42 @@ describe('remoteNameForRepo', () => {
   it('rejects a repository that no remote points at, even with an origin', () => {
     expect(() => remoteNameForRepo(remotes, 'someone/else')).toThrow('No git remote points at someone/else');
     expect(() => remoteNameForRepo([], 'maintainer/project')).toThrow('No git remote points at maintainer/project');
+    expect(() => remoteNameForRepo([], 'maintainer/project')).toThrow(PullRequestRemoteError);
   });
 
-  it('rejects the same owner/repo on two hosts, naming the remotes', () => {
+  it('rejects the same owner/repo on two hosts when no remote was selected, naming the remotes', () => {
     const mirrored = [
       { name: 'origin', refs: { fetch: 'git@ghe.example.com:maintainer/project.git' } },
       ...remotes.slice(1),
     ];
-    expect(() => remoteNameForRepo(mirrored, 'maintainer/project')).toThrow(/different hosts.*origin.*upstream/);
+    expect(() => remoteNameForRepo(mirrored, 'maintainer/project')).toThrow(
+      new PullRequestRemoteError(
+        'Multiple git remotes on different hosts point at maintainer/project: origin, upstream. Cannot tell which one has the pull request.',
+      ),
+    );
   });
 
-  it('uses the selected host to choose between an SSH alias and the canonical remote', () => {
-    const aliased = [
-      { name: 'origin', refs: { fetch: 'git@github-work:o/r.git' } },
-      { name: 'upstream', refs: { fetch: 'https://github.com/o/r.git' } },
-    ];
-    expect(remoteNameForRepo(aliased, 'o/r', 'github.com')).toBe('upstream');
-    expect(remoteNameForRepo(aliased, 'o/r', 'github-work')).toBe('origin');
-    expect(() => remoteNameForRepo(aliased, 'o/r', 'ghe.example.com')).toThrow(/different hosts/);
-    expect(() => remoteNameForRepo(aliased, 'someone/else', 'github.com')).toThrow('No git remote points at someone/else');
+  it.each([
+    ['a fork\'s upstream', { origin: 'git@github.com:contributor/project.git', upstream: 'https://github.com/O/R.git' }, 'upstream'],
+    ['the canonical remote next to an SSH alias', { origin: 'git@github-work:o/r.git', upstream: 'https://github.com/o/r.git' }, 'upstream'],
+    ['the SSH alias itself', { origin: 'git@github-work:o/r.git', upstream: 'https://github.com/o/r.git' }, 'origin'],
+    ['origin next to the alternate SSH host', { alt: 'ssh://git@ssh.github.com:443/o/r', origin: 'https://github.com/o/r' }, 'origin'],
+    ['the second remote on one host', { origin: 'https://github.com/o/r', upstream: 'git@github.com:o/r' }, 'upstream'],
+    ['a remote whose URL changed to an SSH alias', { upstream: 'git@github-work:o/r' }, 'upstream'],
+  ])('uses the selected remote: %s', (_, urls, selected) => {
+    expect(remoteNameForRepo(listing(urls), 'o/r', selected)).toBe(selected);
+  });
+
+  it.each([
+    ['one other host remains', { enterprise: 'https://ghe.example.com/o/r' }],
+    ['two remotes on another host remain', { ghe1: 'https://ghe.example.com/o/r', ghe2: 'git@ghe.example.com:o/r' }],
+    ['it points at another repository', { upstream: 'https://github.com/other/repo', origin: 'https://github.com/o/r' }],
+    ['it was renamed', { base: 'https://github.com/o/r' }],
+    ['no remotes remain', {}],
+  ])('rejects a selected remote that no longer matches: %s', (_, urls) => {
+    expect(() => remoteNameForRepo(listing(urls), 'o/r', 'upstream')).toThrow(
+      new PullRequestRemoteError('Git remote "upstream" no longer points at o/r. Check your git remotes and try again.'),
+    );
   });
 
   it('accepts two remotes for the same repository on one host', () => {
@@ -204,8 +223,20 @@ describe('fetchPullRequestHead', () => {
       { name: 'upstream', refs: { fetch: 'https://github.com/maintainer/project.git', push: '' } },
     ];
 
-    expect(await fetchPullRequestHead(workspace, 'maintainer/project', 7, 'github.com')).toBe('pr-7');
+    expect(await fetchPullRequestHead(workspace, 'maintainer/project', 7, 'upstream')).toBe('pr-7');
     expect(git(workspace, 'log', '-1', '--format=%s', 'pr-7')).toBe('upstream pr');
+  });
+
+  it.each([
+    ['gone', { origin: 'https://ghe.example.com/maintainer/project.git' }],
+    ['gone, with two remotes on another host', { origin: 'https://ghe.example.com/maintainer/project.git', mirror: 'git@ghe.example.com:maintainer/project.git' }],
+    ['repointed', { origin: 'https://github.com/maintainer/project.git', upstream: 'https://github.com/other/repo.git' }],
+  ])('fetches nothing when the selected remote is %s, though another remote has the same owner/repo', async (_, urls) => {
+    const workspace = forkWorkspace();
+    remoteListing.value = Object.entries(urls).map(([name, fetch]) => ({ name, refs: { fetch, push: '' } }));
+
+    await expect(fetchPullRequestHead(workspace, 'maintainer/project', 7, 'upstream')).rejects.toThrow(PullRequestRemoteError);
+    expect(git(workspace, 'branch', '--list')).toBe('');
   });
 
   it('fetches nothing when no remote matches, though origin has a pull request with that number', async () => {
@@ -229,7 +260,23 @@ describe('GitStatusService.parseGitHubRemote', () => {
     await expect(new GitStatusService().parseGitHubRemote(repo)).resolves.toEqual({
       host: 'github.com',
       remote: 'maintainer/project',
+      remoteName: 'upstream',
     });
+  });
+
+  it.each([
+    ['an SSH alias', 'git@github-work:o/r.git', 'https://github.com/o/r.git', 'upstream'],
+    ['a second remote on the same host', 'https://github.com/o/r', 'git@github.com:o/r', 'upstream'],
+    ['the alternate SSH host', 'https://github.com/o/r', 'ssh://git@ssh.github.com:443/o/r', null],
+  ])('names a remote that a pull request is then fetched from, next to %s', async (_, origin, upstream, base) => {
+    const repo = createRepository();
+    git(repo, 'remote', 'add', 'origin', origin);
+    git(repo, 'remote', 'add', 'upstream', upstream);
+    if (base) git(repo, 'config', `remote.${base}.gh-resolved`, 'base');
+
+    const detected = await new GitStatusService().parseGitHubRemote(repo);
+    expect(detected?.remoteName).toBe(base ?? 'origin');
+    expect(remoteNameForRepo(await createGit(repo).getRemotes(true), 'o/r', detected?.remoteName)).toBe(base ?? 'origin');
   });
 
   it('falls back to the current branch tracking remote', async () => {
@@ -242,6 +289,7 @@ describe('GitStatusService.parseGitHubRemote', () => {
     await expect(new GitStatusService().parseGitHubRemote(repo)).resolves.toEqual({
       host: 'github.com',
       remote: 'maintainer/project',
+      remoteName: 'upstream',
     });
   });
 
@@ -252,6 +300,7 @@ describe('GitStatusService.parseGitHubRemote', () => {
     await expect(new GitStatusService().parseGitHubRemote(repo)).resolves.toEqual({
       host: 'github.com',
       remote: 'contributor/project',
+      remoteName: 'origin',
     });
   });
 });

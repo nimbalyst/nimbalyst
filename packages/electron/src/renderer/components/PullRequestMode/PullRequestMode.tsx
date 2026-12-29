@@ -74,7 +74,7 @@ export const PullRequestMode = forwardRef<PullRequestModeRef, PullRequestModePro
   const prSlots = usePullRequestPanel({
     workspacePath,
     remote: remoteForWorkspace,
-    host: remoteInfo?.host ?? null,
+    remoteName: remoteInfo?.remoteName ?? null,
     isActive,
     isVisible: activeList === 'prs',
     chatRef,

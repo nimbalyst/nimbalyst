@@ -4,9 +4,9 @@
  * that follows only refreshes the local cache, so its failure must not turn a
  * done merge or approval into an error the user sees.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { handlers, service, sent, applyPrMergeToTrackers, fetchPullRequestHead } = vi.hoisted(() => ({
+const { handlers, service, sent, applyPrMergeToTrackers, fetchPullRequestHead, createWorktree, logError } = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => any>(),
   service: {
     mergePullRequest: vi.fn(),
@@ -16,6 +16,8 @@ const { handlers, service, sent, applyPrMergeToTrackers, fetchPullRequestHead } 
   sent: [] as Array<{ channel: string; payload: unknown }>,
   applyPrMergeToTrackers: vi.fn(async () => undefined),
   fetchPullRequestHead: vi.fn(),
+  createWorktree: vi.fn(),
+  logError: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -25,7 +27,7 @@ vi.mock('electron', () => ({
   app: { getPath: () => '/tmp', on: vi.fn() },
 }));
 vi.mock('electron-log/main', () => {
-  const scoped = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), log: vi.fn() });
+  const scoped = () => ({ info: vi.fn(), warn: vi.fn(), error: logError, debug: vi.fn(), log: vi.fn() });
   return {
     default: {
       ...scoped(),
@@ -47,8 +49,7 @@ vi.mock('../../services/GithubServices', () => ({
   stopGithubPollScheduler: vi.fn(),
 }));
 vi.mock('../../services/PrTrackerLifecycle', () => ({ applyPrMergeToTrackers }));
-vi.mock('../../services/GitStatusService', () => ({ GitStatusService: class {} }));
-vi.mock('../../services/GitWorktreeService', () => ({ GitWorktreeService: class {} }));
+vi.mock('../../services/GitWorktreeService', () => ({ GitWorktreeService: class { createWorktree = createWorktree; } }));
 vi.mock('../../database/initialize', () => ({ getDatabase: () => ({}) }));
 vi.mock('../../file/GitRefWatcher', () => ({ gitRefWatcher: {} }));
 vi.mock('../../services/GitOperationLock', () => ({
@@ -68,6 +69,8 @@ vi.mock('../../utils/store', () => ({
 }));
 
 import { registerPullRequestHandlers } from '../PullRequestHandlers';
+import { PullRequestRemoteError } from '../../services/GitStatusService';
+import { RendererPullRequestService } from '../../../renderer/services/RendererPullRequestService';
 
 describe('pull request actions whose follow-up refresh fails', () => {
   beforeEach(() => {
@@ -108,14 +111,47 @@ describe('pull request actions whose follow-up refresh fails', () => {
 });
 
 describe('pr:open-worktree', () => {
-  it('fetches from the host the panel selected and returns the reason when that is refused', async () => {
+  const SAFE_SUMMARY = 'Could not open this pull request in a worktree. Check your git remote connection and logs for details.';
+  const open = () => handlers.get('pr:open-worktree')!({}, '/ws', 'o/r', 7, 'upstream');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
     handlers.clear();
     registerPullRequestHandlers();
-    fetchPullRequestHead.mockRejectedValue(new Error('No git remote points at o/r.'));
+    fetchPullRequestHead.mockResolvedValue('pr-7');
+  });
+  afterEach(() => vi.unstubAllGlobals());
 
-    const result = await handlers.get('pr:open-worktree')!({}, '/ws', 'o/r', 7, 'github.com');
+  it('fetches from the remote the panel selected and returns the reason when that is refused', async () => {
+    const refusal = 'Git remote "upstream" no longer points at o/r. Check your git remotes and try again.';
+    fetchPullRequestHead.mockRejectedValue(new PullRequestRemoteError(refusal));
 
-    expect(fetchPullRequestHead).toHaveBeenCalledWith('/ws', 'o/r', 7, 'github.com');
-    expect(result).toEqual({ success: false, error: 'No git remote points at o/r.' });
+    expect(await open()).toEqual({ success: false, error: refusal });
+    expect(fetchPullRequestHead).toHaveBeenCalledWith('/ws', 'o/r', 7, 'upstream');
+  });
+
+  it.each([
+    ['a token in the query', 'https://example.invalid/o/r.git?access_token=SYNTHETIC_CREDENTIAL_MARKER'],
+    ['a password', 'https://user:SYNTHETIC_CREDENTIAL_MARKER@example.invalid/o/r.git'],
+  ])('keeps a remote address with %s out of the response and the log', async (_, url) => {
+    fetchPullRequestHead.mockRejectedValue(new Error(`fatal: unable to access '${url}': 403`));
+
+    expect(await open()).toEqual({ success: false, error: SAFE_SUMMARY });
+    // The panel's toast shows the message this service throws.
+    vi.stubGlobal('window', { electronAPI: {
+      prOpenWorktree: (...args: unknown[]) => handlers.get('pr:open-worktree')!({}, ...args),
+    } });
+    await expect(new RendererPullRequestService().openWorktree('/ws', 'o/r', 7, 'upstream')).rejects.toThrow(new Error(SAFE_SUMMARY));
+    expect(fetchPullRequestHead).toHaveBeenLastCalledWith('/ws', 'o/r', 7, 'upstream');
+    const logged = JSON.stringify(logError.mock.calls);
+    expect(logged).toContain('fatal: unable to access');
+    expect(logged).not.toMatch(/SYNTHETIC_CREDENTIAL_MARKER|example\.invalid/);
+  });
+
+  it('does not return the message of a failure after the fetch', async () => {
+    createWorktree.mockRejectedValue(new Error('internal detail'));
+
+    expect(await open()).toEqual({ success: false, error: SAFE_SUMMARY });
+    expect(createWorktree).toHaveBeenCalledOnce();
   });
 });

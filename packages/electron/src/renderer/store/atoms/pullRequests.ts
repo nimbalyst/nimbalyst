@@ -30,6 +30,8 @@ export interface PrRemoteInfo {
   workspacePath: string;
   remote: string;
   host: string;
+  /** The git remote it was read from, such as `origin` or `upstream`. */
+  remoteName?: string;
 }
 
 export const prRemoteAtom = atom<PrRemoteInfo | null>(null);

@@ -1208,7 +1208,8 @@ export class GitStatusService {
   }
 
   /**
-   * Resolve the workspace's preferred GitHub remote into an `owner/repo` tuple plus host.
+   * Resolve the workspace's preferred GitHub remote into an `owner/repo` tuple plus host
+   * and the name of the git remote it came from.
    *
    * Used by the PR review panel to decide whether to show the
    * "Pull Requests" gutter button and to drive `gh api` requests. Supports
@@ -1221,7 +1222,7 @@ export class GitStatusService {
    * Returns null when no candidate exists, when git is unavailable, or when
    * none of the candidate URLs can be parsed.
    */
-  async parseGitHubRemote(workspacePath: string): Promise<{ remote: string; host: string } | null> {
+  async parseGitHubRemote(workspacePath: string): Promise<{ remote: string; host: string; remoteName: string } | null> {
     if (!workspacePath) {
       return null;
     }
@@ -1235,7 +1236,7 @@ export class GitStatusService {
     for (const remoteName of await getPreferredRemoteNames(workspacePath)) {
       const remoteUrl = await runGitText(workspacePath, ['remote', 'get-url', '--', remoteName]);
       const parsed = remoteUrl ? parseGitRemoteUrl(remoteUrl) : null;
-      if (parsed) return parsed;
+      if (parsed) return { ...parsed, remoteName };
     }
 
     return null;
@@ -1365,40 +1366,59 @@ export function parseGitRemoteUrl(url: string): { remote: string; host: string }
 }
 
 /**
- * The name of the git remote whose URL points at an `owner/repo` slug.
+ * A pull request cannot be fetched because no single git remote is known to
+ * hold it. The message is shown to the user, so it is built only from the
+ * `owner/repo` slug and remote names, never from a URL or git's own output.
+ */
+export class PullRequestRemoteError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PullRequestRemoteError';
+  }
+}
+
+/**
+ * The name of the git remote to fetch an `owner/repo` pull request from.
  *
  * Args:
  *     remotes::Array<{ name: string; refs: { fetch: string } }>: Remotes as
  *         simple-git `getRemotes(true)` returns them.
  *     repo::string: The `owner/repo` slug, compared without regard to case.
- *     host::string: The host of the remote the caller selected, as
- *         `parseGitHubRemote` returns it. It decides between remotes that have
- *         the same slug on different hosts, such as an SSH alias.
+ *     selectedRemoteName::string: The remote the caller selected, as
+ *         `parseGitHubRemote` returns it. Only that remote is accepted, and
+ *         only while it still points at `repo`.
  *
  * Returns:
  *     string: The matching remote name.
  *
- * Throws when no remote matches, or when the slug matches on more than one
- * host and `host` is none of them: a guess could name a different repository.
+ * Throws PullRequestRemoteError when the selected remote is gone or points
+ * elsewhere. Without a selection, throws when no remote matches or when the
+ * matches are on different hosts: a guess could name a different repository.
  */
 export function remoteNameForRepo(
   remotes: Array<{ name: string; refs: { fetch: string } }>,
   repo: string,
-  host?: string,
+  selectedRemoteName?: string,
 ): string {
   const wanted = repo.toLowerCase();
   const matches = remotes.flatMap(({ name, refs }) => {
     const parsed = parseGitRemoteUrl(refs.fetch);
     return parsed?.remote.toLowerCase() === wanted ? [{ name, host: parsed.host.toLowerCase() }] : [];
   });
-  if (matches.length === 0) {
-    throw new Error(`No git remote points at ${repo}. Add a remote for it and try again.`);
+  if (selectedRemoteName) {
+    if (matches.some((match) => match.name === selectedRemoteName)) return selectedRemoteName;
+    throw new PullRequestRemoteError(
+      `Git remote "${selectedRemoteName}" no longer points at ${repo}. Check your git remotes and try again.`,
+    );
   }
-  const selected = matches.find((match) => match.host === host?.toLowerCase());
-  if (selected) return selected.name;
+  if (matches.length === 0) {
+    throw new PullRequestRemoteError(`No git remote points at ${repo}. Add a remote for it and try again.`);
+  }
   if (matches.some((match) => match.host !== matches[0].host)) {
-    const names = matches.map((match) => `${match.name} (${match.host})`).join(', ');
-    throw new Error(`Git remotes on different hosts point at ${repo}: ${names}. Cannot tell which one has the pull request.`);
+    const names = matches.map((match) => match.name).join(', ');
+    throw new PullRequestRemoteError(
+      `Multiple git remotes on different hosts point at ${repo}: ${names}. Cannot tell which one has the pull request.`,
+    );
   }
   return matches[0].name;
 }

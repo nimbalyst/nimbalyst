@@ -1813,7 +1813,7 @@ interface ElectronAPI {
   prDetectRemote: (workspacePath: string) => Promise<{
     success: boolean;
     error?: string;
-    data?: { remote: string; host: string } | null;
+    data?: { remote: string; host: string; remoteName: string } | null;
   }>;
   prList: (
     workspaceId: string,
@@ -1947,7 +1947,7 @@ interface ElectronAPI {
     workspacePath: string,
     remote: string,
     number: number,
-    host: string,
+    remoteName?: string,
   ) => Promise<{
     success: boolean;
     error?: string;
