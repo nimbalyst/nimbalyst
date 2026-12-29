@@ -1363,3 +1363,23 @@ export function parseGitRemoteUrl(url: string): { remote: string; host: string }
     return null;
   }
 }
+
+/**
+ * The name of the git remote whose URL points at an `owner/repo` slug.
+ *
+ * Args:
+ *     remotes::Array<{ name: string; refs: { fetch: string } }>: Remotes as
+ *         simple-git `getRemotes(true)` returns them.
+ *     repo::string: The `owner/repo` slug, compared without regard to case.
+ *
+ * Returns:
+ *     string: The matching remote name, or `'origin'` when none matches.
+ */
+export function remoteNameForRepo(
+  remotes: Array<{ name: string; refs: { fetch: string } }>,
+  repo: string,
+): string {
+  const wanted = repo.toLowerCase();
+  const match = remotes.find((r) => parseGitRemoteUrl(r.refs.fetch)?.remote.toLowerCase() === wanted);
+  return match?.name ?? 'origin';
+}
