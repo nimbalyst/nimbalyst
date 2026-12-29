@@ -7,7 +7,7 @@ vi.mock('../../../../../storage/repositories/AISessionsRepository', () => ({
   AISessionsRepository: { updateMetadata, get },
 }));
 
-import { persistCurrentTasks } from '../sessionMetadataWrites';
+import { persistCurrentTaskList, persistCurrentTasks, persistCurrentTodos } from '../sessionMetadataWrites';
 import { applySystemTaskChunk, FINISHED_TASK_RETENTION, type TrackedSystemTask } from '../systemTaskChunks';
 
 function runBashTask(tasks: Map<string, TrackedSystemTask>, id: string) {
@@ -40,5 +40,28 @@ describe('persistCurrentTasks', () => {
     expect(persisted.map(t => t.taskId)).not.toContain('t979');
     expect(persisted.some(t => 'pendingTerminalNotification' in t)).toBe(false);
     expect(get).not.toHaveBeenCalled();
+  });
+});
+
+// A whole-metadata write-back put every other key back to the value read
+// before the write, undoing a change another writer made in between.
+describe('one-key session metadata writes', () => {
+  beforeEach(() => {
+    updateMetadata.mockClear();
+    get.mockClear();
+    get.mockResolvedValue({ metadata: { currentTasks: ['stale'], phase: 'planning' } });
+  });
+
+  it('persistCurrentTodos sends only currentTodos', async () => {
+    await persistCurrentTodos('s1', [{ content: 'a' }], () => {});
+    expect(updateMetadata.mock.calls.at(-1)![1]).toEqual({ metadata: { currentTodos: [{ content: 'a' }] } });
+  });
+
+  it('persistCurrentTaskList sends only currentTaskList, sorted by id', async () => {
+    const items = new Map<string, any>([['2', { id: '2', subject: 'b' }], ['1', { id: '1', subject: 'a' }]]);
+    await persistCurrentTaskList('s1', items, () => {});
+    const payload = updateMetadata.mock.calls.at(-1)![1];
+    expect(Object.keys(payload.metadata)).toEqual(['currentTaskList']);
+    expect(payload.metadata.currentTaskList.map((t: any) => t.id)).toEqual(['1', '2']);
   });
 });

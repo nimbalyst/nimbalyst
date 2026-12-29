@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An agent's tracker update with tags in the wrong format now returns an error instead of removing all of the item's tags
 - Tracker items shared by a teammate keep their real creation date instead of the date this computer received them
 - Teammates that finish at the same time are all removed from the team list, instead of some staying listed
+- Teammate, task board and todo updates no longer undo a session's phase or other details changed at the same moment
 
 ### Removed
 <!-- Removed features go here -->

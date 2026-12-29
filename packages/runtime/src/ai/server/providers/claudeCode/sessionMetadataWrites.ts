@@ -4,7 +4,7 @@
  * best-effort: a failure here must never disturb the turn.
  */
 
-import type { TaskListItem } from './taskListReconstruct';
+import { sortTaskList, type TaskListItem } from './taskListReconstruct';
 import { persistedTasks, pruneFinishedTasks, type TrackedSystemTask } from './systemTaskChunks';
 
 async function sessionsRepository() {
@@ -61,21 +61,32 @@ export async function hydrateTaskListItems(sessionId: string, items: Map<string,
   }
 }
 
-/** Stores the agent's current todos; the change event makes the panel reload them. */
+/**
+ * Stores the agent's current todos; the change event makes the panel reload
+ * them. Only the `currentTodos` key is sent, so a key another writer changed
+ * meanwhile is not written back to an old value.
+ */
 export async function persistCurrentTodos(sessionId: string, todos: any[], onChanged: () => void): Promise<void> {
   try {
     const AISessionsRepository = await sessionsRepository();
-    const currentSession = await AISessionsRepository.get(sessionId);
-    const currentMetadata = currentSession?.metadata || {};
-    await AISessionsRepository.updateMetadata(sessionId, {
-      metadata: {
-        ...currentMetadata,
-        currentTodos: todos
-      }
-    });
+    await AISessionsRepository.updateMetadata(sessionId, { metadata: { currentTodos: todos } });
     onChanged();
   } catch (error) {
     console.error('[CLAUDE-CODE] Failed to update session metadata with todos:', error);
     console.error('[CLAUDE-CODE] Error stack:', error instanceof Error ? error.stack : 'No stack trace');
+  }
+}
+
+/**
+ * Writes the task board, sorted by numeric id so it renders in creation order.
+ * Only the `currentTaskList` key is sent; the store merges it in SQL.
+ */
+export async function persistCurrentTaskList(sessionId: string, items: Map<string, TaskListItem>, onChanged: () => void): Promise<void> {
+  try {
+    const AISessionsRepository = await sessionsRepository();
+    await AISessionsRepository.updateMetadata(sessionId, { metadata: { currentTaskList: sortTaskList(items.values()) } });
+    onChanged();
+  } catch (error) {
+    console.error('[CLAUDE-CODE] Failed to update session metadata with task list:', error);
   }
 }
