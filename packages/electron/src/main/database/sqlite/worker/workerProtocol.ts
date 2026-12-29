@@ -120,6 +120,11 @@ export interface InitPayload {
   dbDir: string;
   /** Directory holding migration SQL files. */
   schemaDir: string;
+  /**
+   * Where the worker writes its CPU profiles. Passed in because `dbDir` can be
+   * outside Electron's userData, the only place main prunes them.
+   */
+  logsDir: string;
   /** Slow-query log threshold in ms. */
   slowQueryThresholdMs?: number;
   /** Sample rate (0..1). */

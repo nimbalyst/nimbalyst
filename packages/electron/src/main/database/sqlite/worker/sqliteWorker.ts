@@ -77,7 +77,7 @@ import type {
   PromptImageChunkRequest,
   PromptImageChunkResult,
 } from '../../../services/promptImageRetentionController';
-import { workerLogsDirFor } from './workerLogsDir';
+import { writeWorkerCpuProfile } from './workerCpuProfile';
 
 if (!parentPort) {
   throw new Error('sqliteWorker must run as a worker_threads Worker');
@@ -198,10 +198,7 @@ async function captureWorkerCpuProfile(triggerElu: number): Promise<void> {
     await new Promise<void>((r) => setTimeout(r, WORKER_PROFILE_DURATION_MS));
     const { profile } = await post<{ profile: object }>('Profiler.stop');
 
-    await fs.promises.mkdir(workerLogsDir, { recursive: true });
-    const filename = `cpu-sqlite-worker-${new Date().toISOString().replace(/[:.]/g, '-')}.cpuprofile`;
-    const fullPath = path.join(workerLogsDir, filename);
-    await fs.promises.writeFile(fullPath, JSON.stringify(profile));
+    const fullPath = await writeWorkerCpuProfile(workerLogsDir, profile);
     log('info', '[PERF] Captured SQLite worker CPU profile', { triggerElu: triggerElu.toFixed(2), path: fullPath });
   } catch (err) {
     log('error', '[PERF] SQLite worker CPU profile capture failed', { err: err instanceof Error ? err.message : String(err) });
@@ -361,9 +358,7 @@ async function handle(req: RequestEnvelope): Promise<unknown> {
     case 'init': {
       const opts = req.payload as InitPayload;
       initOpts = opts;
-      // Logs dir is sibling of the data dir (matches main process layout:
-      // userData/sqlite-db -> userData/logs).
-      workerLogsDir = workerLogsDirFor(opts.dbDir);
+      workerLogsDir = opts.logsDir;
       startWorkerCpuMonitor();
       const t0 = performance.now();
       sqlite = new SQLiteDatabase({

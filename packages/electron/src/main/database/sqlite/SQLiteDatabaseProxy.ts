@@ -41,6 +41,7 @@ import { app, BrowserWindow } from 'electron';
 import { observeMigrationProgress } from '../migrationOperation';
 import { logger } from '../../utils/logger';
 import { getPackageRoot } from '../../utils/appPaths';
+import { getCpuProfileLogsDir } from '../../utils/cpuProfileLogsDir';
 import type { AppDatabaseBackupService, DatabaseBackupResult } from '../PGLiteDatabaseWorker';
 import type {
   InitPayload,
@@ -296,6 +297,7 @@ export class SQLiteDatabaseProxy {
     return {
       dbDir: this.opts.dbDir,
       schemaDir: this.opts.schemaDir,
+      logsDir: getCpuProfileLogsDir(),
       slowQueryThresholdMs: this.opts.slowQueryThresholdMs,
       sampleRate: this.opts.sampleRate,
       backupCopiesKept: getDatabaseMaintenanceSettings().backupCopiesKept,

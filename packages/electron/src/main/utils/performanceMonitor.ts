@@ -1,8 +1,9 @@
-import { app, BrowserWindow } from 'electron';
+import { BrowserWindow } from 'electron';
 import { safeOn } from './ipcRegistry';
 import { promises as fs } from 'fs';
 import path from 'path';
 import inspector from 'inspector';
+import { getCpuProfileLogsDir } from './cpuProfileLogsDir';
 import { pruneCpuProfiles } from './cpuProfileRetention';
 
 let lastCpuUsage = process.cpuUsage();
@@ -16,7 +17,7 @@ async function pruneAutomaticProfiles() {
     if (profileRetentionInFlight) return;
     profileRetentionInFlight = true;
     try {
-        const result = await pruneCpuProfiles(path.join(app.getPath('userData'), 'logs'));
+        const result = await pruneCpuProfiles(getCpuProfileLogsDir());
         if (result.deletedCount > 0) console.log('[PERF] Pruned automatic CPU profiles:', result);
     } catch (error) {
         console.warn('[PERF] CPU profile retention failed:', error);
@@ -76,7 +77,7 @@ async function captureCpuProfile(triggerCpuPercent: number, reason: string = 'cp
         await new Promise<void>((r) => setTimeout(r, PROFILE_DURATION_MS));
         const { profile } = await post<{ profile: object }>('Profiler.stop');
 
-        const logsDir = path.join(app.getPath('userData'), 'logs');
+        const logsDir = getCpuProfileLogsDir();
         await fs.mkdir(logsDir, { recursive: true });
         const filename = `cpu-${new Date().toISOString().replace(/[:.]/g, '-')}.cpuprofile`;
         const fullPath = path.join(logsDir, filename);
