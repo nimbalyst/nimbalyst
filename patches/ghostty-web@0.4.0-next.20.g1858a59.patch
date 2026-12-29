@@ -1,5 +1,5 @@
 diff --git a/dist/ghostty-web.js b/dist/ghostty-web.js
-index bb02e76ebacbb954d2a4f006caece5c15dad95ac..3fe971757736236c29bea1dd7a2138729d022ff8 100644
+index bb02e76ebacbb954d2a4f006caece5c15dad95ac..963cc9f62a6ba5a5b496effdf93969b5d1950856 100644
 --- a/dist/ghostty-web.js
 +++ b/dist/ghostty-web.js
 @@ -1645,7 +1645,7 @@ class BA {
@@ -24,6 +24,15 @@ index bb02e76ebacbb954d2a4f006caece5c15dad95ac..3fe971757736236c29bea1dd7a213872
    }
    /**
     * Remeasure font metrics (call after font loads or changes)
+@@ -1705,7 +1705,7 @@ class BA {
+     var U;
+     this.currentBuffer = A;
+     const I = A.getCursor(), D = A.getDimensions(), o = E ? E.getScrollbackLength() : 0;
+-    (U = A.needsFullRedraw) != null && U.call(A) && (Q = !0), (this.canvas.width !== D.cols * this.metrics.width * this.devicePixelRatio || this.canvas.height !== D.rows * this.metrics.height * this.devicePixelRatio) && (this.resize(D.cols, D.rows), Q = !0), g !== this.lastViewportY && (Q = !0, this.lastViewportY = g);
++    (U = A.needsFullRedraw) != null && U.call(A) && (Q = !0), (this.canvas.width !== Math.trunc(D.cols * this.metrics.width * this.devicePixelRatio) || this.canvas.height !== Math.trunc(D.rows * this.metrics.height * this.devicePixelRatio)) && (this.resize(D.cols, D.rows), Q = !0), g !== this.lastViewportY && (Q = !0, this.lastViewportY = g);
+     const s = I.x !== this.lastCursorPosition.x || I.y !== this.lastCursorPosition.y;
+     if (s || this.cursorBlink) {
+       if (!Q && !A.isRowDirty(I.y)) {
 @@ -1833,7 +1833,7 @@ class BA {
        return;
      const o = this.isInSelection(Q, g);
@@ -138,7 +147,7 @@ index bb02e76ebacbb954d2a4f006caece5c15dad95ac..3fe971757736236c29bea1dd7a213872
    /**
     * Assert terminal is open (throw if not)
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index 7b5320cfab5d4c1374c7bce7ce1f0b426bc3450b..d1ea710951ded062cf25fa4a2ef36b0d161de4fc 100644
+index 4d5e7c488e102c2e23d424df242879060c17f5e4..a1a55e1a5f0ff23f2457804745559211f21ffe37 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
 @@ -1011,6 +1011,14 @@ export declare interface ITerminalOptions {
