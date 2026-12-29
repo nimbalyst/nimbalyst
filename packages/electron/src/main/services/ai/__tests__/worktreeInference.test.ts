@@ -60,6 +60,35 @@ describe('worktreeInference', () => {
       expect(inferWorktreePathFromCommand(command, workspace)).toBe(taskWorktree);
     });
 
+    it.each([
+      ['a double-quoted semicolon', 'topic;notes', (p: string) => `cd "${p}"; npm test`],
+      ['single-quoted parentheses', 'topic(1)', (p: string) => `cd '${p}' && npm test`],
+      ['a quoted ampersand and pipe', 'a&b|c', (p: string) => `ls "${path.join(p, 'src')}"`],
+      ['a quoted space', 'my topic', (p: string) => `cd "${p}" && npm test`],
+      ['a quoted option value', 'topic;notes', (p: string) => `run "--cwd=${p}" now`],
+      ['a quoted path inside a quoted script', 'topic;notes', (p: string) => `bash -lc 'cd "${p}" && ls'`],
+      ['an escaped quote inside a quoted script', 'topic;notes', (p: string) => `bash -lc "cd \\"${p}\\" && ls"`],
+    ])('keeps %s in the worktree name', (_, name, command) => {
+      const worktree = path.join(worktreesRoot, name);
+      expect(inferWorktreePathFromCommand(command(worktree), workspace)).toBe(worktree);
+    });
+
+    // On Windows a backslash is a path separator, not an escape.
+    it.skipIf(path.sep === '\\')('keeps backslash-escaped characters in the worktree name', () => {
+      const command = `cd ${worktreesRoot}/my\\ topic\\;notes; npm test`;
+      expect(inferWorktreePathFromCommand(command, workspace)).toBe(`${worktreesRoot}/my topic;notes`);
+    });
+
+    it.each([
+      ['a quoted script', `bash -lc "cd ${taskWorktree}; npm test"`],
+      ['a quoted script with spaces around the operator', `bash -lc 'cd ${taskWorktree} && npm test'`],
+      ['an earlier quoted argument', `echo "x">${taskWorktree}; echo "y"`],
+      ['an earlier quoted part of the same word', `P="$A":${taskWorktree}; echo "y"`],
+      ['an unclosed quote', `cd "${taskWorktree}; npm test`],
+    ])('does not read past the operator because of %s', (_, command) => {
+      expect(inferWorktreePathFromCommand(command, workspace)).toBe(taskWorktree);
+    });
+
     it('rejects .. traversal embedded in a command path', () => {
       const command = `cat ${path.join(worktreesRoot, '..', 'secret')}`;
       expect(inferWorktreePathFromCommand(command, workspace)).toBeNull();

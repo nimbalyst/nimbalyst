@@ -34,6 +34,30 @@ export function inferWorktreePathFromFilePath(
 }
 
 /**
+ * Read a worktree name from the start of `after`, the command text following
+ * the worktree namespace; `before` is the text preceding it.
+ *
+ * The name ends at a slash and, unquoted, at whitespace, a quote, or a shell
+ * operator: `cd <worktree>; ls` has no space before the semicolon (#2309).
+ * Quotes protect those characters only when they open in the same word as the
+ * path. In `bash -lc "cd <worktree>; ls"` the quotes wrap a whole script, so
+ * its operators still end the name.
+ */
+function readWorktreeName(before: string, after: string): string {
+  const quote = before.match(/(?:^|[\s=:,;&|()<>\\'"`])(['"])[^\s'"`;&|()<>]*$/)?.[1];
+  if (quote) {
+    // The closing quote must be on the same line, or this was not a quoted path.
+    const quoted = quote === '"'
+      ? after.match(/^([^"\\/\r\n]+)[^"\r\n]*"/)
+      : after.match(/^([^'\\/\r\n]+)[^'\r\n]*'/);
+    if (quoted) return quoted[1];
+  }
+  if (path.sep === '\\') return after.split(/[\s'"`;&|()<>\\/]/)[0];
+  const [escaped] = after.match(/^(?:\\[ ;&|()<>]|[^\s'"`;&|()<>\\/])*/)!;
+  return escaped.replace(/\\(.)/g, '$1');
+}
+
+/**
  * Infer a session worktree path from a shell command an agent ran (e.g. a
  * `cd .../<workspace>_worktrees/<name>` or a path argument). Same trust gate
  * as {@link inferWorktreePathFromFilePath}: only the session's own worktree
@@ -50,10 +74,9 @@ export function inferWorktreePathFromCommand(
   const idx = normalizedCommand.indexOf(worktreePrefix);
   if (idx === -1) return null;
 
-  const after = normalizedCommand.slice(idx + worktreePrefix.length);
-  // The name ends at whitespace, a quote, a slash, or a shell operator:
-  // `cd <worktree>; ls` has no space before the semicolon (#2309).
-  const worktreeName = after.split(/[\s'"`;&|()<>\\/]/)[0];
+  // `replace` above keeps every offset, so read the name from the original
+  // text, where a POSIX backslash is still an escape.
+  const worktreeName = readWorktreeName(command.slice(0, idx), command.slice(idx + worktreePrefix.length));
   if (!worktreeName || worktreeName.includes('..')) return null;
 
   const result = path.resolve(path.join(`${normalizedWorkspace}_worktrees`, worktreeName));
