@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Windows builds that ship without update configuration check for new versions and report them, but do not try to download or install them.
 - In chat, Markdown links to file paths with spaces open the file, Windows and network paths with spaces in inline code are linked whole, and file paths can contain non-Latin letters.
 - When git times out while the app looks up a project's team, the lookup is tried again instead of recording that the project has no team.
+- Automatic CPU profiles from the database worker are saved in the app's logs folder, where the existing cleanup removes old ones.
 
 ### Removed
 <!-- Removed features go here -->
@@ -145,7 +146,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
-<<<<<<< HEAD
 - An Agent card you collapse while its session is running stays collapsed as new messages arrive
 - Tool cards stay expanded when an earlier tool call is added to the same transcript group or Agent card
 - A transcript you have open keeps its rows in place when activity in other sessions fills the transcript cache
@@ -156,9 +156,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dictating into the chat input no longer replaces words you typed earlier when you type in front of the dictated text
 - On Windows, turning an MCP server off for Claude Code takes effect in the Claude Code CLI and no longer hides the project's other servers
 - Voice mode no longer stays on, blocking dictation, when the connection drops after you switch to another session during a call
-=======
-- Automatic CPU profiles from the database worker are saved in the app's logs folder and cleaned up, instead of piling up outside it
->>>>>>> 8d5bfa20c7e4707e9effd5ba7c970e4c6e205a35
 - Links from a page to a teammate's tracker item stay in that item's Links and backlinks instead of disappearing
 - On iOS and Android, an OpenCode tool with a large output still shows its tool card, with the output shortened
 - A session's Files Edited list no longer goes empty when loading its file links fails
