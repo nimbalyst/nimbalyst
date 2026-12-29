@@ -10,7 +10,7 @@
  */
 
 import { useEffect } from 'react';
-import { getExtensionLoader } from '@nimbalyst/runtime';
+import { getExtensionLoader } from '@nimbalyst/runtime/extensions/ExtensionLoader';
 import { shortcutKey } from '@nimbalyst/runtime/utils/shortcutKey';
 import {
   registerKeybinding,

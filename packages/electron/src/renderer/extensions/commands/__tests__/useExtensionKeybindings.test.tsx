@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, renderHook } from '@testing-library/react';
 
-vi.mock('@nimbalyst/runtime', () => ({
+vi.mock('@nimbalyst/runtime/extensions/ExtensionLoader', () => ({
   getExtensionLoader: () => ({ getLoadedExtensions: () => [], subscribe: () => () => {} }),
 }));
 

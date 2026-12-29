@@ -7,7 +7,8 @@ describe('quickOpenTabForKey', () => {
     ({ key, code, shiftKey, ctrlKey: true, metaKey: false, altKey: false });
 
   it.each([
-    ['P', 'З', 'KeyP', true, 'projects'],
+    ['P', 'З', 'KeyP', true, 'commands'],
+    ['p', 'з', 'KeyP', false, 'projects'],
     ['F', 'А', 'KeyF', true, 'in-files'],
     ['L', 'Д', 'KeyL', true, 'prompts'],
     ['O', 'Щ', 'KeyO', true, 'search'],
