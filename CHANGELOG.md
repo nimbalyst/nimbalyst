@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pressing Escape in the message box while a reply is running stops the reply as well as closing an open walkthrough callout.
 - The Permission Options tooltip opens outside the tool approval card, so the card does not cut it off.
 - GIF previews in the transcript use the frame delays set in the file, and a tall GIF shown on its own leaves room for its controls.
+- The desktop sidebar clears a session's waiting-for-input badge after you answer or cancel a form, and keeps it while another form in that session is open.
 
 ### Removed
 <!-- Removed features go here -->

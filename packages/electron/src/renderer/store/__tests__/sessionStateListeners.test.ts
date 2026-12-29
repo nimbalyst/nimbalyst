@@ -1006,6 +1006,198 @@ describe('direct prompt events: ExitPlanMode', () => {
   });
 });
 
+describe('direct prompt events: RequestUserInput', () => {
+  const card = (providerToolCallId: string, toolName = 'PromptForUserInput') => ({
+    type: 'tool_call', toolCall: { toolName, providerToolCallId },
+  });
+  let sid: string;
+  beforeEach(() => { sid = uniqueSessionId('form'); });
+  const show = (...messages: unknown[]) => store.set(sessionStoreAtom(sid), { id: sid, messages } as any);
+  const open = (promptId: string) => handlers.get('ai:requestUserInput')!({ sessionId: sid, promptId, args: {} });
+  const resolve = (promptId: string) => handlers.get('ai:requestUserInputResolved')!({ sessionId: sid, promptId });
+  const accepted = (promptId: string) => store.set(refreshPendingPromptsAtom, sid, { promptType: 'request_user_input_request', promptId });
+  const refresh = () => store.set(refreshPendingPromptsAtom, sid);
+  const badge = () => store.get(sessionHasPendingInteractivePromptAtom(sid));
+
+  it('clears a raw Codex resolve in a window without an accepted answer', () => {
+    open('call_a');
+    show(card('nimtc|call_a|900|0'), { type: 'user_message', createdAt: new Date(1) },
+      card('nimtc|call_a|1000|0'), card('call_a', 'Bash'));
+    resolve('call_a');
+    expect(badge()).toBe(false);
+  });
+
+  it('clears a late unmatched waiter after the card resolved elsewhere', () => {
+    const id = 'nimtc|call_a|1000|0';
+    accepted('old');
+    open('exec-wrong');
+    show(card('old'), { type: 'user_message', createdAt: new Date(1) }, card(id));
+    resolve(id);
+    resolve('exec-wrong');
+    expect(badge()).toBe(false);
+  });
+
+  const stopWithTranscriptOpen = () => {
+    // An unviewed session can lose its messages in the terminal event's sweep.
+    const release = sessionViewRetention.acquire(sid, WS);
+    try {
+      handlers.get('ai-session-state:event')!({ type: 'session:interrupted', sessionId: sid });
+      expect(store.get(sessionStoreAtom(sid))?.messages.length).toBeGreaterThan(0);
+      expect(badge()).toBe(false);
+    } finally {
+      release();
+    }
+  };
+
+  it('does not relight either Claude form when their calls abort after Stop', () => {
+    open('toolu_a');
+    open('toolu_b');
+    show(card('toolu_a'), card('toolu_b'));
+    stopWithTranscriptOpen();
+    resolve('toolu_a');
+    expect(badge()).toBe(false);
+    resolve('toolu_b');
+    expect(badge()).toBe(false);
+    expect(store.get(sessionPendingPromptsAtom(sid))).toHaveLength(0);
+  });
+
+  it('does not relight a Codex form when the raw waiter aborts after Stop', () => {
+    open('call_a');
+    show(card('nimtc|call_a|1000|0'));
+    stopWithTranscriptOpen();
+    resolve('call_a');
+    expect(badge()).toBe(false);
+  });
+
+  it.each(['live', 'transcript only', 'replacement snapshot', 'unrelated waiter'])('keeps a sibling on a late raw resolve after acceptance (%s)', source => {
+    const id = 'nimtc|call_a|1000|0';
+    const waiter = source === 'unrelated waiter' ? 'exec-wrong' : 'call_a';
+    open(waiter);
+    if (source === 'live') open('call_b');
+    show(card(id));
+    resolve(id);
+    accepted(id);
+    if (source === 'transcript only') show(card(id), card('nimtc|call_b|1001|1'));
+    if (source === 'replacement snapshot' || source === 'unrelated waiter') show(card('nimtc|call_b|1001|1'));
+    resolve(waiter);
+    expect(badge()).toBe(true);
+  });
+
+  it('does not apply a late raw id to a new transcript-only form reusing it', () => {
+    const id = 'nimtc|item_0|1000|0';
+    show(card(id));
+    accepted(id);
+    show(card('nimtc|item_0|2000|0'));
+    refresh();
+    resolve('item_0');
+    expect(badge()).toBe(true);
+  });
+
+  it('does not hide a transcript-only permission sharing the raw waiter id', () => {
+    open('call_a');
+    show(card('nimtc|call_a|1000|0'), card('call_a', 'ToolPermission'));
+    resolve('call_a');
+    expect(badge()).toBe(true);
+  });
+
+  it.each(['PromptForUserInput', 'mcp__nimbalyst__PromptForUserInput', 'RequestUserInput'])(
+    'ignores the answered %s across refreshes without hiding another card', name => {
+      open('toolu_a');
+      show(card('toolu_a', name));
+      resolve('toolu_a');
+      accepted('toolu_a');
+      expect(badge()).toBe(false);
+      refresh();
+      expect(badge()).toBe(false);
+      show(card('toolu_a', name), card('toolu_b'));
+      refresh();
+      resolve('toolu_a');
+      expect(badge()).toBe(true);
+    },
+  );
+
+  it('keeps a live sibling before its row arrives, even across duplicate resolves', () => {
+    open('a');
+    open('b');
+    resolve('a');
+    expect(badge()).toBe(true);
+    accepted('a');
+    resolve('a');
+    refresh();
+    expect(badge()).toBe(true);
+    resolve('b');
+    accepted('b');
+    expect(badge()).toBe(false);
+  });
+
+  it('handles a late fallback with a different waiter id and reuse of the raw Codex id', () => {
+    const id = 'nimtc|item_0|1000|0';
+    open('exec-wrong');
+    show(card(id));
+    resolve(id);
+    accepted(id);
+    resolve('exec-wrong');
+    refresh();
+    expect(badge()).toBe(false);
+    show(card(id), card('nimtc|item_0|2000|0'));
+    refresh();
+    expect(badge()).toBe(true);
+  });
+
+  it('does not record a client-abandoned call as an answer', () => {
+    open('a');
+    show(card('a'));
+    resolve('a');
+    refresh();
+    expect(badge()).toBe(true);
+  });
+
+  it('forgets a previous answer when the same id is opened again', () => {
+    open('a');
+    resolve('a');
+    accepted('a');
+    open('a');
+    refresh();
+    expect(badge()).toBe(true);
+    show(card('a'));
+    resolve('a');
+    refresh();
+    expect(badge()).toBe(true);
+  });
+
+  it('does not revive earlier live entries after a turn end or later user message', () => {
+    open('old');
+    handlers.get('ai-session-state:event')!({ type: 'session:completed', sessionId: sid });
+    open('a');
+    resolve('a');
+    expect(badge()).toBe(false);
+    accepted('a');
+    expect(badge()).toBe(false);
+    open('b');
+    open('c');
+    show({ type: 'user_message', createdAt: new Date(Date.now() + 1) });
+    resolve('b');
+    expect(badge()).toBe(false);
+    accepted('b');
+    expect(badge()).toBe(false);
+    expect(store.get(sessionPendingPromptsAtom(sid)).map(p => p.promptId)).toEqual(['old', 'c']);
+  });
+
+  it.each(['form', 'permission'])('preserves the other prompt with the same id after answering the %s', first => {
+    open('shared');
+    handlers.get('ai:toolPermission')!({ sessionId: sid, requestId: 'shared' });
+    const answerForm = () => { resolve('shared'); accepted('shared'); };
+    const answerPermission = () => handlers.get('ai:toolPermissionResolved')!({ sessionId: sid, requestId: 'shared' });
+    if (first === 'form') answerForm();
+    else answerPermission();
+    expect(badge()).toBe(true);
+    expect(store.get(sessionPendingPromptsAtom(sid))).toHaveLength(1);
+    if (first === 'form') answerPermission();
+    else answerForm();
+    expect(badge()).toBe(false);
+  });
+});
+
 describe('direct prompt events: ToolPermission', () => {
   it.each(['session:completed', 'session:error', 'session:interrupted'])(
     'does not revive a stale prompt from before %s in an unloaded session',

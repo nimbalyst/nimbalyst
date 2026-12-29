@@ -2008,7 +2008,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
           numFields: Object.keys(answers).length,
           fieldTypeCounts,
         });
-        refreshPendingPrompts(sessionId);
+        refreshPendingPrompts(sessionId, { promptType: 'request_user_input_request', promptId });
       },
       requestUserInputCancel: async (promptId: string) => {
         throwUnlessAnswerAccepted(await window.electronAPI.invoke('messages:respond-to-prompt', {
@@ -2019,7 +2019,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
           respondedBy: 'desktop' as const,
         }));
         track('request_user_input_cancelled');
-        refreshPendingPrompts(sessionId);
+        refreshPendingPrompts(sessionId, { promptType: 'request_user_input_request', promptId });
       },
 
       // ExitPlanMode operations
