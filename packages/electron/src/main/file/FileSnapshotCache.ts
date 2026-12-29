@@ -2,6 +2,7 @@ import { execFile } from 'child_process';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { logger } from '../utils/logger';
+import { readRegularFile } from '../utils/readRegularFile';
 import { GitCatFileBatch } from './GitCatFileBatch';
 
 function execFileAsync(cmd: string, args: string[], opts: { cwd?: string; timeout?: number; maxBuffer?: number } = {}): Promise<{ stdout: string; stderr: string }> {
@@ -296,7 +297,7 @@ export class FileSnapshotCache {
       const stat = await fs.stat(filePath);
       if (stat.size > MAX_FILE_SIZE) return null;
 
-      const content = await fs.readFile(filePath, 'utf-8');
+      const content = await readRegularFile(filePath);
       return content;
     } catch {
       return null;

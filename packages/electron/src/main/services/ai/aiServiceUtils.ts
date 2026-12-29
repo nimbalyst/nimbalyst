@@ -23,6 +23,7 @@ import {
   type AIProviderType,
 } from '@nimbalyst/runtime/ai/server/types';
 import { logger } from '../../utils/logger';
+import { readRegularFile } from '../../utils/readRegularFile';
 import { getWorkspaceRoots } from '../../utils/store';
 import { isPathInWorkspace } from '../../../shared/pathUtils';
 import { historyManager } from '../../HistoryManager';
@@ -32,7 +33,7 @@ export const LOG_PREVIEW_LENGTH = 400;
 /** Read file content as UTF-8. Returns '' for missing files, null for other errors. */
 export async function readFileContentOrNull(filePath: string): Promise<string | null> {
   try {
-    return await fs.promises.readFile(filePath, 'utf-8');
+    return await readRegularFile(filePath);
   } catch (error: any) {
     return error?.code === 'ENOENT' ? '' : null;
   }

@@ -53,6 +53,10 @@ vi.mock('../GitCatFileBatch', () => ({
 }));
 
 // Mock fs/promises
+vi.mock('../../utils/readRegularFile', () => ({
+  readRegularFile: (filePath: string) => mockReadFile(filePath, 'utf-8'),
+}));
+
 vi.mock('fs/promises', () => ({
   readdir: (...args: any[]) => mockReaddir(...args),
   readFile: (...args: any[]) => mockReadFile(...args),

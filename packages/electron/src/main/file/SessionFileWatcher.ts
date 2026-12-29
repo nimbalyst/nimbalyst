@@ -2,6 +2,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { BrowserWindow } from 'electron';
 import { logger } from '../utils/logger';
+import { readRegularFile } from '../utils/readRegularFile';
 import type { FileSnapshotCache } from './FileSnapshotCache';
 import type { FileWatchHealth } from '../../shared/fileWatchHealth';
 import * as workspaceEventBus from './WorkspaceEventBus';
@@ -205,8 +206,8 @@ export class SessionFileWatcher {
     try {
       const stat = await fs.stat(filePath);
       if (stat.size > MAX_SNAPSHOT_FILE_BYTES) return null;
-      const content = await fs.readFile(filePath, 'utf-8');
-      return content.includes('\0') ? null : content;
+      const content = await readRegularFile(filePath);
+      return content === null || content.includes('\0') ? null : content;
     } catch {
       return null;
     }
