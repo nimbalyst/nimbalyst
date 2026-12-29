@@ -22,6 +22,13 @@ describe('MarkdownRenderer file-path autolinking', () => {
     expect(onOpenFile).toHaveBeenCalledWith('packages/electron/src/foo.ts', undefined);
   });
 
+  it('opens the WAV destination when an agent gives the clip a descriptive label', () => {
+    const onOpenFile = vi.fn();
+    render(<MarkdownRenderer content="Listen to [кусок 1](stage5b/piece1.wav)" onOpenFile={onOpenFile} />);
+    fireEvent.click(screen.getByText('кусок 1'));
+    expect(onOpenFile.mock.calls[0]?.[0]).toBe('stage5b/piece1.wav');
+  });
+
   it('strips the :line:col suffix from the path and reports it as a location', () => {
     const onOpenFile = vi.fn();
     render(
