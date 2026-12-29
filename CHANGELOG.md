@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In a window with several projects, switching between them keeps each session's open file tabs.
 - A stray backtick in a wiki page does not hide page links in later paragraphs from renames and moves.
 - Built-in letter shortcuts, such as Ctrl+B for the sidebar, match by physical key when the keyboard layout types non-Latin letters, such as Russian.
+- Commit proposals include changes to tracked files inside an ignored folder.
 
 ### Removed
 <!-- Removed features go here -->
