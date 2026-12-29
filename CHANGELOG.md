@@ -27,13 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On macOS, looking up the `agy` command line tool skips the Antigravity editor's launcher of the same name.
 - Project sync: a newer version from another device that arrives during an unchanged local save is still written if a later message about the file cannot be decrypted.
 - Terminals at a fractional display scale, such as 125%, compare whole-pixel sizes, so an unchanged size does not trigger a full repaint on every frame.
-- An agent's tracker update with tags in the wrong format now returns an error instead of removing all of the item's tags
-- Tracker items shared by a teammate keep their real creation date instead of the date this computer received them
-- Teammates that finish at the same time are all removed from the team list, instead of some staying listed
-- Teammate, task board and todo updates no longer undo a session's phase or other details changed at the same moment
+- An agent's tracker update with tags in the wrong format returns an error instead of clearing the item's tags.
+- A tracker item newly received from a teammate shows the date it was created instead of the date it was received.
+- Agent teammates that finish at the same time are each removed from the team's member file.
+- Saving a session's teammates, task board or todos writes only that detail, so it does not overwrite a session phase changed at the same moment.
+- A failed read of an organization's member list leaves your role unresolved instead of treating you as a member.
 - The sessions Kanban board remembers which columns are collapsed in each workspace.
-- Pressing Escape in the message box while a reply is running stops the reply even when a walkthrough callout is open. Previously the first press only closed the callout.
-- The “Permission Options” tooltip is no longer cut off by the tool approval card.
+- Pressing Escape in the message box while a reply is running stops the reply as well as closing an open walkthrough callout.
+- The Permission Options tooltip opens outside the tool approval card, so the card does not cut it off.
+- GIF previews in the transcript use the frame delays set in the file, and a tall GIF shown on its own leaves room for its controls.
 
 ### Removed
 <!-- Removed features go here -->
@@ -220,7 +222,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
-- An organization admin keeps admin tools when the member list fails to load, instead of being shown as a plain member
 - An agent passing an object under `customFields` to the tracker create or update tool now sets those fields one at a time; on update this no longer replaces the item's stored comments and other custom fields, and on both a status inside that object goes through the same checks as one passed directly
 
 ### Removed
