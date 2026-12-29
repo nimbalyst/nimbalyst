@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -16,8 +16,10 @@ vi.mock('../gitClient', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../gitClient')>();
   return {
     ...actual,
-    createGit: (...args: Parameters<typeof actual.createGit>) => {
-      const git = actual.createGit(...args);
+    // The same isolated environment as the fixture commands: no inherited
+    // GIT_* and no global or system configuration.
+    createGit: (baseDir?: string) => {
+      const git = actual.createGit(baseDir, {}, gitSandboxEnv());
       const listing = remoteListing.value;
       if (listing) git.getRemotes = (async () => listing) as unknown as typeof git.getRemotes;
       return git;
@@ -25,6 +27,7 @@ vi.mock('../gitClient', async (importOriginal) => {
   };
 });
 import { GitStatusService, parseGitRemoteUrl, remoteNameForRepo } from '../GitStatusService';
+import { createGit } from '../gitClient';
 import { fetchPullRequestHead } from '../pullRequestHeadFetch';
 
 const temporaryRepos: string[] = [];
@@ -49,6 +52,7 @@ afterAll(() => restoreGitEnv());
 
 afterEach(() => {
   remoteListing.value = null;
+  vi.unstubAllEnvs();
   for (const repo of temporaryRepos.splice(0)) {
     rmSync(repo, { recursive: true, force: true });
   }
@@ -138,6 +142,17 @@ describe('remoteNameForRepo', () => {
 });
 
 describe('fetchPullRequestHead', () => {
+  it('uses a git client that cannot see the user\'s global configuration', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'nim-git-home-'));
+    temporaryRepos.push(home);
+    writeFileSync(join(home, '.gitconfig'), '[nimbalysttest]\n\tsentinel = visible\n');
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('XDG_CONFIG_HOME', home);
+
+    const config = await createGit(createRepository()).getConfig('nimbalysttest.sentinel');
+    expect(config.value).toBeNull();
+  });
+
   /** A new bare repository holding `subject` as the head commit of pull request 7. */
   function remoteWithPullRequest(subject: string): string {
     const bare = join(createRepository(), 'remote.git');
