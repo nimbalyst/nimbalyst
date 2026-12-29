@@ -77,6 +77,7 @@ import type {
   PromptImageChunkRequest,
   PromptImageChunkResult,
 } from '../../../services/promptImageRetentionController';
+import { workerLogsDirFor } from './workerLogsDir';
 
 if (!parentPort) {
   throw new Error('sqliteWorker must run as a worker_threads Worker');
@@ -362,7 +363,7 @@ async function handle(req: RequestEnvelope): Promise<unknown> {
       initOpts = opts;
       // Logs dir is sibling of the data dir (matches main process layout:
       // userData/sqlite-db -> userData/logs).
-      workerLogsDir = path.join(path.dirname(path.dirname(opts.dbDir)), 'logs');
+      workerLogsDir = workerLogsDirFor(opts.dbDir);
       startWorkerCpuMonitor();
       const t0 = performance.now();
       sqlite = new SQLiteDatabase({
