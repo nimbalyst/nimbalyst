@@ -43,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A stray backtick in a wiki page does not hide page links in later paragraphs from renames and moves.
 - Built-in letter shortcuts, such as Ctrl+B for the sidebar, match by physical key when the keyboard layout types non-Latin letters, such as Russian.
 - Commit proposals include changes to tracked files inside an ignored folder.
+- On Windows, change tracking skips files that were only read, and committing selected files starts from Git's existing file index so unchanged files are not read again.
+- Windows builds that ship without update configuration check for new versions and report them, but do not try to download or install them.
+- In chat, Markdown links to file paths with spaces open the file, Windows and network paths with spaces in inline code are linked whole, and file paths can contain non-Latin letters.
 
 ### Removed
 <!-- Removed features go here -->

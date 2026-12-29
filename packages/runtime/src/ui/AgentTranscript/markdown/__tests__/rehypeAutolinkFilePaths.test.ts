@@ -208,7 +208,7 @@ describe('rehypeAutolinkFilePaths tree transform', () => {
    * was linked from `Doe\…` onward — a relative path that does not exist, and
    * a dead link for every Windows user with a space in their account name.
    */
-  describe('inline code that is one absolute path with spaces', () => {
+  describe('inline code that is one Windows path with spaces', () => {
     const linkedIn = (value: string): string[] => {
       const tree = {
         type: 'root',
@@ -226,7 +226,6 @@ describe('rehypeAutolinkFilePaths tree transform', () => {
       'C:\\Program Files\\App\\config file.json',
       'C:\\Program Files (x86)\\App\\settings.ini',
       'C:\\Users\\Jane\\OneDrive - Contoso\\notes\\a.md',
-      '/Users/Jane Doe/Documents/plan.md',
       'C:\\My Report.md',
       '\\\\server\\Shared Docs\\spec.docx',
       'C:\\Users\\Егор Соколов\\Документы\\отчёт.md',
@@ -250,11 +249,10 @@ describe('rehypeAutolinkFilePaths tree transform', () => {
       expect(linkedIn('/implement plan.md')).toEqual([]);
     });
 
-    // Documented trade-off, not a goal: without checking the disk this shape
-    // cannot be told apart from `C:\Users\Jane Doe\a.md`. If it changes,
-    // update the comment on WHOLE_CODE_PATH_RE too.
-    it('links a command with an absolute program path as one path', () => {
-      expect(linkedIn('/usr/bin/git log src/a.ts')).toEqual(['/usr/bin/git log src/a.ts']);
+    // Same shape as a POSIX path with spaces, which is why POSIX paths are not
+    // linked whole (see WHOLE_CODE_PATH_RE).
+    it('links only the file argument of a command with an absolute program path', () => {
+      expect(linkedIn('/usr/bin/git log src/a.ts')).toEqual(['src/a.ts']);
     });
   });
 

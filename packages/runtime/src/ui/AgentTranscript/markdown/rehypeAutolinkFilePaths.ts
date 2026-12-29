@@ -22,8 +22,8 @@
  *   inside an `<a>` are never touched, so source listings and author-written
  *   links are left alone. (Fenced code lives under `<pre>`, which is skipped,
  *   so any `<code>` the walker reaches is inline.) Inline code that is
- *   entirely one absolute path is linked whole, spaces included (see
- *   `WHOLE_CODE_PATH_RE`).
+ *   entirely one Windows drive or UNC path is linked whole, spaces included
+ *   (see `WHOLE_CODE_PATH_RE`).
  *
  * No external unist/hast deps — the runtime package does not ship them — so
  * the tree walk and node types are kept local and minimal.
@@ -84,31 +84,26 @@ const FILE_PATH_RE =
   /(?<![\p{L}\p{N}_@:./\\-])(@?(?:[A-Za-z]:[\\/]|\\\\|~\/|\.\.?\/|\/)?(?:[\p{L}\p{N}_.@-]+[\\/])+[\p{L}\p{N}_.@-]+\.[A-Za-z0-9]{1,16})(:\d+(?::\d+)?)?/gu;
 
 /**
- * Inline code whose ENTIRE content is one absolute path, where segments may
- * contain single spaces and parentheses (`Program Files (x86)`,
+ * Inline code whose ENTIRE content is one Windows drive or UNC path, where
+ * segments may contain single spaces and parentheses (`Program Files (x86)`,
  * `OneDrive - Contoso`).
  *
  * `FILE_PATH_RE` cannot allow spaces — in prose a space is the only boundary
  * it has — so `` `C:\Users\Jane Doe\notes\a.md` `` was linked from `Doe\…`
  * onward, a relative path that does not exist. The inline-code span gives a
  * reliable boundary instead: when the whole span is a path, link all of it.
- * Only absolute paths qualify (so `` `cat src/a.ts` `` is not swallowed), and
- * a space may not be followed by a flag-like `-x` (so
- * `` `/usr/bin/tool --out x.txt` `` is not either). `~/` is left out: the click
- * resolver treats it as workspace-relative, so the link would not open.
- * The first folder of a POSIX path may not contain a space, so a slash command
- * (`` `/implement docs/plan.md` ``) keeps its link to `docs/plan.md`.
+ * Only drive and UNC paths qualify (so `` `cat src/a.ts` `` is not swallowed),
+ * and a space may not be followed by a flag-like `-x` (so
+ * `` `C:\tools\run.exe --out x.txt` `` is not either).
  * Anything that does not match falls back to `FILE_PATH_RE`.
  *
- * Known trade-off: a command that starts with an absolute program path and
- * ends in a file argument (`` `/usr/bin/git log src/a.ts` ``) is
- * indistinguishable from a path with spaces and is linked whole. Absolute
- * paths with spaces under a Windows profile are far more common in
- * transcripts than that shape.
+ * POSIX paths are left out on purpose: `` `/usr/bin/git log src/a.ts` `` has
+ * the same shape as a POSIX path with spaces, and linking it whole would
+ * replace the working link on `src/a.ts` with a dead one.
  */
 const PATH_SEGMENT = String.raw`[\p{L}\p{N}_.@()\-]+(?: (?:- )?[\p{L}\p{N}_.@(][\p{L}\p{N}_.@()\-]*)*`;
 const WHOLE_CODE_PATH_RE = new RegExp(
-  String.raw`^@?(?:[A-Za-z]:[\\/]|\\\\${PATH_SEGMENT}[\\/]|\/[\p{L}\p{N}_.@()\-]+\/)(?:${PATH_SEGMENT}[\\/])*${PATH_SEGMENT}\.[A-Za-z0-9]{1,16}(?::\d+(?::\d+)?)?$`,
+  String.raw`^@?(?:[A-Za-z]:[\\/]|\\\\${PATH_SEGMENT}[\\/])(?:${PATH_SEGMENT}[\\/])*${PATH_SEGMENT}\.[A-Za-z0-9]{1,16}(?::\d+(?::\d+)?)?$`,
   'u',
 );
 
@@ -180,7 +175,8 @@ function splitTextNode(value: string): HastNode[] | null {
 
 /**
  * The path an inline `<code>` element holds when its only child is text that
- * is entirely one absolute path (see `WHOLE_CODE_PATH_RE`), else null.
+ * is entirely one Windows drive or UNC path (see `WHOLE_CODE_PATH_RE`), else
+ * null.
  */
 function wholeCodePath(el: HastElement): string | null {
   const only = el.children.length === 1 ? el.children[0] : null;
