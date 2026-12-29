@@ -276,6 +276,22 @@ function extractApplyPatchEntryType(args: any, filePath: string): string | null 
   return typeof type === 'string' ? type : null;
 }
 
+/**
+ * The tool name and arguments of a call, with every shell call reported as
+ * `Bash` and its command unwrapped. Codex emits a shell call with the raw
+ * command as the tool name (e.g. "/bin/zsh -lc ls") and no arguments.
+ */
+function normalizeShellToolCall(toolCall: { name: string; arguments?: any }): { name: string; args: any } {
+  const { name, arguments: args } = toolCall;
+  if (name === 'command_execution' && typeof args?.command === 'string') {
+    return { name: 'Bash', args };
+  }
+  if (/^\/(?:bin|usr\/bin)\//.test(name) || /\/(?:bash|zsh|sh)\b/.test(name) || /(?:powershell|pwsh|cmd)(?:\.exe)?\b/i.test(name)) {
+    return { name: 'Bash', args: { command: unwrapShellCommand(name) } };
+  }
+  return { name, args };
+}
+
 // Notification listeners outlive the local `session` reference loaded at the top
 // of `sendMessage`, and SessionManager.updateSessionTitle creates a new session
 // object rather than mutating the existing one. Reading from the DB at notify
@@ -1457,6 +1473,20 @@ export class MessageStreamingHandler {
       }
     };
 
+    // Moves the session to the existing worktree a shell command names. Returns
+    // whether it named one.
+    const adoptWorktreeFromShellCall = async (toolCall: { name: string; arguments?: any }): Promise<boolean> => {
+      const { name, args } = normalizeShellToolCall(toolCall);
+      if (name !== 'Bash' || typeof args?.command !== 'string') return false;
+      const inferredWorktreePath = this.svc.inferWorktreePathFromCommand(args.command, workspacePath);
+      if (!inferredWorktreePath) return false;
+      await this.svc.adoptWorktreeForSession(session, inferredWorktreePath, event);
+      effectiveWorkspacePath = session.worktreePath || effectiveWorkspacePath;
+      permissionsPath = session.worktreeProjectPath || permissionsPath;
+      return true;
+    };
+    const worktreeFoundAtCall = new WeakSet<object>();
+
     // The turn is in flight from here. The tray's ambient surfaces call a
     // running session "not responding" after a silence, and a turn sitting
     // inside one long tool call emits nothing they can hear -- so the tick, not
@@ -2010,26 +2040,12 @@ export class MessageStreamingHandler {
                   // Get window from event sender to enable file watcher attachment
                   const window = BrowserWindow.fromWebContents(event.sender);
 
-                  // Normalize Codex command_execution tool names to 'Bash' so the
-                  // tracker's existing shell-command file extraction logic applies.
-                  // Codex emits these with the raw command as the tool name (e.g. "/bin/zsh -lc ls").
-                  // Unwrap the shell wrapper to get the inner command for file path extraction.
-                  let trackToolName = chunk.toolCall.name;
-                  let trackArgs = chunk.toolCall.arguments;
-                  if (trackToolName === 'command_execution' && typeof trackArgs?.command === 'string') {
-                    trackToolName = 'Bash';
-                  } else if (/^\/(?:bin|usr\/bin)\//.test(trackToolName) || /\/(?:bash|zsh|sh)\b/.test(trackToolName) || /(?:powershell|pwsh|cmd)(?:\.exe)?\b/i.test(trackToolName)) {
-                    trackArgs = { command: unwrapShellCommand(trackToolName) };
-                    trackToolName = 'Bash';
-                  }
+                  // Normalized so the tracker's existing shell-command file
+                  // extraction logic applies to every provider's shell calls.
+                  const { name: trackToolName, args: trackArgs } = normalizeShellToolCall(chunk.toolCall);
 
-                  if (trackToolName === 'Bash' && typeof trackArgs?.command === 'string') {
-                    const inferredWorktreePath = this.svc.inferWorktreePathFromCommand(trackArgs.command, workspacePath);
-                    if (inferredWorktreePath) {
-                      await this.svc.adoptWorktreeForSession(session, inferredWorktreePath, event);
-                      effectiveWorkspacePath = session.worktreePath || effectiveWorkspacePath;
-                      permissionsPath = session.worktreeProjectPath || permissionsPath;
-                    }
+                  if (await adoptWorktreeFromShellCall(chunk.toolCall)) {
+                    worktreeFoundAtCall.add(chunk.toolCall);
                   }
 
                   // Codex reuses raw item IDs (e.g. `item_0`) across turns, so we
@@ -2349,11 +2365,25 @@ export class MessageStreamingHandler {
             break;
 
           // A tool call this turn already saw as `tool_call` has finished. It is
-          // a completion signal, not a second call -- the only thing that acts on
-          // it is the Git journal, whose entry would otherwise show as running
-          // for the rest of the turn and then settle as `interrupted` even when
-          // the command succeeded.
+          // a completion signal, not a second call. Two things act on it: worktree
+          // adoption, because a worktree the command created exists only now, and
+          // the Git journal, whose entry would otherwise show as running for the
+          // rest of the turn and then settle as `interrupted` even when the
+          // command succeeded.
           case 'tool_result':
+            // A call that already named an existing worktree is not checked again:
+            // it may finish after a later call moved the session elsewhere.
+            if (
+              chunk.toolCall
+              && !(chunk.toolCall as { isError?: boolean }).isError
+              && !worktreeFoundAtCall.has(chunk.toolCall)
+            ) {
+              try {
+                await adoptWorktreeFromShellCall(chunk.toolCall);
+              } catch (adoptError) {
+                logger.ai.error('[AIService] Failed to adopt a worktree after a command finished', adoptError);
+              }
+            }
             await recordGitActivity(chunk.toolCall, effectiveWorkspacePath);
             break;
 
