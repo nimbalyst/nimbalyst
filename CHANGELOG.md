@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Terminals at a fractional display scale, such as 125%, compare whole-pixel sizes, so an unchanged size does not trigger a full repaint on every frame.
 - An agent's tracker update with tags in the wrong format now returns an error instead of removing all of the item's tags
 - Tracker items shared by a teammate keep their real creation date instead of the date this computer received them
+- Teammates that finish at the same time are all removed from the team list, instead of some staying listed
 
 ### Removed
 <!-- Removed features go here -->
