@@ -51,7 +51,9 @@ export function inferWorktreePathFromCommand(
   if (idx === -1) return null;
 
   const after = normalizedCommand.slice(idx + worktreePrefix.length);
-  const worktreeName = after.split(/[\s'"\r\n\\/]/)[0];
+  // The name ends at whitespace, a quote, a slash, or a shell operator:
+  // `cd <worktree>; ls` has no space before the semicolon (#2309).
+  const worktreeName = after.split(/[\s'"`;&|()<>\\/]/)[0];
   if (!worktreeName || worktreeName.includes('..')) return null;
 
   const result = path.resolve(path.join(`${normalizedWorkspace}_worktrees`, worktreeName));

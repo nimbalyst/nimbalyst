@@ -49,6 +49,17 @@ describe('worktreeInference', () => {
       expect(inferWorktreePathFromCommand(command, workspace)).toBe(taskWorktree);
     });
 
+    it.each([
+      ['a semicolon', `cd ${taskWorktree}; npm test`],
+      ['&& without a space', `cd ${taskWorktree}&& npm test`],
+      ['a pipe', `ls ${taskWorktree}|wc -l`],
+      ['a subshell', `(cd ${taskWorktree}) && npm test`],
+      ['a redirect', `ls ${taskWorktree}>files.txt`],
+      ['backticks', `echo \`ls ${taskWorktree}\``],
+    ])('ends the worktree name at %s', (_, command) => {
+      expect(inferWorktreePathFromCommand(command, workspace)).toBe(taskWorktree);
+    });
+
     it('rejects .. traversal embedded in a command path', () => {
       const command = `cat ${path.join(worktreesRoot, '..', 'secret')}`;
       expect(inferWorktreePathFromCommand(command, workspace)).toBeNull();
