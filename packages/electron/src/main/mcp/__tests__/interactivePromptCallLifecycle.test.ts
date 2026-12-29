@@ -12,7 +12,9 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { handleAskUserQuestion } from '../tools/askUserQuestionHandler';
-import { countLiveInteractivePrompts, listLiveQuestionIds } from '../tools/interactivePromptLiveness';
+import { handleRequestUserInput } from '../tools/interactiveToolHandlers';
+import { countLiveInteractivePrompts, listLiveQuestionIds, liveQuestionToolName } from '../tools/interactivePromptLiveness';
+import { getRequestUserInputResponseChannel } from '../tools/interactivePromptFallback';
 import { codexQuestionTurns } from '../../services/ai/codexQuestionTurns';
 
 import { attachInteractivePromptCall } from '../tools/interactivePromptKeepalive';
@@ -28,8 +30,41 @@ vi.mock('@nimbalyst/runtime/storage/repositories/AgentMessagesRepository', () =>
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({ AISessionsRepository: { get: async () => ({ provider: seams.provider ?? (seams.cli ? 'claude-code-cli' : 'claude-code') }) } }));
 vi.mock('@nimbalyst/runtime/ai/server/SessionStateManager', () => ({ getSessionStateManager: () => ({ updateActivity: async (...args: unknown[]) => { seams.activity(...args); }, isSessionActive: () => seams.active }) }));
 vi.mock('../../services/ai/pendingPromptPersistence', () => ({ setSessionPendingPrompt: async (...args: unknown[]) => { seams.pending(...args); } }));
-vi.mock('../tools/interactivePromptTranscript', () => ({ isClaudeCliSession: async () => seams.cli, persistInteractivePromptToolResult: seams.persistResult }));
-vi.mock('../tools/codexToolCallResolver', () => ({ resolveToolUseIdFromMcpRequest: async (req: { params: { _meta: { toolUseId: string } } }) => req.params._meta.toolUseId }));
+vi.mock('../tools/interactivePromptTranscript', () => ({
+  isClaudeCliSession: async () => seams.cli,
+  persistInteractivePromptToolResult: seams.persistResult,
+  persistInteractivePromptToolUse: vi.fn(async () => {}),
+}));
+vi.mock('../tools/codexToolCallResolver', () => ({
+  resolveToolUseIdFromMcpRequest: async (req: { params: { _meta: { toolUseId: string } } }) => req.params._meta.toolUseId,
+  resolveRequestUserInputPromptTargets: (id: string) => ({ promptId: id, waiterPromptIds: [id] }),
+}));
+vi.mock('../../services/NotificationService', () => ({
+  notificationService: { showBlockedNotification: vi.fn(async () => {}) },
+}));
+vi.mock('../mcpWorkspaceResolver', () => ({ findWindowIdForWorkspacePath: vi.fn(async () => undefined) }));
+vi.mock('../../utils/privateSettingsStore', () => ({ default: class { get() { return undefined; } set() {} } }));
+vi.mock('../../services/gitCommitProposalTarget', () => ({ resolveGitCommitProposalTarget: vi.fn() }));
+vi.mock('../../services/ai/CommitProposalExecution', () => ({
+  cancelCommitProposalOnce: vi.fn(),
+  commitProposalIdentity: vi.fn(),
+  runCommitProposalOnce: vi.fn(),
+  commitProposalOutcome: vi.fn(),
+}));
+vi.mock('../tools/promptResponsePoll', () => ({
+  findGitCommitProposalResponse: vi.fn(async () => null),
+  findToolPermissionResponse: vi.fn(async () => null),
+}));
+vi.mock('../../services/SessionCommitService', () => ({ SessionCommitService: {} }));
+vi.mock('@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository', () => ({
+  TranscriptMigrationRepository: { hasService: () => false },
+}));
+vi.mock('../../database/PGLiteDatabaseWorker', () => ({
+  database: { query: vi.fn(async () => ({ rows: [] })) },
+}));
+vi.mock('../../services/gitEnv', () => ({ getGitSubprocessEnv: () => ({}) }));
+vi.mock('../../services/ClaudeSettingsManager', () => ({ ClaudeSettingsManager: class {} }));
+vi.mock('../../services/PermissionService', () => ({ getPermissionService: vi.fn(() => ({})) }));
 
 describe('shouldTerminalizePrompt', () => {
   // A question in an old, dead session stays answerable: answering it persists
@@ -431,6 +466,93 @@ describe('AskUserQuestion live question registry', () => {
     } finally {
       seams.cli = true;
       seams.provider = null;
+      ipc.removeAllListeners();
+    }
+  });
+});
+
+// A structured-input form is the sibling of AskUserQuestion. A human turn must
+// close an orphaned form through its own channel, so the form waiter registers
+// its tool name and clears it on every settle path.
+describe('PromptForUserInput live question registry', () => {
+  const fields = [{ type: 'confirm', id: 'ok', label: 'OK' }];
+
+  it.each(['answer', 'abort'] as const)('registers the form and unregisters on %s', async (settleBy) => {
+    vi.clearAllMocks();
+    const ipc = ipcMain as unknown as EventEmitter;
+    const sessionId = `live-form-registry-${settleBy}`;
+    const formId = `form_live_${settleBy}`;
+    const controller = new AbortController();
+    seams.cli = false;
+    seams.provider = null;
+    seams.active = true;
+    seams.windows = [];
+    let settled: Awaited<ReturnType<typeof handleRequestUserInput>> | undefined;
+    const pending = handleRequestUserInput(
+      { fields },
+      sessionId,
+      undefined,
+      { params: { _meta: { toolUseId: formId } } },
+      { signal: controller.signal },
+    ).then((result) => { settled = result; return result; });
+    try {
+      await vi.waitFor(() => expect(listLiveQuestionIds(sessionId)).toEqual([formId]), { timeout: 1000 });
+      expect(liveQuestionToolName(sessionId, formId)).toBe('PromptForUserInput');
+      expect(countLiveInteractivePrompts(sessionId)).toBe(1);
+
+      if (settleBy === 'answer') {
+        ipc.emit(getRequestUserInputResponseChannel(sessionId, formId), null, {
+          answers: { ok: { type: 'confirm', value: true } },
+          respondedBy: 'desktop',
+        });
+      } else {
+        controller.abort();
+      }
+      await pending;
+
+      expect(listLiveQuestionIds(sessionId)).toEqual([]);
+      expect(liveQuestionToolName(sessionId, formId)).toBeUndefined();
+      expect(countLiveInteractivePrompts(sessionId)).toBe(0);
+      if (settleBy === 'abort') expect(settled?.isError).toBe(true);
+    } finally {
+      controller.abort();
+      await pending;
+      seams.cli = true;
+      seams.provider = null;
+      seams.windows = [];
+      ipc.removeAllListeners();
+    }
+  });
+
+  it('test_edge_pre_aborted_form_settles_without_leaving_a_live_question', async () => {
+    vi.clearAllMocks();
+    const ipc = ipcMain as unknown as EventEmitter;
+    const sessionId = 'live-form-registry-pre-aborted';
+    const formId = 'form_live_pre_aborted';
+    const controller = new AbortController();
+    controller.abort();
+    seams.cli = false;
+    seams.provider = null;
+    seams.active = true;
+    seams.windows = [];
+    try {
+      const result = await handleRequestUserInput(
+        { fields },
+        sessionId,
+        undefined,
+        { params: { _meta: { toolUseId: formId } } },
+        { signal: controller.signal },
+      );
+
+      expect(result.isError).toBe(true);
+      expect(listLiveQuestionIds(sessionId)).toEqual([]);
+      expect(liveQuestionToolName(sessionId, formId)).toBeUndefined();
+      expect(countLiveInteractivePrompts(sessionId)).toBe(0);
+      expect(ipc.listenerCount(getRequestUserInputResponseChannel(sessionId, formId))).toBe(0);
+    } finally {
+      seams.cli = true;
+      seams.provider = null;
+      seams.windows = [];
       ipc.removeAllListeners();
     }
   });

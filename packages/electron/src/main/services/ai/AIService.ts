@@ -548,6 +548,7 @@ export class AIService {
         },
         dispatch: ({ sessionId: id, workspacePath: path, window, reason: driveReason }) =>
           this.tryDispatchNextQueuedPrompt(id, path, window, `queue-drive:${driveReason}`, signal),
+        logInfo: (message) => logger.main.info(message),
         logWarn: (message) => logger.main.warn(message),
       },
       { sessionId, workspacePath, reason, projectAsk },

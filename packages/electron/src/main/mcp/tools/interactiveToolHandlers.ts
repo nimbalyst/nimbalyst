@@ -53,6 +53,7 @@ import {
 import {
   clearLiveInteractivePrompt,
   noteLiveInteractivePrompt,
+  registerLiveQuestion,
 } from "./interactivePromptLiveness";
 import {
   attachInteractivePromptCall,
@@ -1507,6 +1508,12 @@ export async function handleRequestUserInput(
   // NIM-2208: separate registry (see interactivePromptLiveness) so the
   // stale-prompt reconcile knows this session is genuinely blocked.
   if (sessionId) noteLiveInteractivePrompt(sessionId);
+  // #2341: remember the question id and its tool so a human turn can close it
+  // even when its tool_use never reached the transcript. Registered before the
+  // executor because an abort there can settle immediately.
+  const unregisterLiveQuestion = sessionId
+    ? registerLiveQuestion(sessionId, promptId, "PromptForUserInput")
+    : undefined;
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -1528,6 +1535,7 @@ export async function handleRequestUserInput(
         kind: 'request_user_input',
         reason,
       });
+      unregisterLiveQuestion?.();
       if (sessionId) clearLiveInteractivePrompt(sessionId);
 
       console.log(

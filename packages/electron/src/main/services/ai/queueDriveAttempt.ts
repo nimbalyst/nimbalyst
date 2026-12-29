@@ -46,6 +46,8 @@ export interface QueueDriveAttemptDeps<W> {
   resolveWindow(workspacePath: string, allowAutoOpen: boolean): Promise<WindowResolution<W>>;
   failAllPending(sessionId: string, errorMessage: string): Promise<number>;
   dispatch(input: { sessionId: string; workspacePath: string; window: W; reason: DriveReason }): Promise<boolean>;
+  /** Informational log for a routine deferral (expected backpressure). */
+  logInfo?(message: string): void;
   logWarn(message: string): void;
 }
 
@@ -90,7 +92,7 @@ export async function runQueueDriveAttempt<W>(
     return null;
   };
   const deferFor = (condition: string): DriveOutcome => {
-    deps.logWarn(
+    deps.logInfo?.(
       `[AIService] queue drive (${reason}): session ${sessionId} pending=${pendingIds.join(',')} blocked by ${condition}`,
     );
     return { kind: 'deferred', reason: 'session-busy' };

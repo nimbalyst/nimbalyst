@@ -119,6 +119,7 @@ import {
   registerLiveQuestion,
 } from '../../../mcp/tools/interactivePromptLiveness';
 import { configureRequestUserInputResume } from '../requestUserInputOrphanedAnswer';
+import { getRequestUserInputResponseChannel } from '../../../mcp/tools/interactivePromptFallback';
 import { AISessionsRepository } from '@nimbalyst/runtime/storage/repositories/AISessionsRepository';
 
 const HUMAN = { inputType: 'user' };
@@ -457,5 +458,53 @@ describe('supersedeOpenQuestions', () => {
     expect(h.rows).toHaveLength(0);
     expect(listLiveQuestionIds(sid)).toEqual([]);
     expect(countLiveInteractivePrompts(sid)).toBe(0);
+  });
+
+  // A structured-input form is not an AskUserQuestion. An orphaned form must be
+  // closed through the request-user-input response channel, and its live
+  // waiter unregisters itself when it settles.
+  it('test_edge_closes_an_orphaned_PromptForUserInput_form_through_its_response_channel', async () => {
+    h.messages = [];
+    const formId = 'form_orphan_live';
+    const unregister = registerLiveQuestion(sid, formId, 'PromptForUserInput');
+    noteLiveInteractivePrompt(sid);
+    const payloads: unknown[] = [];
+    const channel = getRequestUserInputResponseChannel(sid, formId);
+    h.ipcMain.once(channel, (_e: unknown, payload: any) => {
+      payloads.push(payload);
+      markToolResultPersisted(sid, formId);
+      h.rows.push({ sessionId: sid, toolUseId: formId, result: payload });
+      unregister();
+      clearLiveInteractivePrompt(sid);
+    });
+
+    const outcome = await supersedeOpenQuestions({ sessionId: sid, provider: 'claude-code', context: HUMAN });
+
+    expect(outcome.superseded).toEqual([formId]);
+    expect(payloads).toEqual([expect.objectContaining({ cancelled: true, reason: 'superseded' })]);
+    expect(listLiveQuestionIds(sid)).toEqual([]);
+    expect(countLiveInteractivePrompts(sid)).toBe(0);
+    expect(h.rows).toHaveLength(1);
+    expect(setSessionPendingPrompt).toHaveBeenCalledWith(sid, false);
+  });
+
+  it('test_edge_closes_a_codex_question_once_when_the_live_waiter_uses_the_raw_id', async () => {
+    const rawId = 'call_raw_live';
+    const transcriptId = `nimtc|${rawId}|4000|0`;
+    h.messages = [user, question(transcriptId)];
+    const unregister = registerLiveQuestion(sid, rawId);
+    try {
+      const outcome = await supersedeOpenQuestions({ sessionId: sid, provider: 'openai-codex', context: HUMAN });
+
+      expect(outcome).toEqual({ superseded: [transcriptId], skipped: [] });
+      expect(deliverCodexQuestionAnswer).toHaveBeenCalledTimes(1);
+      expect(deliverCodexQuestionAnswer).toHaveBeenCalledWith(
+        sid,
+        transcriptId,
+        expect.objectContaining({ cancelled: true, reason: 'superseded' }),
+      );
+    } finally {
+      unregister();
+    }
   });
 });

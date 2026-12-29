@@ -27,7 +27,7 @@ import type { PromptProvenance } from '@nimbalyst/runtime/ai/server/types';
 import { loadViewMessages } from '../../utils/transcriptHelpers';
 import { getQueuedPromptsStore } from '../RepositoryManager';
 import { getRequestUserInputResponseChannel } from '../../mcp/tools/interactivePromptFallback';
-import { hasLiveInteractivePrompt, listLiveQuestionIds } from '../../mcp/tools/interactivePromptLiveness';
+import { hasLiveInteractivePrompt, listLiveQuestionIds, liveQuestionToolName } from '../../mcp/tools/interactivePromptLiveness';
 import { reservePromptAnswer } from './PromptAnswerReservation';
 import {
   hasTerminalizedAskUserQuestion,
@@ -114,15 +114,23 @@ export async function snapshotQuestionsToSupersede(args: {
     const { open, superseded } = partitionUnansweredQuestions(view.messages);
     const stillLive = new Set(listLiveQuestionIds(sessionId));
     const inTranscript = new Set<string>([...superseded, ...open].map((q) => q.id));
+    // A card with a result is left alone because an answer may be saved but
+    // not yet picked up by the waiter, and cancelling would drop it. Only
+    // top-level messages are read because partitionUnansweredQuestions reads
+    // only those, so a question nested under a subagent is closable only
+    // through the orphan path.
     for (const message of view.messages) {
       const tool = message.toolCall;
       if (tool?.providerToolCallId && isQuestionTool(tool.toolName)) {
         inTranscript.add(tool.providerToolCallId);
+        for (const alias of getCodexToolLookupAliases(tool.providerToolCallId)) {
+          inTranscript.add(alias);
+        }
       }
     }
     const orphans: UnansweredQuestion[] = liveBeforeLoad
       .filter((id) => stillLive.has(id) && !inTranscript.has(id))
-      .map((id) => ({ id, toolName: 'AskUserQuestion', index: -1 }));
+      .map((id) => ({ id, toolName: liveQuestionToolName(sessionId, id) ?? 'AskUserQuestion', index: -1 }));
     return { sessionId, provider, questions: [...superseded, ...open, ...orphans] };
   } catch (error) {
     // Cleanup only: the send goes ahead, and the UI still shows the question closed.

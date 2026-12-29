@@ -51,18 +51,22 @@ export function hasLiveInteractivePrompt(sessionKey: string): boolean {
   return countLiveInteractivePrompts(sessionKey) > 0;
 }
 
-/** Per-session ids of questions with a live waiter, tracked apart from the count. */
-const liveQuestionIds = new Map<string, Set<string>>();
+/** Per-session question ids with a live waiter, mapped to the tool that asked, tracked apart from the count. */
+const liveQuestionIds = new Map<string, Map<string, string>>();
 
-/** Register a live question id; returns an idempotent unregister function. */
-export function registerLiveQuestion(sessionId: string, questionId: string): () => void {
+/** Register a live question id and its tool; returns an idempotent unregister function. */
+export function registerLiveQuestion(
+  sessionId: string,
+  questionId: string,
+  toolName: string = 'AskUserQuestion',
+): () => void {
   if (!sessionId || !questionId) return () => {};
   let ids = liveQuestionIds.get(sessionId);
   if (!ids) {
-    ids = new Set();
+    ids = new Map();
     liveQuestionIds.set(sessionId, ids);
   }
-  ids.add(questionId);
+  ids.set(questionId, toolName);
   let unregistered = false;
   return () => {
     if (unregistered) return;
@@ -77,5 +81,10 @@ export function registerLiveQuestion(sessionId: string, questionId: string): () 
 /** Ids of questions currently waiting on an answer for this session. */
 export function listLiveQuestionIds(sessionId: string): string[] {
   const ids = liveQuestionIds.get(sessionId);
-  return ids ? [...ids] : [];
+  return ids ? [...ids.keys()] : [];
+}
+
+/** Tool that asked the live question with this id, or undefined when it is not live. */
+export function liveQuestionToolName(sessionId: string, questionId: string): string | undefined {
+  return liveQuestionIds.get(sessionId)?.get(questionId);
 }
