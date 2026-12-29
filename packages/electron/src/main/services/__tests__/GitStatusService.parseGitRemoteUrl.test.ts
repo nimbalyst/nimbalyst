@@ -4,7 +4,9 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, it, expect, vi } from 'vitest';
+import { pathToFileURL } from 'node:url';
+import { afterAll, afterEach, beforeAll, describe, it, expect, vi } from 'vitest';
+import { assertGitSandbox, FIXTURE_IDENTITY_ARGS, gitSandboxEnv, sandboxProcessGitEnv } from '../testSupport/gitTestSandbox';
 
 // Local test remotes have file:// URLs, which carry no owner/repo slug. When
 // set, `getRemotes` reports these GitHub-style URLs instead; the fetch itself
@@ -30,13 +32,20 @@ const temporaryRepos: string[] = [];
 function createRepository(): string {
   const repo = mkdtempSync(join(tmpdir(), 'nim-github-remote-'));
   temporaryRepos.push(repo);
-  execFileSync('git', ['init', '--quiet', repo]);
+  execFileSync('git', ['init', '--quiet', repo], { env: gitSandboxEnv() });
   return repo;
 }
 
-function git(repo: string, ...args: string[]): void {
-  execFileSync('git', ['-C', repo, ...args]);
+/** Runs git in a scratch repository, refusing if git resolves to any other one. */
+function git(repo: string, ...args: string[]): string {
+  assertGitSandbox(repo);
+  return execFileSync('git', ['-C', repo, ...args], { env: gitSandboxEnv(), encoding: 'utf8' }).trim();
 }
+
+// The code under test spawns git with process.env.
+let restoreGitEnv: () => void;
+beforeAll(() => { restoreGitEnv = sandboxProcessGitEnv(); });
+afterAll(() => restoreGitEnv());
 
 afterEach(() => {
   remoteListing.value = null;
@@ -106,38 +115,67 @@ describe('remoteNameForRepo', () => {
     expect(remoteNameForRepo(remotes, 'contributor/project')).toBe('origin');
   });
 
-  it('falls back to origin when no remote points at the repository', () => {
-    expect(remoteNameForRepo(remotes, 'someone/else')).toBe('origin');
-    expect(remoteNameForRepo([], 'maintainer/project')).toBe('origin');
+  it('rejects a repository that no remote points at, even with an origin', () => {
+    expect(() => remoteNameForRepo(remotes, 'someone/else')).toThrow('No git remote points at someone/else');
+    expect(() => remoteNameForRepo([], 'maintainer/project')).toThrow('No git remote points at maintainer/project');
+  });
+
+  it('rejects the same owner/repo on two hosts, naming the remotes', () => {
+    const mirrored = [
+      { name: 'origin', refs: { fetch: 'git@ghe.example.com:maintainer/project.git' } },
+      ...remotes.slice(1),
+    ];
+    expect(() => remoteNameForRepo(mirrored, 'maintainer/project')).toThrow(/different hosts.*origin.*upstream/);
+  });
+
+  it('accepts two remotes for the same repository on one host', () => {
+    const duplicated = [
+      { name: 'ssh', refs: { fetch: 'git@GitHub.com:maintainer/project.git' } },
+      ...remotes,
+    ];
+    expect(remoteNameForRepo(duplicated, 'maintainer/project')).toBe('ssh');
   });
 });
 
 describe('fetchPullRequestHead', () => {
-  /** A new bare repository. */
-  function bareRepo(): string {
-    const dir = join(createRepository(), 'remote.git');
-    execFileSync('git', ['init', '--quiet', '--bare', dir]);
-    return dir;
+  /** A new bare repository holding `subject` as the head commit of pull request 7. */
+  function remoteWithPullRequest(subject: string): string {
+    const bare = join(createRepository(), 'remote.git');
+    execFileSync('git', ['init', '--quiet', '--bare', bare], { env: gitSandboxEnv() });
+    const seed = createRepository();
+    git(seed, ...FIXTURE_IDENTITY_ARGS, 'commit', '-q', '--allow-empty', '-m', subject);
+    git(seed, 'push', '-q', bare, 'HEAD:refs/pull/7/head');
+    return pathToFileURL(bare).href;
   }
 
-  it('fetches the pull request from the remote of its repository, not origin', async () => {
-    const fork = bareRepo();
-    const upstream = bareRepo();
-    const seed = createRepository();
-    git(seed, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'pr head');
-    git(seed, 'push', '-q', upstream, 'HEAD:refs/pull/7/head');
+  /** A workspace whose origin (a fork) and upstream both have a pull request 7. */
+  function forkWorkspace(): string {
     const workspace = createRepository();
-    git(workspace, 'remote', 'add', 'origin', `file://${fork}`);
-    git(workspace, 'remote', 'add', 'upstream', `file://${upstream}`);
+    git(workspace, 'remote', 'add', 'origin', remoteWithPullRequest('fork pr'));
+    git(workspace, 'remote', 'add', 'upstream', remoteWithPullRequest('upstream pr'));
     remoteListing.value = [
       { name: 'origin', refs: { fetch: 'git@github.com:contributor/project.git', push: '' } },
       { name: 'upstream', refs: { fetch: 'https://github.com/maintainer/project.git', push: '' } },
     ];
+    return workspace;
+  }
 
-    const branch = await fetchPullRequestHead(workspace, 'maintainer/project', 7);
+  it('fetches from the remote of the pull request, under a branch name that is free', async () => {
+    const workspace = forkWorkspace();
 
-    expect(branch).toBe('pr-7');
-    expect(execFileSync('git', ['-C', workspace, 'log', '-1', '--format=%s', 'pr-7'], { encoding: 'utf8' }).trim()).toBe('pr head');
+    expect(await fetchPullRequestHead(workspace, 'maintainer/project', 7)).toBe('pr-7');
+    expect(git(workspace, 'log', '-1', '--format=%s', 'pr-7')).toBe('upstream pr');
+
+    expect(await fetchPullRequestHead(workspace, 'contributor/project', 7)).toBe('pr-7-2');
+    expect(git(workspace, 'log', '-1', '--format=%s', 'pr-7-2')).toBe('fork pr');
+    expect(git(workspace, 'log', '-1', '--format=%s', 'pr-7')).toBe('upstream pr');
+  });
+
+  it('fetches nothing when no remote matches, though origin has a pull request with that number', async () => {
+    const workspace = forkWorkspace();
+
+    await expect(fetchPullRequestHead(workspace, 'someone/else', 7)).rejects.toThrow('No git remote points at someone/else');
+    expect(git(workspace, 'branch', '--list')).toBe('');
   });
 });
 

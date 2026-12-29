@@ -6,7 +6,7 @@ import { remoteNameForRepo } from './GitStatusService';
  *
  * The fetch goes to the remote whose URL points at the pull request's
  * repository, so a fork with an `upstream` remote fetches the right pull
- * request. A repository with no matching remote uses `origin`, as before.
+ * request. Rejects without fetching when no single remote matches.
  *
  * Args:
  *     workspacePath::string: The repository to fetch into.

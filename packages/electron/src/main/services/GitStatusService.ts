@@ -1373,13 +1373,26 @@ export function parseGitRemoteUrl(url: string): { remote: string; host: string }
  *     repo::string: The `owner/repo` slug, compared without regard to case.
  *
  * Returns:
- *     string: The matching remote name, or `'origin'` when none matches.
+ *     string: The matching remote name.
+ *
+ * Throws when no remote matches, or when the slug matches on more than one
+ * host: a guess could name a different repository.
  */
 export function remoteNameForRepo(
   remotes: Array<{ name: string; refs: { fetch: string } }>,
   repo: string,
 ): string {
   const wanted = repo.toLowerCase();
-  const match = remotes.find((r) => parseGitRemoteUrl(r.refs.fetch)?.remote.toLowerCase() === wanted);
-  return match?.name ?? 'origin';
+  const matches = remotes.flatMap(({ name, refs }) => {
+    const parsed = parseGitRemoteUrl(refs.fetch);
+    return parsed?.remote.toLowerCase() === wanted ? [{ name, host: parsed.host.toLowerCase() }] : [];
+  });
+  if (matches.length === 0) {
+    throw new Error(`No git remote points at ${repo}. Add a remote for it and try again.`);
+  }
+  if (matches.some(({ host }) => host !== matches[0].host)) {
+    const names = matches.map(({ name, host }) => `${name} (${host})`).join(', ');
+    throw new Error(`Git remotes on different hosts point at ${repo}: ${names}. Cannot tell which one has the pull request.`);
+  }
+  return matches[0].name;
 }
