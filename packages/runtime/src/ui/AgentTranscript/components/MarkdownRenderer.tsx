@@ -11,7 +11,7 @@ import { useAtomValue } from 'jotai';
 import { isFenceClosed, isMermaidLanguage } from '../utils/mermaidFence';
 import { TranscriptMermaidBlock } from './TranscriptMermaidBlock';
 import { rehypeTextColorSpans } from '../markdown/rehypeTextColorSpans';
-import { isAutolinkableFilePath, rehypeAutolinkFilePaths } from '../markdown/rehypeAutolinkFilePaths';
+import { isRelativeFileLinkPath, rehypeAutolinkFilePaths } from '../markdown/rehypeAutolinkFilePaths';
 import { rehypeAutolinkTrackerRefs } from '../markdown/rehypeAutolinkTrackerRefs';
 import { rehypeAutolinkSessionRefs } from '../markdown/rehypeAutolinkSessionRefs';
 import { TrackerReferenceChip } from '../../../plugins/TrackerLinkPlugin';
@@ -509,8 +509,10 @@ function collapseDotSegments(relativePath: string): string {
  * Matches a Windows drive-letter absolute path, tolerating a single spurious
  * leading slash (`/D:/...`) that some link sources prepend. Capture group 1 is
  * the normalized path without the leading slash (e.g. `D:/work/foo.pas`).
+ * The markdown parser percent-encodes the backslashes of a link destination,
+ * so `D:\work` arrives here as `D:%5Cwork`.
  */
-const WINDOWS_DRIVE_PATH_RE = /^\/?([A-Za-z]:[\\/].*)$/;
+const WINDOWS_DRIVE_PATH_RE = /^\/?([A-Za-z]:(?:[\\/]|%5C).*)$/i;
 
 /**
  * react-markdown's `defaultUrlTransform` treats a Windows drive letter (`D:`)
@@ -633,10 +635,10 @@ export function resolveTranscriptFileTargetFromHref(href?: string): TranscriptFi
 
   if (!isAbsoluteFilePath(cleanedPath)) {
     // A relative href (`local-dev/plans/x.md`, `./notes.md`) is a file link
-    // when it has the shape a bare path needs to be autolinked. It stays
+    // when it has the shape of a file path, spaces included. It stays
     // relative, like an autolinked path: the host joins it to the session's
     // directory. A relative remainder of the marker above is not such a link.
-    if (hasAbsPathMarker || !isAutolinkableFilePath(cleanedPath)) return null;
+    if (hasAbsPathMarker || !isRelativeFileLinkPath(cleanedPath)) return null;
     cleanedPath = collapseDotSegments(cleanedPath);
   }
 

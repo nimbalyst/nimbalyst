@@ -67,6 +67,26 @@ describe('rehypeAutolinkFilePaths path detection', () => {
   });
 
   /**
+   * Segment characters were ASCII-only, so a single non-Latin folder or file
+   * name made the whole path unlinkable.
+   */
+  describe('non-Latin path segments', () => {
+    const cases: Array<[string, string[]]> = [
+      ['C:\\Users\\Егор\\notes\\отчёт.md', ['C:\\Users\\Егор\\notes\\отчёт.md']],
+      ['see N:\\dev\\проект\\notes\\a.md now', ['N:\\dev\\проект\\notes\\a.md']],
+      ['см. docs/план.md:12', ['docs/план.md:12']],
+      ['/home/josé/文档/readme.txt', ['/home/josé/文档/readme.txt']],
+    ];
+    it.each(cases)('links %j', (input, expected) => {
+      expect(linkedPaths(input)).toEqual(expected);
+    });
+
+    it('still leaves non-Latin prose alone', () => {
+      expect(linkedPaths('выбор и/или компромисс')).toEqual([]);
+    });
+  });
+
+  /**
    * Agents often write a file as `@docs/plan.md`, the same "@" shorthand people
    * use to mention a file in a chat box. The "@" is not part of the real path,
    * so clicking the link used to look for `<workspace>/@docs/plan.md`, which
@@ -181,6 +201,61 @@ describe('rehypeAutolinkFilePaths tree transform', () => {
     // Fenced code and existing-anchor subtrees are untouched.
     expect(pre.children[0].children[0]).toEqual({ type: 'text', value: 'src/a/bar.ts' });
     expect(anchor.children[0]).toEqual({ type: 'text', value: 'src/a/baz.ts' });
+  });
+
+  /**
+   * A space ended the match, so `C:\Users\Jane Doe\notes\a.md` in inline code
+   * was linked from `Doe\…` onward — a relative path that does not exist, and
+   * a dead link for every Windows user with a space in their account name.
+   */
+  describe('inline code that is one absolute path with spaces', () => {
+    const linkedIn = (value: string): string[] => {
+      const tree = {
+        type: 'root',
+        children: [{ type: 'element', tagName: 'code', children: [{ type: 'text', value }] }],
+      };
+      run(tree);
+      return ((tree.children[0] as any).children as any[])
+        .filter((n) => n.type === 'element' && n.tagName === 'a')
+        .map((n) => n.properties.dataFilePath as string);
+    };
+
+    const linksWhole: string[] = [
+      'C:\\Users\\Jane Doe\\notes\\REPORT.md',
+      'C:/Users/Jane Doe/notes/REPORT.md:12',
+      'C:\\Program Files\\App\\config file.json',
+      'C:\\Program Files (x86)\\App\\settings.ini',
+      'C:\\Users\\Jane\\OneDrive - Contoso\\notes\\a.md',
+      '/Users/Jane Doe/Documents/plan.md',
+      'C:\\My Report.md',
+      '\\\\server\\Shared Docs\\spec.docx',
+      'C:\\Users\\Егор Соколов\\Документы\\отчёт.md',
+    ];
+    it('opens an @-prefixed absolute path with spaces without the mention prefix', () => {
+      const path = 'C:\\Users\\Егор Соколов\\Документы\\отчёт.md:42';
+      expect(linkedIn('@' + path)).toEqual([path]);
+    });
+
+    it.each(linksWhole)('links all of %j', (value) => {
+      expect(linkedIn(value)).toEqual([value]);
+    });
+
+    it('keeps the old split for code that is not just an absolute path', () => {
+      expect(linkedIn('cat src/a/foo.ts')).toEqual(['src/a/foo.ts']);
+      expect(linkedIn('/usr/bin/tool --out out/x.txt')).toEqual(['out/x.txt']);
+    });
+
+    it('links only the file argument of a slash command', () => {
+      expect(linkedIn('/implement docs/plan.md')).toEqual(['docs/plan.md']);
+      expect(linkedIn('/implement plan.md')).toEqual([]);
+    });
+
+    // Documented trade-off, not a goal: without checking the disk this shape
+    // cannot be told apart from `C:\Users\Jane Doe\a.md`. If it changes,
+    // update the comment on WHOLE_CODE_PATH_RE too.
+    it('links a command with an absolute program path as one path', () => {
+      expect(linkedIn('/usr/bin/git log src/a.ts')).toEqual(['/usr/bin/git log src/a.ts']);
+    });
   });
 
   it('links a path inside a paragraph element', () => {
