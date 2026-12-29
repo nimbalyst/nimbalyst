@@ -832,6 +832,30 @@ describe('ToolPermissionWidget', () => {
     expect(screen.getByTestId('tool-permission-allow-once')).toBeDefined();
   });
 
+  it('shows permission help outside the clipped card and dismisses it on mouse leave', async () => {
+    const message = makeToolMessage('ToolPermission', {
+      requestId: 'req-help', toolName: 'Bash', rawCommand: 'git status', pattern: 'Bash(git status:*)',
+    });
+    render(
+      <Wrapper>
+        <ToolPermissionWidget message={message} isExpanded={false} onToggle={() => {}} sessionId="no-host-session" />
+      </Wrapper>
+    );
+    const card = screen.getByTestId('tool-permission-widget');
+    const icon = screen.getByLabelText('Permission Options');
+    fireEvent.mouseEnter(icon);
+    const help = await screen.findByRole('tooltip');
+    expect(card.contains(help)).toBe(false);
+    expect(icon.getAttribute('aria-describedby')).toBe(help.id);
+    fireEvent.mouseLeave(icon, { relatedTarget: help });
+    fireEvent.mouseEnter(help);
+    expect(screen.getByRole('tooltip')).toBe(help);
+    fireEvent.mouseLeave(help, { relatedTarget: document.body });
+    fireEvent.mouseMove(document.body, { clientX: 500, clientY: 500 });
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
+    expect(icon.hasAttribute('aria-describedby')).toBe(false);
+  });
+
   it('renders granted state from tool result', () => {
     const message = makeToolMessage(
       'ToolPermission',
