@@ -13,9 +13,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+- iOS message box: the add button, text and send button line up, several photos can be added at once, photos and camera open as half-height sheets, and images paste from the text field's own menu.
+- iOS: a long paste is attached as a text file instead of filling the message field; pastes over about 300 KB need this desktop version.
 
 ### Fixed
 <!-- Bug fixes go here -->
+- iOS: a prompt queued during a running turn stays in the queue strip, marked Sending and then Queued, instead of appearing mid-turn in the transcript and hiding one of the agent's messages.
+- iOS: fixed three cases where the Thinking indicator was missing while a session was running.
+- Change tracking skips named pipes and other non-regular files in a workspace instead of waiting to read them.
+- When many files change at once, the file tree lists each affected folder once per batch.
+- The git snapshot and session-naming choice from a Claude session's first turn are saved with the session and reused after a restart or unarchive.
+- Saved images in earlier chat messages can be shown after a restart without attaching something new first.
+- On macOS, looking up the `agy` command line tool skips the Antigravity editor's launcher of the same name.
+- Project sync: a newer version from another device that arrives during an unchanged local save is still written if a later message about the file cannot be decrypted.
+- Terminals at a fractional display scale, such as 125%, compare whole-pixel sizes, so an unchanged size does not trigger a full repaint on every frame.
+- An agent's tracker update with tags in the wrong format returns an error instead of clearing the item's tags.
+- A tracker item newly received from a teammate shows the date it was created instead of the date it was received.
+- Agent teammates that finish at the same time are each removed from the team's member file.
+- Saving a session's teammates, task board or todos writes only that detail, so it does not overwrite a session phase changed at the same moment.
+- A failed read of an organization's member list leaves your role unresolved instead of treating you as a member.
+- The sessions Kanban board remembers which columns are collapsed in each workspace.
+- Pressing Escape in the message box while a reply is running stops the reply as well as closing an open walkthrough callout.
+- The Permission Options tooltip opens outside the tool approval card, so the card does not cut it off.
+- GIF previews in the transcript use the frame delays set in the file, and a tall GIF shown on its own leaves room for its controls.
+- The desktop sidebar clears a session's waiting-for-input badge after you answer or cancel a form, and keeps it while another form in that session is open.
+- Merging or approving a pull request reports success when GitHub accepted the action but the follow-up refresh failed.
+- Switching projects during a commit keeps the git panel's commit status with the project the commit was started in.
+- In a window with several projects, switching between them keeps each session's open file tabs.
+- A stray backtick in a wiki page does not hide page links in later paragraphs from renames and moves.
+- Built-in letter shortcuts, such as Ctrl+B for the sidebar, match by physical key when the keyboard layout types non-Latin letters, such as Russian.
 - Messages sent while Claude background agents work now reach the running reply, and a question nobody can answer any more no longer holds back queued messages after your next message.
 
 ### Removed

@@ -8,6 +8,7 @@
  */
 
 import React, { useEffect, useRef } from 'react';
+import { shortcutKey } from '@nimbalyst/runtime/utils/shortcutKey';
 import { MaterialSymbol } from '@nimbalyst/runtime/ui/icons/MaterialSymbol';
 import { getTypeIcon } from '@nimbalyst/runtime/plugins/TrackerPlugin/components/trackerColumns';
 import type { TrackerTypeChoice } from './rankTrackerTypes';
@@ -60,12 +61,12 @@ export const TrackerTypePicker: React.FC<TrackerTypePickerProps> = ({
   }, [activeIndex, choices.length]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'ArrowDown' || (event.key === 'n' && event.ctrlKey)) {
+    if (event.key === 'ArrowDown' || (event.ctrlKey && shortcutKey(event) === 'n')) {
       event.preventDefault();
       onActiveIndexChange(Math.min(activeIndex + 1, choices.length - 1));
       return;
     }
-    if (event.key === 'ArrowUp' || (event.key === 'p' && event.ctrlKey)) {
+    if (event.key === 'ArrowUp' || (event.ctrlKey && shortcutKey(event) === 'p')) {
       event.preventDefault();
       onActiveIndexChange(Math.max(activeIndex - 1, 0));
       return;

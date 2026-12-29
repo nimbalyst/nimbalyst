@@ -10,4 +10,8 @@ The [runbook](Ops/Runbook.md) has no id, the [ops folder](Ops/ "id=dir_x") is a 
 
 A [gone page](Gone.md "id=01JGONE0000000000000000000"), a [trashed one](Old.md "id=01JTRASHED00000000000000AA"), and [the web](https://example.com).
 
+A stray ` backtick here.
+
+The [guide](Docs/Guide.md) in the next paragraph is still a link.
+
 `[not a link](Home.md)`

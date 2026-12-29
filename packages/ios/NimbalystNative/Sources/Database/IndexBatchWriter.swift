@@ -238,14 +238,7 @@ enum IndexBatchWriter {
                     // to exist first. Writing a first-ever session's remote queue
                     // before its row failed the whole transaction.
                     if let prompts = pendingPrompts.removeValue(forKey: sessionId) {
-                        // Locally-created prompts have no source and are kept.
-                        try QueuedPrompt
-                            .filter(QueuedPrompt.Columns.sessionId == sessionId)
-                            .filter(QueuedPrompt.Columns.source != nil)
-                            .deleteAll(db)
-                        for prompt in prompts {
-                            try prompt.save(db)
-                        }
+                        try DatabaseManager.applyRemoteQueue(prompts, sessionId: sessionId, in: db)
                     }
                 }
                 pending.removeAll()

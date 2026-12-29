@@ -71,6 +71,10 @@ vi.mock('../WorkspaceEventBus', () => ({
 }));
 
 // Mock fs/promises
+vi.mock('../../utils/readRegularFile', () => ({
+  readRegularFile: (filePath: string) => mockReadFile(filePath, 'utf-8'),
+}));
+
 vi.mock('fs/promises', () => ({
   readFile: (...args: any[]) => mockReadFile(...args),
   stat: (...args: any[]) => mockStat(...args),

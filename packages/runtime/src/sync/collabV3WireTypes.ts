@@ -65,11 +65,11 @@ export interface EncryptedQueuedPrompt {
   /** IV for prompt decryption (base64) */
   iv: string;
   timestamp: number;
-  /** Encrypted image attachments from mobile (each independently encrypted) */
+  /** Encrypted image and text attachments from mobile (each independently encrypted) */
   encryptedAttachments?: WireEncryptedAttachment[];
 }
 
-/** An encrypted image attachment on the wire */
+/** An encrypted image or pasted-text attachment on the wire */
 export interface WireEncryptedAttachment {
   id: string;
   filename: string;
@@ -82,6 +82,8 @@ export interface WireEncryptedAttachment {
   size: number;
   width?: number;
   height?: number;
+  /** "deflate" when the plaintext bytes are raw DEFLATE (large pasted text). Absent otherwise. */
+  compression?: 'deflate';
 }
 
 /** Plaintext queued prompt (after decryption) */

@@ -46,6 +46,8 @@ export interface SessionHistoryLayout {
    */
   manualOrder: string[];
   viewMode: 'list' | 'kanban';
+  /** Phase columns collapsed on the sessions Kanban board. */
+  collapsedKanbanColumns: string[];
   /** One line per session row instead of title plus a metadata line. */
   compactRows: boolean;
   /** Thin context-window fill bar under each session title. */
@@ -96,6 +98,7 @@ const DEFAULT_SESSION_HISTORY_LAYOUT: SessionHistoryLayout = {
   sortOrder: 'updated',
   manualOrder: [],
   viewMode: 'list',
+  collapsedKanbanColumns: [],
   compactRows: false,
   showContextUsage: false,
 };
@@ -129,6 +132,9 @@ export function mergeWithDefaults(persisted: Partial<AgentModeLayout> | undefine
       : 'updated',
     manualOrder: Array.isArray(persisted?.sessionHistoryLayout?.manualOrder)
       ? persisted.sessionHistoryLayout.manualOrder.filter((id): id is string => typeof id === 'string')
+      : [],
+    collapsedKanbanColumns: Array.isArray(persisted?.sessionHistoryLayout?.collapsedKanbanColumns)
+      ? persisted.sessionHistoryLayout.collapsedKanbanColumns.filter((key): key is string => typeof key === 'string')
       : [],
     compactRows: persisted?.sessionHistoryLayout?.compactRows === true,
     showContextUsage: persisted?.sessionHistoryLayout?.showContextUsage === true,
@@ -230,6 +236,11 @@ export const showContextUsageAtom = atom(
 /** View mode for session history (list or kanban) */
 export const viewModeAtom = atom(
   (get) => get(agentModeLayoutAtom).sessionHistoryLayout.viewMode
+);
+
+/** Phase columns collapsed on the sessions Kanban board */
+export const collapsedKanbanColumnsAtom = atom(
+  (get) => get(agentModeLayoutAtom).sessionHistoryLayout.collapsedKanbanColumns
 );
 
 /** Whether the todo panel is collapsed */
@@ -357,12 +368,9 @@ function schedulePersist(workspacePath: string, patch: LayoutPatch): void {
       ? { sessionHistoryLayout: { ...pending.sessionHistoryLayout, ...patch.sessionHistoryLayout } }
       : {}),
   });
-  const existing = persistTimers.get(workspacePath);
-  if (existing) {
-    clearTimeout(existing);
-  }
+  clearTimeout(persistTimers.get(workspacePath));
 
-  const timer = setTimeout(async () => {
+  const persist = async () => {
     persistTimers.delete(workspacePath);
     const layoutPatch = pendingPatches.get(workspacePath);
     pendingPatches.delete(workspacePath);
@@ -373,9 +381,15 @@ function schedulePersist(workspacePath: string, patch: LayoutPatch): void {
     } catch (err) {
       console.error('[agentMode] Failed to persist layout:', err);
     }
-  }, 500);
+  };
 
-  persistTimers.set(workspacePath, timer);
+  // A column toggle is one click, not a drag, so it is sent at once. A delayed
+  // send is lost on reload, and a workspace switch back reads the old layout.
+  if (patch.sessionHistoryLayout?.collapsedKanbanColumns) {
+    void persist();
+  } else {
+    persistTimers.set(workspacePath, setTimeout(persist, 500));
+  }
 }
 
 // ============================================================

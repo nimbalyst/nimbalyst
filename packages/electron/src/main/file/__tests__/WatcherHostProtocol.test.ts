@@ -77,6 +77,10 @@ vi.mock('fs/promises', async () => {
   const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
   return { ...actual, readFile: h.readFile, access: h.access, stat: h.stat };
 });
+// Opens the file through `fs`, so the virtual files above need their own hook here.
+vi.mock('../../utils/readRegularFile', () => ({
+  readRegularFile: (filePath: string) => h.readFile(filePath),
+}));
 vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [] } }));
 vi.mock('chokidar', () => ({ default: { watch: h.chokidarWatch } }));
 vi.mock('../../utils/gitExcludes', () => ({

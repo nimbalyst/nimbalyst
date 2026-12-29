@@ -1,6 +1,7 @@
 // @vitest-environment node
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { listAgyModels, type AgyExecFile } from '../agyModels';
+import { listAgyModels, resolveAgyBinaryPath, type AgyExecFile } from '../agyModels';
 
 describe('listAgyModels', () => {
   it('coalesces concurrent calls for the same command into a single subprocess', async () => {
@@ -58,5 +59,44 @@ describe('listAgyModels', () => {
       'antigravity-gemini-agent:agy/default',
       'antigravity-gemini-agent:agy/gemini-4-carbon-medium',
     ]);
+  });
+});
+
+describe('resolveAgyBinaryPath', () => {
+  const homeDir = '/Users/dev';
+  const editorShim = path.join(homeDir, '.antigravity/antigravity/bin', 'agy');
+  const editorLauncher = '/Applications/Antigravity.app/Contents/Resources/app/bin/antigravity';
+  const resolve = (links: Record<string, string>, enhancedPath: string) => resolveAgyBinaryPath({
+    platform: 'darwin',
+    env: {},
+    homeDir,
+    enhancedPath,
+    fileExists: candidate => candidate in links,
+    realPath: candidate => links[candidate],
+  });
+
+  it('does not return the Antigravity editor launcher when the agent CLI is not installed', () => {
+    expect(resolve({ [editorShim]: editorLauncher }, path.dirname(editorShim))).toBeNull();
+  });
+
+  it('skips an editor launcher linked from a standard location and finds the agent CLI later on PATH', () => {
+    const linkedLauncher = '/usr/local/bin/agy';
+    const agentCli = path.join('/opt/tools/bin', 'agy');
+    expect(resolve(
+      { [linkedLauncher]: editorLauncher, [editorShim]: editorLauncher, [agentCli]: agentCli },
+      `${path.dirname(editorShim)}:/opt/tools/bin`,
+    )).toBe(agentCli);
+  });
+
+  it('keeps a candidate whose real path cannot be read', () => {
+    const agentCli = path.join(homeDir, '.local/bin', 'agy');
+    expect(resolveAgyBinaryPath({
+      platform: 'darwin',
+      env: {},
+      homeDir,
+      enhancedPath: '',
+      fileExists: candidate => candidate === agentCli,
+      realPath: () => { throw new Error('EACCES'); },
+    })).toBe(agentCli);
   });
 });

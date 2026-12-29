@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => {
     getWorkspaceNavigationHistory: vi.fn(() => null),
     setupDocumentServiceHandlers: vi.fn(),
     addNimAssetRoot: vi.fn(),
+    registerProjectAttachmentAssetRoots: vi.fn(),
     getMcpConfigService: vi.fn(() => ({ stopWatchingWorkspaceConfig: vi.fn() })),
     restoreNavigationState: vi.fn(),
     fakeBrowserWindowId: 1,
@@ -59,8 +60,12 @@ vi.mock('@nimbalyst/runtime/core/FileSystemService', async (importOriginal) => (
 vi.mock('../../protocols/nimAssetProtocol', () => ({
   addNimAssetRoot: mocks.addNimAssetRoot,
 }));
+vi.mock('../../protocols/nimAssetAttachmentRoots', () => ({
+  registerProjectAttachmentAssetRoots: mocks.registerProjectAttachmentAssetRoots,
+}));
 
 vi.mock('../../utils/store', () => ({
+  attachFolderToWorkspace: (_workspace: string, folder: string) => ({ ok: true, attachedFolders: [folder] }),
   addToRecentItems: mocks.addToRecentItems,
   getWorkspaceNavigationHistory: mocks.getWorkspaceNavigationHistory,
 }));
@@ -113,7 +118,11 @@ vi.mock('../../window/serviceRegistry', () => ({
 
 vi.mock('fs', async () => {
   const actual = await vi.importActual<typeof import('fs')>('fs');
-  return { ...actual, existsSync: () => true };
+  return {
+    ...actual,
+    existsSync: (path: string) => path !== '/ws/missing',
+    statSync: (path: string) => path === '/ws/attached' ? { isDirectory: () => true } : actual.statSync(path),
+  };
 });
 
 class FakeService {
@@ -134,6 +143,7 @@ vi.mock('../../services/ElectronFileSystemService', () => ({
 }));
 
 vi.mock('electron', () => ({
+  dialog: { showMessageBox: vi.fn().mockResolvedValue({ response: 0 }) },
   BrowserWindow: {
     fromWebContents: () => ({ id: mocks.fakeBrowserWindowId }),
     getAllWindows: () => mocks.windowBounds.map(bounds => ({
@@ -188,6 +198,7 @@ describe('MultiProjectRailHandlers', () => {
     mocks.documentServices.clear();
     mocks.fileSystemServices.clear();
     mocks.windowStates.clear();
+    mocks.registerProjectAttachmentAssetRoots.mockClear();
     mocks.startWorkspaceWatcher.mockReset();
     mocks.stopWorkspaceWatcher.mockReset();
     mocks.stopProjectFileSync.mockReset();
@@ -217,7 +228,24 @@ describe('MultiProjectRailHandlers', () => {
       expect(mocks.documentServices.has('/ws/b')).toBe(true);
       expect(mocks.fileSystemServices.has('/ws/b')).toBe(true);
       expect(mocks.windowStates.get(1)?.additionalWorkspacePaths).toEqual(['/ws/b']);
+      expect(mocks.registerProjectAttachmentAssetRoots).toHaveBeenCalledWith('/ws/b');
       expect(mocks.notifyWorkspaceUsageChanged).toHaveBeenCalledTimes(1);
+    });
+
+    it('never grants access to saved images for a relative or missing project', async () => {
+      mocks.windowStates.set(1, makeState({ workspacePath: '/ws/a' }));
+      await invoke('workspace:register-additional', { workspacePath: 'relative' }, 1);
+      await invoke('workspace:register-additional', { workspacePath: '/ws/missing' }, 1);
+      expect(mocks.registerProjectAttachmentAssetRoots).not.toHaveBeenCalled();
+    });
+
+    it('attaching a folder starts its services without granting access to its external chat images', async () => {
+      mocks.windows.clear();
+      mocks.windowStates.set(1, makeState({ workspacePath: '/ws/a' }));
+      const result = await invoke('workspace:attach-folder', { workspacePath: '/ws/a', folderPath: '/ws/attached' }, 1);
+      expect(result).toMatchObject({ success: true });
+      expect(mocks.documentServices.has('/ws/attached')).toBe(true);
+      expect(mocks.registerProjectAttachmentAssetRoots).not.toHaveBeenCalled();
     });
 
     it('does NOT start the watcher (regression guard for fix #1)', async () => {

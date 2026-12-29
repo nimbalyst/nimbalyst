@@ -395,6 +395,25 @@ describe("MessageStreamingHandler external ownership", () => {
   });
 });
 
+describe("MessageStreamingHandler execution state on the phone", () => {
+  it.each([
+    { name: "a wake turn already took over", leadBusy: true, published: false },
+    { name: "no other turn is running", leadBusy: false, published: true },
+  ])("at the end of a turn, when $name, publishes idle: $published", async ({ leadBusy, published }) => {
+    vi.clearAllMocks();
+    mocks.claim.mockResolvedValue(undefined);
+    const provider = Object.assign(new RecordingProvider([{ type: "complete", isComplete: true }]), {
+      willResumeAfterCompletion: () => true,
+      isLeadBusy: () => leadBusy,
+    });
+    mocks.providerFactory.getProvider.mockReturnValue(provider);
+    await runTurn({ session: openCodeSession({ provider: "claude-code" }), provider });
+    expect(provider.requestConfigs).toHaveLength(1);
+    const idle = mocks.pushChange.mock.calls.filter(([, change]) => change.metadata?.isExecuting === false);
+    expect(idle.length > 0).toBe(published);
+  });
+});
+
 // #1744 review round 2: a Stop that lands at an await in handle() before the
 // queued prompt's message is recorded. handle() used to return normally
 // without sending, and the dispatcher then marked the prompt completed,

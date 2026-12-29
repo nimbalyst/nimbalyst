@@ -15,6 +15,7 @@ const h = vi.hoisted(() => {
   const { EventEmitter } = require('node:events') as typeof import('node:events');
   return {
     ipcMain: new EventEmitter(),
+    trayResolved: vi.fn(),
     rows: [] as Array<{ sessionId: string; toolUseId: string; result: any }>,
     reservations: new Map<string, unknown>(),
     handlers: new Map<string, (...args: any[]) => any>(),
@@ -52,7 +53,7 @@ vi.mock('../../../database/PGLiteDatabaseWorker', () => ({ database: { query: vi
 vi.mock('../CommitProposalExecution', () => ({ cancelCommitProposalOnce: vi.fn(), acceptsCommitProposalResponse: vi.fn() }));
 vi.mock('../../SessionCommitService', () => ({ SessionCommitService: {} }));
 vi.mock('@nimbalyst/runtime/storage/repositories/TranscriptMigrationRepository', () => ({ TranscriptMigrationRepository: { hasService: () => false } }));
-vi.mock('../../../tray/TrayManager', () => ({ TrayManager: { getInstance: () => ({ onPromptResolved: vi.fn() }) } }));
+vi.mock('../../../tray/TrayManager', () => ({ TrayManager: { getInstance: () => ({ onPromptResolved: h.trayResolved }) } }));
 vi.mock('../../../mcp/tools/codexToolCallResolver', () => ({
   resolveRequestUserInputPromptTargets: (id: string) => ({ promptId: id, waiterPromptIds: [id] }),
 }));
@@ -151,6 +152,8 @@ describe('an answer for a card with no live waiter', () => {
     configureRequestUserInputResume(resume);
     try {
       expect(await respondToForm('toolu_stale')).toMatchObject({ success: true });
+      expect(setSessionPendingPrompt).not.toHaveBeenCalledWith(sid, false);
+      expect(h.trayResolved).not.toHaveBeenCalledWith(sid);
 
       expect(liveForm).not.toHaveBeenCalled();
       expect(h.rows).toEqual([expect.objectContaining({ toolUseId: 'toolu_stale', result: expect.objectContaining({ cancelled: false }) })]);

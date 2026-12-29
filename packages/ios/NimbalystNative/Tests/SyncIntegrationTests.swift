@@ -757,6 +757,101 @@ final class SyncIntegrationTests: XCTestCase {
                        "A late broadcast must not rewind the delta cursor")
     }
 
+    /// NIM-8130: the prompt used to be written into the transcript at once, under
+    /// the next server sequence. A queued prompt then sat above the rest of the
+    /// running turn, and the agent message that owned that sequence was dropped.
+    @MainActor
+    func testQueuedPromptStaysOutOfTheTranscriptAndNeverDisplacesAnAgentMessage() async throws {
+        let recorder = SendRecorder()
+        let sync = manager(recorder)
+        try seedSession("busy")
+        sync.handleSessionMessage(try messageBroadcast(id: "m1", sequence: 1, text: "working"), sessionId: "busy")
+
+        try await sync.sendPrompt(sessionId: "busy", text: "do this next", promptId: "queued-1")
+        sync.handleSessionMessage(try messageBroadcast(id: "m2", sequence: 2, text: "still working"), sessionId: "busy")
+
+        XCTAssertEqual(try database.messages(forSession: "busy").map(\.id), ["m1", "m2"])
+        let waiting = try database.queuedPrompts(forSession: "busy")
+        XCTAssertEqual(waiting.map(\.id), ["queued-1"])
+        XCTAssertEqual(waiting.first?.promptTextDecrypted, "do this next")
+        XCTAssertTrue(try XCTUnwrap(waiting.first).isSending, "The desktop has not accepted it yet")
+
+        recorder.failure = NSError(domain: "test", code: 1)
+        do {
+            try await sync.sendPrompt(sessionId: "busy", text: "lost", promptId: "failed-1")
+            XCTFail("A failed send must throw so the composer restores the text")
+        } catch {}
+        XCTAssertEqual(try database.queuedPrompts(forSession: "busy").map(\.id), ["queued-1"])
+    }
+
+    /// "Sending" ends when the desktop lists the prompt, and a prompt it ran
+    /// while this phone was not listening does not stay on screen.
+    @MainActor
+    func testSendingPromptIsHandedOverToTheDesktopQueue() async throws {
+        let sync = manager(SendRecorder())
+        try seedSession("s")
+        try await sync.sendPrompt(sessionId: "s", text: "next", promptId: "p")
+        func apply(_ prompts: [QueuedPrompt], after ms: Int = 0) throws -> [QueuedPrompt] {
+            let now = Int(Date().timeIntervalSince1970 * 1000) + ms
+            try database.writer.write { try DatabaseManager.applyRemoteQueue(prompts, sessionId: "s", now: now, in: $0) }
+            return try database.queuedPrompts(forSession: "s")
+        }
+        XCTAssertEqual(try apply([]).map(\.isSending), [true], "A snapshot from before the prompt arrived is not an answer")
+        var listed = try XCTUnwrap(try database.queuedPrompts(forSession: "s").first)
+        listed.source = "desktop"
+        XCTAssertEqual(try apply([listed]).map(\.isSending), [false])
+        XCTAssertTrue(try apply([]).isEmpty, "The desktop started it")
+
+        try await sync.sendPrompt(sessionId: "s", text: "missed", promptId: "q")
+        XCTAssertTrue(try apply([], after: 6_000).isEmpty)
+    }
+
+    /// An idle desktop starts a prompt at once and reports its empty queue inside
+    /// the window in which that report is not trusted. Nothing else follows, so
+    /// "Sending" stayed up beside the prompt in the transcript.
+    @MainActor
+    func testSendingEndsWhenThePromptReachesTheTranscript() async throws {
+        let sync = manager(SendRecorder())
+        try seedSession("idle")
+        for id in ["first", "second"] { try await sync.sendPrompt(sessionId: "idle", text: "continue", promptId: id) }
+        try database.replaceQueuedPrompts(forSession: "idle", with: [])
+        XCTAssertEqual(try database.queuedPrompts(forSession: "idle").count, 2)
+
+        let started = Message(
+            id: "server-1", sessionId: "idle", sequence: 1, source: "user", direction: "input", encryptedContent: "", iv: "",
+            contentDecrypted: #"{"content":"{\"prompt\":\"continue\"}","hidden":false,"metadata":{"mode":"agent","promptProvenance":{"actor":"human","origin":"mobile","queuedPromptId":"first"}}}"#,
+            createdAt: 1)
+        try database.appendMessage(started)
+        XCTAssertEqual(try database.queuedPrompts(forSession: "idle").map(\.id), ["second"])
+    }
+
+    /// Phones that already lost messages to the old local copies fetch them again.
+    func testDisplacedMessagesAreRefetchedAfterUpgrade() throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("displaced-\(UUID().uuidString).sqlite").path
+        defer { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) } }
+        func row(_ id: String, _ sequence: Int, _ source: String, _ text: String) -> Message {
+            Message(id: id, sessionId: "s", sequence: sequence, source: source, direction: source == "user" ? "input" : "output",
+                    encryptedContent: "", iv: "", contentDecrypted: text, createdAt: 1)
+        }
+        do {
+            let old = try DatabaseManager(path: path)
+            try old.upsertProject(Project(id: "/p", name: "p"))
+            for id in ["s", "clean"] {
+                try old.upsertSession(Session(id: id, projectId: "/p", createdAt: 1, updatedAt: 1))
+                try old.updateSyncState(SyncState(roomId: id, lastCursor: nil, lastSequence: 9, lastSyncedAt: 1))
+            }
+            try old.appendMessages([row("m1", 1, "user", "{\"content\":\"hi\"}"), row("local", 2, "user", "do this next"),
+                                    row("m9", 9, "assistant", "{\"content\":\"done\"}")])
+            try old.writer.write { try $0.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v21_refetch_displaced_messages'") }
+        }
+        let upgraded = try DatabaseManager(path: path)
+        XCTAssertEqual(try upgraded.syncState(forRoom: "s")?.lastSequence, 1)
+        XCTAssertEqual(try upgraded.syncState(forRoom: "clean")?.lastSequence, 9)
+        XCTAssertEqual(try upgraded.messages(forSession: "s").count, 3, "Nothing is removed until the server's row arrives")
+        try upgraded.appendMessages([row("m2", 2, "assistant", "{\"content\":\"lost\"}")])
+        XCTAssertEqual(try upgraded.messages(forSession: "s").map(\.id), ["m1", "m2", "m9"])
+    }
+
     /// NIM-5924: a replayed metadata pair completed the turn twice, which is two
     /// completion notifications for one turn.
     @MainActor

@@ -3687,6 +3687,7 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
         if (change.type === 'metadata_updated' && change.metadata.queuedPrompts !== undefined) {
           sessionQueueReconciler.record(sessionId, sessionIndexCache.get(sessionId)?.queuedPrompts, change.metadata.queuedPrompts);
         }
+        if (change.type === 'metadata_updated' && change.metadata.isExecuting !== undefined) sessionQueueReconciler.recordExecution(sessionId, change.metadata.isExecuting);
         try {
           if (change.type !== 'metadata_updated') return await pushChange(sessionId, change, options);
           const socketAtStart = indexWs;
@@ -3926,7 +3927,6 @@ export function createCollabV3Sync(config: SyncConfig): SyncProvider {
           entry.isExecuting = false;
         }
       }
-      // Also clear any pending metadata updates that have isExecuting set
       for (const [, pending] of pendingMetadataUpdates) {
         if ('isExecuting' in pending) {
           pending.isExecuting = false;

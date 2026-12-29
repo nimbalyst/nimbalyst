@@ -179,7 +179,8 @@ enum WikiFormat {
     private static let linkPattern = try! NSRegularExpression(
         pattern: #"(!?)\[((?:[^\[\]\\\n]|\\.)*)\]\([ \t]*(<[^<>\n]*>|[^\s()<>]*(?:\([^\s()]*\)[^\s()<>]*)*)(?:[ \t]+"((?:[^"\\\n]|\\.)*)")?[ \t]*\)"#
     )
-    private static let inlineCode = try! NSRegularExpression(pattern: #"(`+)[^`\n][\s\S]*?\1"#)
+    /// A code span may wrap lines but, as in CommonMark, never crosses a blank line.
+    private static let inlineCode = try! NSRegularExpression(pattern: #"(`+)[^`\n](?:(?!\r?\n[ \t]*\r?\n)[\s\S])*?\1"#)
 
     private static func excludedRanges(_ body: NSString) -> [NSRange] {
         var ranges: [NSRange] = []

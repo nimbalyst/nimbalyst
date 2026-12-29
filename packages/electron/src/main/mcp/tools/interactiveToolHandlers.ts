@@ -52,6 +52,7 @@ import {
 } from "./interactivePromptFallback";
 import {
   clearLiveInteractivePrompt,
+  hasLiveInteractivePrompt,
   noteLiveInteractivePrompt,
   registerLiveQuestion,
 } from "./interactivePromptLiveness";
@@ -1550,8 +1551,8 @@ export async function handleRequestUserInput(
           isCliSession,
           stateManager: getSessionStateManager(),
         }).catch(() => {});
-        // Persist resolved state + push to mobile (this also notifies the tray).
-        void setSessionPendingPrompt(sessionId, false);
+        // The flag and tray belong to the session, even when two forms settle separately.
+        if (!hasLiveInteractivePrompt(sessionId)) void setSessionPendingPrompt(sessionId, false);
         // Notify renderer to clear the pending indicator and remove from atom.
         try {
           BrowserWindow.getAllWindows().forEach((w) => {

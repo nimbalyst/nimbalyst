@@ -6,7 +6,7 @@ import { codexQuestionTurns } from './codexQuestionTurns';
 import { supersedeOpenQuestions } from './supersedeOpenQuestions';
 import { beginTurnSetup, cancelTurnSetup, TurnSetupCancelledError } from './turnSetupStages';
 import { sessionStopGeneration, stoppedSince } from './sessionStopGeneration';
-import { canDispatchIntoDrain } from './drainFollowUp';
+import { canDispatchIntoDrain, isLeadTurnPending } from './drainFollowUp';
 import { publishTurnNotExecuting } from './turnExecutingSync';
 import { cancelUsageLimitResume, maybeScheduleUsageLimitResume } from './usageLimitAutoResume';
 /**
@@ -3073,9 +3073,12 @@ export class MessageStreamingHandler {
 
       // Clear executing and pending prompt flags for mobile sync
       // A follow-up that adopted this turn's live query during the prompt-suggestion wait is already
-      // running; don't mark it idle.
+      // running; don't mark it idle. When the end was deferred instead, a wake turn (background-task
+      // results, a teammate message) may already have taken over: its start was published before this.
       const liveState = endedSessionAtComplete ? stateManager.getSessionState(session.id) : undefined;
-      const followUpRunning = !!liveState && (liveState.status === 'running' || liveState.isStreaming);
+      const followUpRunning = endedSessionAtComplete
+        ? !!liveState && (liveState.status === 'running' || liveState.isStreaming)
+        : isLeadTurnPending(session.id);
       if (syncProvider && !this.svc.sessionsProcessingQueue.has(session.id) && !followUpRunning) {
         await publishTurnNotExecuting(syncProvider, session.id);
       }

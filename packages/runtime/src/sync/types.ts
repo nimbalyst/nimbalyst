@@ -708,7 +708,7 @@ export interface SyncedQueuedPrompt {
 }
 
 /**
- * Encrypted image attachment sent from mobile via queued prompts.
+ * Encrypted image or pasted-text attachment sent from mobile via queued prompts.
  * Desktop decrypts the data, writes to temp file, and creates a ChatAttachment.
  */
 export interface EncryptedAttachment {
@@ -725,6 +725,8 @@ export interface EncryptedAttachment {
   width?: number;
   /** Image height in pixels */
   height?: number;
+  /** "deflate" when the plaintext bytes are raw DEFLATE (large pasted text). Absent otherwise. */
+  compression?: 'deflate';
 }
 
 /** Session metadata that gets synced */

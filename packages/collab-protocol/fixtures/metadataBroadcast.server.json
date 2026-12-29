@@ -36,7 +36,8 @@
             "iv": "yH6Vxk+7185MHGKg",
             "size": 2048,
             "width": 640,
-            "height": 480
+            "height": 480,
+            "compression": "deflate"
           }
         ]
       }

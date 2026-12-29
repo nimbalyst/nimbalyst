@@ -348,6 +348,35 @@ final class TranscriptWebViewTests: XCTestCase {
         XCTAssertTrue(coordinator.isReady)
     }
 
+    /// The turn started while the page was loading the transcript. Nothing else
+    /// may change for a while, so the load itself has to deliver "Thinking".
+    @MainActor
+    func testTurnStartedDuringLoadReachesThePage() throws {
+        let coordinator = TranscriptWebView.Coordinator(
+            session: session, waitForInitialMessages: false, onSendPrompt: { _ in }, onInteractiveResponse: { _, _, _ in }
+        )
+        let webView = WKWebView(frame: .zero)
+        coordinator.webView = webView
+        var idle = session!
+        idle.isExecuting = false
+        var running = idle
+        running.isExecuting = true
+        coordinator.currentSessionId = idle.id
+        coordinator.currentSession = idle
+        var delivered: [Bool?] = []
+        coordinator.callJavaScript = { script, arguments, _, completion in
+            if script.contains("updateMetadata") {
+                delivered.append((arguments["meta"] as? [String: Any])?["isExecuting"] as? Bool)
+                completion(true, nil)
+            } else {
+                coordinator.currentSession = running
+                completion(idle.id, nil)
+            }
+        }
+        coordinator.loadSessionIntoWebView(session: idle, messages: messages)
+        XCTAssertEqual(delivered, [true])
+    }
+
     /// A page that reloads without a termination callback (WebKit may reload a
     /// killed page on its own) must still get the transcript back.
     @MainActor

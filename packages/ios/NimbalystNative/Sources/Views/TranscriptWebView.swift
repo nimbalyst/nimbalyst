@@ -710,6 +710,12 @@ public struct TranscriptWebView: UIViewRepresentable {
                     }
                     self.pendingSession = nil
 
+                    // A turn can start or end while the load is in flight, and
+                    // SwiftUI may not update again until something else changes.
+                    if let current = self.currentSession, current.id == session.id, current.isExecuting != session.isExecuting {
+                        self.updateMetadataInWebView(session: current)
+                    }
+
                     // Signal to the parent view that transcript is ready.
                     self.onReady?()
                 }

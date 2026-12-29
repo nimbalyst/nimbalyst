@@ -122,6 +122,13 @@ describe('TrackerPGLiteStore.applyRemoteItem updated timestamp (SQLite)', () => 
     expect(second).toBe(first);
   });
 
+  it('keeps the creation date the sender recorded instead of the receive time', async () => {
+    const createdAtIso = '2023-06-01T09:00:00.000Z';
+    await store.applyRemoteItem(makeEnvelope(), makePayload({ system: { createdAt: createdAtIso } as any }));
+    const res = await sqlite.query<any>(`SELECT created FROM tracker_items WHERE id = $1`, ['bug-1']);
+    expect(new Date(String(res.rows[0].created)).getTime()).toBe(new Date(createdAtIso).getTime());
+  });
+
   it('advances updated when a newer envelope carries a later updatedAt', async () => {
     await store.applyRemoteItem(makeEnvelope(), makePayload());
     const first = await readUpdated('bug-1');

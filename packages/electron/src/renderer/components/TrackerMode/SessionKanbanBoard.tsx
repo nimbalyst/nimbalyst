@@ -27,6 +27,7 @@ import { track } from '../../analytics/track';
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { shortcutKey } from '@nimbalyst/runtime/utils/shortcutKey';
 import { createPortal } from 'react-dom';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { MaterialSymbol, ProviderIcon } from '@nimbalyst/runtime';
@@ -54,6 +55,7 @@ import {
   sessionRegistryAtom,
   sessionListWorkspaceAtom,
 } from '../../store/atoms/sessions';
+import { collapsedKanbanColumnsAtom, setSessionHistoryLayoutAtom } from '../../store/atoms/agentMode';
 import { SessionContextMenu } from '../AgenticCoding/SessionContextMenu';
 import { sessionArchiveSubtreeIds } from '../AgenticCoding/sessionArchiveSelection';
 import { WorktreeIcon } from '../common/WorktreeIcon';
@@ -1297,8 +1299,9 @@ export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = ({ onSessio
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const lastClickedIdRef = useRef<string | null>(null);
 
-  // Collapsible column state
-  const [collapsedColumns, setCollapsedColumns] = useState<Set<SessionPhaseKey>>(new Set());
+  // Collapsed columns are saved per workspace with the session list layout.
+  const collapsedColumns = useAtomValue(collapsedKanbanColumnsAtom);
+  const setSessionHistoryLayout = useSetAtom(setSessionHistoryLayoutAtom);
 
   // Column header context menu state
   const [columnContextMenu, setColumnContextMenu] = useState<{
@@ -1308,21 +1311,17 @@ export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = ({ onSessio
   } | null>(null);
 
   const toggleCollapse = useCallback((columnKey: SessionPhaseKey) => {
-    setCollapsedColumns(prev => {
-      const next = new Set(prev);
-      const willCollapse = !next.has(columnKey);
-      if (next.has(columnKey)) {
-        next.delete(columnKey);
-      } else {
-        next.add(columnKey);
-      }
-      track('kanban_column_collapsed', {
-        action: willCollapse ? 'collapsed' : 'expanded',
-        column: columnKey,
-      });
-      return next;
+    const willCollapse = !collapsedColumns.includes(columnKey);
+    setSessionHistoryLayout({
+      collapsedKanbanColumns: willCollapse
+        ? [...collapsedColumns, columnKey]
+        : collapsedColumns.filter(key => key !== columnKey),
     });
-  }, []);
+    track('kanban_column_collapsed', {
+      action: willCollapse ? 'collapsed' : 'expanded',
+      column: columnKey,
+    });
+  }, [collapsedColumns, setSessionHistoryLayout]);
 
   // Flat list of all visible session IDs in board order (for shift-select ranges)
   const flatSessionIds = useMemo(() => {
@@ -1341,13 +1340,13 @@ export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = ({ onSessio
     const grid: { columnKey: SessionPhaseKey; sessions: SessionMeta[] }[] = [];
 
     const unphasedSessions = grouped.get('unphased') || [];
-    if (unphasedSessions.length > 0 && !collapsedColumns.has('unphased')) {
+    if (unphasedSessions.length > 0 && !collapsedColumns.includes('unphased')) {
       grid.push({ columnKey: 'unphased', sessions: unphasedSessions });
     }
 
     for (const col of SESSION_PHASE_COLUMNS) {
       const sessions = grouped.get(col.value) || [];
-      if (!collapsedColumns.has(col.value)) {
+      if (!collapsedColumns.includes(col.value)) {
         grid.push({ columnKey: col.value, sessions });
       }
     }
@@ -1622,7 +1621,7 @@ export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = ({ onSessio
     const mod = metaKey || ctrlKey;
 
     // Cmd+A: select all visible cards
-    if (key === 'a' && mod) {
+    if (mod && shortcutKey(e) === 'a') {
       e.preventDefault();
       setSelectedIds(new Set(flatSessionIds));
       return;
@@ -1847,7 +1846,7 @@ export const SessionKanbanBoard: React.FC<SessionKanbanBoardProps> = ({ onSessio
               onArchive={handleArchiveSingle}
               onRename={handleRename}
               onDrop={handleDrop}
-              isCollapsed={collapsedColumns.has(col.value)}
+              isCollapsed={collapsedColumns.includes(col.value)}
               onToggleCollapse={() => toggleCollapse(col.value)}
               focusedCardId={focusedCardId}
               selectedIds={selectedIds}

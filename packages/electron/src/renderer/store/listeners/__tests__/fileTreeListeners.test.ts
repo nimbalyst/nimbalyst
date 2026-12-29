@@ -134,3 +134,28 @@ it('a folder that no longer exists is removed by relisting the nearest one that 
   await vi.waitFor(() => expect(visibleFiles()).toEqual([]));
   expect(listing.mock.calls.map(([folder]) => folder)).toEqual([paths[19], paths[18]]);
 });
+
+it('many changed folders below one that is not shown relist that one once', async () => {
+  listing.mockImplementation(async folder => folder === paths[0] ? [dir(paths[1])] : null);
+  handlers['workspace-file-tree-folders-changed']({
+    rootPath: '/proj', folders: Array.from({ length: 500 }, (_, i) => `${paths[0]}/gone${i}/src`),
+  });
+  await vi.waitFor(() => expect(listing).toHaveBeenCalled());
+  await new Promise(done => setTimeout(done, 20));
+  expect(listing.mock.calls).toEqual([[paths[0]]]);
+  expect(visibleFiles()).toEqual(['old.ts']);
+});
+
+it('changes that arrive during a relist are read together after it', async () => {
+  let finishFirst!: (tree: Tree) => void;
+  listing.mockImplementationOnce(() => new Promise<Tree>(done => { finishFirst = done; }));
+  listing.mockImplementation(async () => [dir(paths[1]), file(`${paths[0]}/late.ts`)]);
+  for (let i = 0; i < 50; i++) {
+    handlers['workspace-file-tree-folders-changed']({ rootPath: '/proj', folders: [`${paths[0]}/gone${i}`] });
+  }
+  await vi.waitFor(() => expect(listing).toHaveBeenCalledTimes(1));
+  finishFirst([dir(paths[1])]);
+  await vi.waitFor(() => expect(visibleFiles()).toContain('late.ts'));
+  await new Promise(done => setTimeout(done, 20));
+  expect(listing).toHaveBeenCalledTimes(2);
+});

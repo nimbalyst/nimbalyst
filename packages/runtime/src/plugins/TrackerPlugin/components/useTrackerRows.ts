@@ -8,6 +8,7 @@ import { track } from '../../../analytics/analyticsHost';
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { shortcutKey } from '../../../utils/shortcutKey';
 import { useFloating } from '@floating-ui/react';
 import { useScrollableMenuFloating } from '../../../ui/floating/useScrollableMenuFloating';
 import type { TrackerRecord } from '../../../core/TrackerRecord';
@@ -768,7 +769,7 @@ export function useTrackerRows({
       const list = itemsRef.current;
       if (list.length === 0) return;
 
-      switch (e.key) {
+      switch (shortcutKey(e)) {
         case 'ArrowDown': {
           e.preventDefault();
           setFocusedIndex(prev => {
@@ -830,7 +831,9 @@ export function useTrackerRows({
           break;
         }
         case 'a': {
-          if (e.metaKey || e.ctrlKey) {
+          // In the inline title input it selects the text.
+          const editing = e.target instanceof Element && e.target.closest('input, textarea, [contenteditable="true"]');
+          if ((e.metaKey || e.ctrlKey) && !editing) {
             e.preventDefault();
             handleSelectAll();
           }

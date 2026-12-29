@@ -121,6 +121,8 @@ data class WireEncryptedAttachment(
     val size: Int,
     val width: Int? = null,
     val height: Int? = null,
+    /** "deflate" when the plaintext bytes are raw DEFLATE. Null otherwise. */
+    val compression: String? = null,
 )
 
 data class EncryptedCreateSessionRequest(

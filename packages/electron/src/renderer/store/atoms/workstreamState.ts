@@ -459,6 +459,18 @@ const workstreamStatesAtom = atom<Map<string, WorkstreamState>>(new Map());
  */
 export const workstreamStatesLoadedAtom = atom<boolean>(false);
 
+/** The project whose workstream states are in memory; null while they are being read. */
+export const workstreamStatesProjectAtom = atom<string | null>(null);
+
+/**
+ * Whether the states of this particular project are loaded.
+ * `workstreamStatesLoadedAtom` stays true after the window's first load, so on
+ * a project switch it says nothing about the project being switched to.
+ */
+export const workstreamStatesLoadedForAtom = atomFamily((workspacePath: string) =>
+  atom((get) => sameProjectPath(get(workstreamStatesProjectAtom), workspacePath))
+);
+
 // ============================================================
 // Per-Workstream State Atom
 // ============================================================
@@ -1337,10 +1349,10 @@ export const cleanupWorkstreamAtom = atom(null, (get, set, workstreamId: string)
   set(workstreamStatesAtom, map);
 
   // Clear persist timer
-  const timer = persistTimers.get(workstreamId);
-  if (timer) {
-    clearTimeout(timer);
-    persistTimers.delete(workstreamId);
+  const pending = pendingSaves.get(workstreamId);
+  if (pending) {
+    clearTimeout(pending.timer);
+    pendingSaves.delete(workstreamId);
   }
 
   // Remove atom family instance
@@ -1354,8 +1366,16 @@ export const cleanupWorkstreamAtom = atom(null, (get, set, workstreamId: string)
 // Track workspace path for persistence
 let currentWorkspacePath: string | null = null;
 
-// Debounce timers per workstream
-const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+// Debounced saves that have not run yet, per workstream
+const pendingSaves = new Map<string, { timer: ReturnType<typeof setTimeout>; save: () => Promise<void> }>();
+
+/** Run every debounced save now, while the states they read are still in memory. */
+function flushPendingSaves(): void {
+  for (const { timer, save } of [...pendingSaves.values()]) {
+    clearTimeout(timer);
+    void save();
+  }
+}
 
 /**
  * Schedule persistence of workstream state.
@@ -1368,14 +1388,16 @@ function schedulePersist(workstreamId: string): void {
   const workspacePath = currentWorkspacePath;
 
   // Clear any existing timer for this workstream
-  const existingTimer = persistTimers.get(workstreamId);
-  if (existingTimer) {
-    clearTimeout(existingTimer);
-  }
+  clearTimeout(pendingSaves.get(workstreamId)?.timer);
 
   // Schedule persistence
-  const timer = setTimeout(async () => {
-    persistTimers.delete(workstreamId);
+  const save = async () => {
+    pendingSaves.delete(workstreamId);
+
+    // While states are being read, or with another project's in memory, this
+    // one reads as defaults and saving it would erase its stored tabs and layout.
+    const loadedProject = store.get(workstreamStatesProjectAtom);
+    if (loadedProject ? !sameProjectPath(loadedProject, workspacePath) : loadingWorkspacePath) return;
 
     try {
       const state = store.get(workstreamStateAtom(workstreamId));
@@ -1392,9 +1414,9 @@ function schedulePersist(workstreamId: string): void {
     } catch (err) {
       console.error('[workstreamState] Failed to persist state:', err);
     }
-  }, 500);
+  };
 
-  persistTimers.set(workstreamId, timer);
+  pendingSaves.set(workstreamId, { timer: setTimeout(save, 500), save });
 }
 
 // ============================================================
@@ -1476,17 +1498,24 @@ export function initWorkstreamState(workspacePath: string): void {
   currentWorkspacePath = workspacePath;
 }
 
+// Identifies the newest load; older ones are ignored when they answer late.
+let latestLoad = 0;
+
 /**
  * Load all saved workstream states from workspace state.
  * Call this on app startup or workspace open.
  */
 export async function loadWorkstreamStates(workspacePath: string): Promise<void> {
+  flushPendingSaves();
+  const load = ++latestLoad;
   currentWorkspacePath = workspacePath;
   loadingWorkspacePath = workspacePath;
+  store.set(workstreamStatesProjectAtom, null);
   appendsDuringLoad = [];
 
   try {
     const workspaceState = await window.electronAPI.invoke('workspace:get-state', workspacePath, { pruneMcpAppTabs: true });
+    if (load !== latestLoad) return;
     // console.log('[workstreamState] Full workspace state:', JSON.stringify(workspaceState, null, 2));
 
     // Load workstream states
@@ -1499,6 +1528,7 @@ export async function loadWorkstreamStates(workspacePath: string): Promise<void>
       // console.log('[workstreamState] Restored state for', id, ':', state);
     }
     store.set(workstreamStatesAtom, map);
+    store.set(workstreamStatesProjectAtom, workspacePath);
     store.set(workstreamStatesLoadedAtom, true);
     if (loadingWorkspacePath === workspacePath) {
       loadingWorkspacePath = null;
@@ -1521,8 +1551,10 @@ export async function loadWorkstreamStates(workspacePath: string): Promise<void>
     // console.log('[workstreamState] Loaded active sessions for', worktreeMap.size, 'worktrees');
   } catch (err) {
     console.error('[workstreamState] Failed to load states:', err);
+    if (load !== latestLoad) return;
     if (loadingWorkspacePath === workspacePath) loadingWorkspacePath = null;
     // Still mark as loaded so UI doesn't hang
+    store.set(workstreamStatesProjectAtom, workspacePath);
     store.set(workstreamStatesLoadedAtom, true);
   }
 }
