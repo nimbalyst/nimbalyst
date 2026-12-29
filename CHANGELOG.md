@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On macOS, looking up the `agy` command line tool skips the Antigravity editor's launcher of the same name.
 - Project sync: a newer version from another device that arrives during an unchanged local save is still written if a later message about the file cannot be decrypted.
 - Terminals at a fractional display scale, such as 125%, compare whole-pixel sizes, so an unchanged size does not trigger a full repaint on every frame.
+- An agent's tracker update with tags in the wrong format now returns an error instead of removing all of the item's tags
 
 ### Removed
 <!-- Removed features go here -->
