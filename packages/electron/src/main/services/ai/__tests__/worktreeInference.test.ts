@@ -68,15 +68,20 @@ describe('worktreeInference', () => {
       ['a quoted option value', 'topic;notes', (p: string) => `run "--cwd=${p}" now`],
       ['a quoted path inside a quoted script', 'topic;notes', (p: string) => `bash -lc 'cd "${p}" && ls'`],
       ['an escaped quote inside a quoted script', 'topic;notes', (p: string) => `bash -lc "cd \\"${p}\\" && ls"`],
+      ['an ANSI-C quoted semicolon', 'topic;notes', (p: string) => `cd $'${p}'`],
+      ['a quoted semicolon inside a quoted substitution', 'topic;notes', (p: string) => `echo "$(ls "${p}")"`],
+      ['a quoted semicolon after a comment with an apostrophe', 'topic;notes', (p: string) => `# don't stop\ncd '${p}'; ls`],
     ])('keeps %s in the worktree name', (_, name, command) => {
       const worktree = path.join(worktreesRoot, name);
       expect(inferWorktreePathFromCommand(command(worktree), workspace)).toBe(worktree);
     });
 
     // On Windows a backslash is a path separator, not an escape.
-    it.skipIf(path.sep === '\\')('keeps backslash-escaped characters in the worktree name', () => {
+    it.skipIf(path.sep === '\\')('reads backslash escapes as the shell does', () => {
       const command = `cd ${worktreesRoot}/my\\ topic\\;notes; npm test`;
       expect(inferWorktreePathFromCommand(command, workspace)).toBe(`${worktreesRoot}/my topic;notes`);
+      const escapedQuote = `echo \\"${taskWorktree}; echo "done"`;
+      expect(inferWorktreePathFromCommand(escapedQuote, workspace)).toBe(taskWorktree);
     });
 
     it.each([
@@ -85,6 +90,12 @@ describe('worktreeInference', () => {
       ['an earlier quoted argument', `echo "x">${taskWorktree}; echo "y"`],
       ['an earlier quoted part of the same word', `P="$A":${taskWorktree}; echo "y"`],
       ['an unclosed quote', `cd "${taskWorktree}; npm test`],
+      ['an empty quoted part before the path', `cd ""${taskWorktree}; echo "done"`],
+      ['an empty single-quoted part before the path', `cd ''${taskWorktree}; echo 'done'`],
+      ['an apostrophe in a comment', `# don't stop\ncd ${taskWorktree}; echo 'done'`],
+      ['a newline escape in an ANSI-C quoted script', `bash -c $'cd ${taskWorktree}\\nls'`],
+      ['quoted JSON', `run '{"cwd":"${taskWorktree}","args":";"}'`],
+      ['a quoted script with an earlier empty quoted part', `bash -lc "cd ''${taskWorktree}; echo 'done'"`],
     ])('does not read past the operator because of %s', (_, command) => {
       expect(inferWorktreePathFromCommand(command, workspace)).toBe(taskWorktree);
     });
