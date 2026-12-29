@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Permission Options tooltip opens outside the tool approval card, so the card does not cut it off.
 - GIF previews in the transcript use the frame delays set in the file, and a tall GIF shown on its own leaves room for its controls.
 - The desktop sidebar clears a session's waiting-for-input badge after you answer or cancel a form, and keeps it while another form in that session is open.
+- Merging or approving a pull request reports success when GitHub accepted the action but the follow-up refresh failed.
 
 ### Removed
 <!-- Removed features go here -->
