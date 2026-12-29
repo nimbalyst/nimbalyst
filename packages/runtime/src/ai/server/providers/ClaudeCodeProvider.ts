@@ -1046,8 +1046,10 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
       this.adoptionPending = false;
       ClaudeCodeProvider.streamingInstances.add(this);
       this.teammateIdleMessagePending = false;
-      // Only a fresh turn takes steered messages: an adopted one may be reading
-      // the CLI's own turn about a settled task (#1978).
+      // An adopted turn takes steered messages once the CLI answers its message
+      // or starts its own turn (see the bind block in the chunk loop); until
+      // then it may be reading the CLI's own turn about a settled task
+      // (#1978, #2341).
       this.leadReplyPending = !adopted;
       this.steeredUnanswered.clear();
       // Reset per-turn background-drain state (defensive; also reset in finally).
@@ -1398,6 +1400,12 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
             }
           }
           const beforeOwnReply = bindUuid !== null;
+          // An adopted turn's own reply has started: steerable from here on.
+          // A `result` frame is excluded: a steer between it and the
+          // `leadReplyPending = false` below would be accepted but not tracked.
+          if (adopted && bindUuid === null && unsentWake === null && !state.completeEmitted && chunk?.type !== 'result') {
+            this.leadReplyPending = true;
+          }
 
           // #1978: a steered message the turn's last model request missed is
           // answered by the CLI in a turn of its own right after this result.
@@ -2547,27 +2555,31 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
    * CLI has answered it (see `steeredUnanswered`).
    *
    * `delivered: false` means nothing was sent and the caller still owns the
-   * message: no turn is running, the turn already has its result, it was
-   * interrupted, or it is draining background work or reading the CLI's own
-   * turn. Not `leadQuery.streamInput()`: that waits for the turn's result and
-   * then closes stdin, the "Stream closed" failure the persistent prompt
-   * stream exists to avoid.
+   * message: no turn is running, the turn already has its result or was
+   * interrupted, it is draining background work, handing off its query, or
+   * (an adopted turn) still reading the CLI's own turn before the CLI answered
+   * its message, or waiting for the next-prompt suggestion. Not
+   * `leadQuery.streamInput()`: that waits for the turn's result and then
+   * closes stdin, the "Stream closed" failure the persistent prompt stream
+   * exists to avoid.
    */
   async steerCurrentTurn(sessionId: string, message: string): Promise<SteerTurnResult> {
     const text = message.trim();
     const controller = this.promptController;
-    if (
-      !text
-      || !this.leadQuery
-      || !this.leadReplyPending
-      || !controller || controller.isEnded()
-      || this.wasInterrupted
-      || this.drainingBackgroundTasks
-      || this.awaitingPromptSuggestion
-      || this.liveWake
-      || this.drainHandoff
-      || this.promptEndTimer !== null
-    ) {
+    const refusal = !text ? 'empty'
+      : !this.leadQuery ? 'no-turn'
+        : !this.leadReplyPending ? 'no-reply-pending'
+          : !controller || controller.isEnded() ? 'prompt-stream-closed'
+            : this.wasInterrupted ? 'interrupted'
+              : this.drainingBackgroundTasks ? 'draining'
+                : this.liveWake ? 'live-wake'
+                  : this.awaitingPromptSuggestion ? 'awaiting-suggestion'
+                    : this.drainHandoff ? 'handoff'
+                      : this.promptEndTimer !== null ? 'result-received'
+                        : null;
+    // `!controller` is repeated for type narrowing; `refusal` already covers it.
+    if (refusal || !controller) {
+      console.log(`[CLAUDE-CODE] STEER: refused (${refusal}) for ${sessionId}`);
       return { delivered: false };
     }
 
@@ -2584,6 +2596,7 @@ export class ClaudeCodeProvider extends BaseAgentProvider {
     }, STEER_DELIVERY_TIMEOUT_MS);
     if (!delivered) {
       this.steeredUnanswered.delete(uuid);
+      console.log(`[CLAUDE-CODE] STEER: refused (delivery-failed) for ${sessionId}`);
       return { delivered: false };
     }
     console.log(`[CLAUDE-CODE] STEER: handed a message to the running turn of ${sessionId} (#1978)`);

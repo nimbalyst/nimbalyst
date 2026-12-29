@@ -50,3 +50,32 @@ export function countLiveInteractivePrompts(sessionKey: string): number {
 export function hasLiveInteractivePrompt(sessionKey: string): boolean {
   return countLiveInteractivePrompts(sessionKey) > 0;
 }
+
+/** Per-session ids of questions with a live waiter, tracked apart from the count. */
+const liveQuestionIds = new Map<string, Set<string>>();
+
+/** Register a live question id; returns an idempotent unregister function. */
+export function registerLiveQuestion(sessionId: string, questionId: string): () => void {
+  if (!sessionId || !questionId) return () => {};
+  let ids = liveQuestionIds.get(sessionId);
+  if (!ids) {
+    ids = new Set();
+    liveQuestionIds.set(sessionId, ids);
+  }
+  ids.add(questionId);
+  let unregistered = false;
+  return () => {
+    if (unregistered) return;
+    unregistered = true;
+    const current = liveQuestionIds.get(sessionId);
+    if (!current) return;
+    current.delete(questionId);
+    if (current.size === 0) liveQuestionIds.delete(sessionId);
+  };
+}
+
+/** Ids of questions currently waiting on an answer for this session. */
+export function listLiveQuestionIds(sessionId: string): string[] {
+  const ids = liveQuestionIds.get(sessionId);
+  return ids ? [...ids] : [];
+}

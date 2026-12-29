@@ -12,19 +12,20 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { handleAskUserQuestion } from '../tools/askUserQuestionHandler';
-import { countLiveInteractivePrompts } from '../tools/interactivePromptLiveness';
+import { countLiveInteractivePrompts, listLiveQuestionIds } from '../tools/interactivePromptLiveness';
+import { codexQuestionTurns } from '../../services/ai/codexQuestionTurns';
 
 import { attachInteractivePromptCall } from '../tools/interactivePromptKeepalive';
 import { settleReasonFromResponse, shouldTerminalizePrompt } from '../tools/interactivePromptAbandonment';
 
 type FakeWindow = { isDestroyed: () => boolean; webContents: { send: (channel: string, data: unknown) => void } };
-const seams = vi.hoisted(() => ({ persistResult: vi.fn(), pending: vi.fn(), activity: vi.fn(), cli: true, active: true, windows: [] as FakeWindow[] }));
+const seams = vi.hoisted(() => ({ persistResult: vi.fn(), pending: vi.fn(), activity: vi.fn(), cli: true, active: true, provider: null as string | null, windows: [] as FakeWindow[] }));
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events');
   return { ipcMain: new EventEmitter(), BrowserWindow: { getAllWindows: () => seams.windows } };
 });
 vi.mock('@nimbalyst/runtime/storage/repositories/AgentMessagesRepository', () => ({ AgentMessagesRepository: { listTail: async () => [] } }));
-vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({ AISessionsRepository: { get: async () => ({ provider: seams.cli ? 'claude-code-cli' : 'claude-code' }) } }));
+vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({ AISessionsRepository: { get: async () => ({ provider: seams.provider ?? (seams.cli ? 'claude-code-cli' : 'claude-code') }) } }));
 vi.mock('@nimbalyst/runtime/ai/server/SessionStateManager', () => ({ getSessionStateManager: () => ({ updateActivity: async (...args: unknown[]) => { seams.activity(...args); }, isSessionActive: () => seams.active }) }));
 vi.mock('../../services/ai/pendingPromptPersistence', () => ({ setSessionPendingPrompt: async (...args: unknown[]) => { seams.pending(...args); } }));
 vi.mock('../tools/interactivePromptTranscript', () => ({ isClaudeCliSession: async () => seams.cli, persistInteractivePromptToolResult: seams.persistResult }));
@@ -369,6 +370,68 @@ describe('AskUserQuestion session fallback', () => {
     } finally {
       seams.cli = true;
       (ipcMain as unknown as EventEmitter).removeAllListeners();
+    }
+  });
+});
+
+// #2341: a question whose tool_use never reached the transcript must still be
+// reachable by the live registry, so a new human turn can close it.
+describe('AskUserQuestion live question registry', () => {
+  const questions = { questions: [{ header: 'Choice', question: 'Select', options: [{ label: 'A', description: 'Option A' }] }] };
+
+  it.each([
+    ['SDK', false],
+    ['CLI', true],
+  ])('registers a non-Codex %s waiter and removes it when the waiter settles', async (_label, cli) => {
+    vi.clearAllMocks();
+    const ipc = ipcMain as unknown as EventEmitter;
+    const sessionId = `live-question-registry-${cli ? 'cli' : 'sdk'}`;
+    const questionId = `toolu_live_${cli ? 'cli' : 'sdk'}`;
+    seams.cli = cli;
+    seams.provider = null;
+    seams.active = true;
+    seams.windows = [];
+    const pending = handleAskUserQuestion(questions, sessionId, { params: { _meta: { toolUseId: questionId } } });
+    try {
+      await vi.waitFor(() => expect(listLiveQuestionIds(sessionId)).toEqual([questionId]), { timeout: 1000 });
+      expect(countLiveInteractivePrompts(sessionId)).toBe(1);
+
+      ipc.emit(`ask-user-question-response:${sessionId}:${questionId}`, null, {
+        answers: { Choice: 'A' },
+        respondedBy: 'desktop',
+      });
+      await pending;
+
+      expect(listLiveQuestionIds(sessionId)).toEqual([]);
+      expect(countLiveInteractivePrompts(sessionId)).toBe(0);
+    } finally {
+      seams.cli = true;
+      seams.provider = null;
+      seams.windows = [];
+      ipc.removeAllListeners();
+    }
+  });
+
+  it('does not register a Codex waiter, which codexQuestionTurns owns', async () => {
+    vi.clearAllMocks();
+    const ipc = ipcMain as unknown as EventEmitter;
+    const sessionId = 'codex-live-question-registry';
+    const questionId = 'codex-toolu-1';
+    seams.cli = false;
+    seams.provider = 'openai-codex';
+    const turn = codexQuestionTurns.begin(sessionId);
+    const pending = handleAskUserQuestion(questions, sessionId, { params: { _meta: { toolUseId: questionId } } });
+    try {
+      await vi.waitFor(() => expect(turn.questions.size).toBe(1), { timeout: 1000 });
+      expect(listLiveQuestionIds(sessionId)).toEqual([]);
+
+      await codexQuestionTurns.end(turn);
+      await pending;
+      expect(listLiveQuestionIds(sessionId)).toEqual([]);
+    } finally {
+      seams.cli = true;
+      seams.provider = null;
+      ipc.removeAllListeners();
     }
   });
 });

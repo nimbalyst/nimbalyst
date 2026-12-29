@@ -3,7 +3,9 @@ import {
   clearLiveInteractivePrompt,
   countLiveInteractivePrompts,
   hasLiveInteractivePrompt,
+  listLiveQuestionIds,
   noteLiveInteractivePrompt,
+  registerLiveQuestion,
 } from '../tools/interactivePromptLiveness';
 import {
   clearPendingInteractiveWaiter,
@@ -58,5 +60,32 @@ describe('interactivePromptLiveness (NIM-2208)', () => {
       responsePromptIds: ['unmatched-id'],
       pendingWaiterCountForSession: countPendingInteractiveWaiters('s1'),
     })).toBe(true);
+  });
+
+  // #2341: the waiter registry must remember the question ids themselves, so a
+  // human turn can close a question whose tool_use never reached the transcript.
+  it('tracks live question ids per session and unregisters one question at a time', () => {
+    const unregisterA = registerLiveQuestion('s1', 'q-a');
+    const unregisterB = registerLiveQuestion('s1', 'q-b');
+    const unregisterOther = registerLiveQuestion('s2', 'q-other');
+    try {
+      expect(listLiveQuestionIds('s1')).toEqual(['q-a', 'q-b']);
+      expect(listLiveQuestionIds('s2')).toEqual(['q-other']);
+      expect(listLiveQuestionIds('s-unknown')).toEqual([]);
+
+      unregisterA();
+      expect(listLiveQuestionIds('s1')).toEqual(['q-b']);
+      // A repeated unregister (emit + poll settle race) must not remove another id.
+      unregisterA();
+      expect(listLiveQuestionIds('s1')).toEqual(['q-b']);
+
+      unregisterB();
+      expect(listLiveQuestionIds('s1')).toEqual([]);
+      expect(listLiveQuestionIds('s2')).toEqual(['q-other']);
+    } finally {
+      unregisterA();
+      unregisterB();
+      unregisterOther();
+    }
   });
 });

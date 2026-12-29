@@ -116,6 +116,20 @@ describe('runQueueDriveAttempt', () => {
     expect(deps.dispatch).not.toHaveBeenCalled();
   });
 
+  // #2341: the deferral has no visible reason today. The returned reason stays
+  // 'session-busy', and the warning names which check held the queue.
+  it.each<[string, Partial<QueueDriveAttemptDeps<FakeWindow>>]>([
+    ['awaiting-user-input', { isAwaitingUserInput: () => true }],
+    ['commit-in-flight', { isCommitProposalInFlight: () => true }],
+    ['session-busy', { isChainActive: () => true }],
+  ])('logs %s when it defers as session-busy', async (condition, override) => {
+    const deps = createDeps(override);
+
+    expect(await run(deps, 'renderer-trigger')).toEqual({ kind: 'deferred', reason: 'session-busy' });
+    expect(deps.resolveWindow).not.toHaveBeenCalled();
+    expect(deps.logWarn).toHaveBeenCalledWith(expect.stringContaining(condition));
+  });
+
   it('defers as no-window rather than dropping the prompt', async () => {
     const deps = createDeps({
       resolveWindow: vi.fn(async () => ({ kind: 'deferred', reason: 'no-window' }) as const),

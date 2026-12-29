@@ -2652,8 +2652,14 @@ function assistantText(id: string, text: string) {
   return { type: 'assistant', session_id: 'sdk-session-1', parent_tool_use_id: null, message: { id, content: [{ type: 'text', text }] } };
 }
 
-function stubsOf(provider: ClaudeCodeProvider): { logAgentMessage: ReturnType<typeof vi.fn> } {
-  return provider as unknown as { logAgentMessage: ReturnType<typeof vi.fn> };
+function stubsOf(provider: ClaudeCodeProvider): {
+  logAgentMessage: ReturnType<typeof vi.fn>;
+  logAgentMessageNonBlocking: ReturnType<typeof vi.fn>;
+} {
+  return provider as unknown as {
+    logAgentMessage: ReturnType<typeof vi.fn>;
+    logAgentMessageNonBlocking: ReturnType<typeof vi.fn>;
+  };
 }
 
 describe('ClaudeCodeProvider prompt suggestions', () => {
@@ -2890,6 +2896,207 @@ describe('ClaudeCodeProvider.steerCurrentTurn', () => {
     await turn;
     await expect(provider.steerCurrentTurn('nimbalyst-session-1', 'too late')).resolves.toEqual({ delivered: false });
     expect(live.prompts).toHaveLength(1);
+  });
+
+  // #2341: an adopted turn refused every steer, so a message sent during
+  // background work waited until the user pressed Stop.
+  it('accepts a steer in a follow-up turn that adopted a draining query, with one complete', async () => {
+    queryMock.mockReset();
+    const { provider } = await makeProvider();
+    const live = liveQuery();
+    queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      live.attach(prompt);
+      return live.query;
+    });
+    live.send(INIT_CHUNK, backgroundShell('task_1', 'sleep 45'), STARTED, LEAD_RESULT);
+    const first: StreamChunk[] = [];
+    const firstTurn = runTurn(provider, 'start the shell', (chunk) => first.push(chunk));
+    await waitFor(() => first.some((chunk) => chunk.type === 'complete'));
+    await waitFor(() => provider.canAcceptFollowUpDuringDrain());
+
+    const second: StreamChunk[] = [];
+    const secondTurn = runTurn(provider, 'follow up', (chunk) => second.push(chunk));
+    await waitFor(() => live.prompts.length === 2);
+    await firstTurn;
+    // The adopted turn is working on the follow-up.
+    live.send(INIT_CHUNK, assistantText('msg_work', 'FOLLOWUP_WORKING'));
+    await waitFor(() => second.some((chunk) => chunk.type === 'text'));
+
+    await expect(provider.steerCurrentTurn('nimbalyst-session-1', 'use the v2 API')).resolves.toEqual({ delivered: true });
+    await waitFor(() => live.prompts.length === 3);
+    const steered = live.prompts[2] as { message: { content: unknown }; priority?: string; uuid?: string };
+    expect(steered.message.content).toBe('use the v2 API');
+    expect(steered.priority).toBe('next');
+    expect(steered.uuid).toEqual(expect.any(String));
+
+    live.send(
+      { ...assistantText('msg_2', 'USING_V2'), user_message_uuid: steered.uuid },
+      { ...LEAD_RESULT, user_message_uuids: [steered.uuid] },
+    );
+    await waitFor(() => second.some((chunk) => chunk.type === 'complete'));
+    expect(second.filter((chunk) => chunk.type === 'complete')).toHaveLength(1);
+    expect(second.filter((chunk) => chunk.type === 'text').map((chunk) => chunk.content)).toEqual(['FOLLOWUP_WORKING', 'USING_V2']);
+    expect(queryMock).toHaveBeenCalledTimes(1);
+
+    provider.abort();
+    await secondTurn;
+  });
+
+  it('refuses a steer in a bound adopted turn before the CLI answers the follow-up, and accepts it after', async () => {
+    queryMock.mockReset();
+    const { provider } = await makeProvider();
+    const live = liveQuery();
+    queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      live.attach(prompt);
+      return live.query;
+    });
+    live.send(INIT_CHUNK, backgroundShell('task_1', 'sleep 45'), backgroundShell('task_2', 'sleep 90'), STARTED, LEAD_RESULT);
+    const first: StreamChunk[] = [];
+    const firstTurn = runTurn(provider, 'start two shells', (chunk) => first.push(chunk));
+    await waitFor(() => first.some((chunk) => chunk.type === 'complete'));
+    live.send(shellSettled('task_1'));
+    await waitFor(() => provider.canAcceptFollowUpDuringDrain());
+
+    const second: StreamChunk[] = [];
+    const secondTurn = runTurn(provider, 'follow up', (chunk) => second.push(chunk));
+    await waitFor(() => live.prompts.length === 2);
+    const uuid = (live.prompts[1] as { uuid?: string }).uuid;
+    expect(uuid).toEqual(expect.any(String));
+    await firstTurn;
+
+    // The CLI runs its own turn about task_1 first; its result is not the follow-up's.
+    // Foreign frames are not yielded to the consumer, so wait for them to reach storage.
+    const loggedBefore = stubsOf(provider).logAgentMessageNonBlocking.mock.calls.length;
+    live.send(INIT_CHUNK, assistantText('msg_own', 'CLI_OWN_TURN'), LEAD_RESULT);
+    await waitFor(() => stubsOf(provider).logAgentMessageNonBlocking.mock.calls.length >= loggedBefore + 3);
+    expect(second.filter((chunk) => chunk.type === 'complete')).toHaveLength(0);
+    await expect(provider.steerCurrentTurn('nimbalyst-session-1', 'too early')).resolves.toEqual({ delivered: false });
+
+    // The CLI answers the follow-up: the bind opens and steering is allowed.
+    live.send({ ...assistantText('msg_2', 'FOLLOWUP_STARTED'), user_message_uuid: uuid });
+    await waitFor(() => second.some((chunk) => chunk.type === 'text' && chunk.content === 'FOLLOWUP_STARTED'));
+    await expect(provider.steerCurrentTurn('nimbalyst-session-1', 'use the v2 API')).resolves.toEqual({ delivered: true });
+    await waitFor(() => live.prompts.length === 3);
+    const steerUuid = (live.prompts[2] as { uuid?: string }).uuid;
+
+    live.send(
+      { ...assistantText('msg_3', 'USING_V2'), user_message_uuid: steerUuid },
+      { ...LEAD_RESULT, user_message_uuids: [steerUuid] },
+    );
+    await waitFor(() => second.some((chunk) => chunk.type === 'complete'));
+    expect(second.filter((chunk) => chunk.type === 'complete')).toHaveLength(1);
+    expect(second.filter((chunk) => chunk.type === 'text').map((chunk) => chunk.content)).toEqual(['FOLLOWUP_STARTED', 'USING_V2']);
+    expect(queryMock).toHaveBeenCalledTimes(1);
+
+    provider.abort();
+    await secondTurn;
+  });
+
+  it('refuses a steer in a wake turn before the CLI starts its turn, and accepts it after', async () => {
+    queryMock.mockReset();
+    const { provider } = await makeProvider();
+    const live = liveQuery();
+    queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      live.attach(prompt);
+      return live.query;
+    });
+    const idleMessages: Array<{ message: string; kind?: string }> = [];
+    provider.on('teammate:messageWhileIdle', (payload) => idleMessages.push(payload));
+
+    live.send(INIT_CHUNK, backgroundShell('task_1', 'sleep 45'), STARTED, LEAD_RESULT);
+    const first: StreamChunk[] = [];
+    const firstTurn = runTurn(provider, 'start the shell', (chunk) => first.push(chunk));
+    await waitFor(() => first.some((chunk) => chunk.type === 'complete'));
+    live.send(shellSettled('task_1'));
+    await waitFor(() => idleMessages.length === 1);
+    expect(idleMessages[0].kind).toBe('live-task-wake');
+
+    const wake: StreamChunk[] = [];
+    const wakeTurn = runTurn(provider, idleMessages[0].message, (chunk) => wake.push(chunk));
+    await firstTurn;
+    // The CLI has not shown whether it runs its own turn about the settled task.
+    await expect(provider.steerCurrentTurn('nimbalyst-session-1', 'too early')).resolves.toEqual({ delivered: false });
+
+    live.send(INIT_CHUNK, assistantText('msg_own', 'CLI_OWN_TURN'));
+    await waitFor(() => wake.some((chunk) => chunk.type === 'text'));
+    await expect(provider.steerCurrentTurn('nimbalyst-session-1', 'use the v2 API')).resolves.toEqual({ delivered: true });
+    await waitFor(() => live.prompts.length === 2);
+    const steered = live.prompts[1] as { uuid?: string };
+
+    live.send(
+      { ...assistantText('msg_own_2', 'WAKE_ANSWER'), user_message_uuid: steered.uuid },
+      { ...LEAD_RESULT, user_message_uuids: [steered.uuid] },
+    );
+    await wakeTurn;
+    expect(wake.filter((chunk) => chunk.type === 'complete')).toHaveLength(1);
+    expect(wake.filter((chunk) => chunk.type === 'text').map((chunk) => chunk.content)).toEqual(['CLI_OWN_TURN', 'WAKE_ANSWER']);
+    expect(live.prompts).toHaveLength(2);
+    expect(queryMock).toHaveBeenCalledTimes(1);
+    expect(live.close).not.toHaveBeenCalled();
+  });
+
+  it('still refuses a steer while a drain is running and after an adopted turn\'s result', async () => {
+    queryMock.mockReset();
+    const { provider } = await makeProvider();
+    const live = liveQuery();
+    queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      live.attach(prompt);
+      return live.query;
+    });
+    live.send(INIT_CHUNK, backgroundShell('task_1', 'sleep 45'), STARTED, LEAD_RESULT);
+    const first: StreamChunk[] = [];
+    const firstTurn = runTurn(provider, 'start the shell', (chunk) => first.push(chunk));
+    await waitFor(() => first.some((chunk) => chunk.type === 'complete'));
+    await waitFor(() => provider.canAcceptFollowUpDuringDrain());
+    await expect(provider.steerCurrentTurn('nimbalyst-session-1', 'during drain')).resolves.toEqual({ delivered: false });
+
+    const second: StreamChunk[] = [];
+    const secondTurn = runTurn(provider, 'follow up', (chunk) => second.push(chunk));
+    await waitFor(() => live.prompts.length === 2);
+    await firstTurn;
+    live.send(INIT_CHUNK, assistantText('msg_1', 'FOLLOWUP_WORKING'));
+    await waitFor(() => second.some((chunk) => chunk.type === 'text'));
+    live.send(assistantText('msg_2', 'FOLLOWUP_DONE'), LEAD_RESULT);
+    await waitFor(() => second.some((chunk) => chunk.type === 'complete'));
+    await expect(provider.steerCurrentTurn('nimbalyst-session-1', 'after result')).resolves.toEqual({ delivered: false });
+    expect(live.prompts).toHaveLength(2);
+    expect(second.filter((chunk) => chunk.type === 'complete')).toHaveLength(1);
+
+    provider.abort();
+    await secondTurn;
+  });
+
+  // #2341: a result frame that answers the follow-up closes the bind but is
+  // the turn's end; a steer then would be accepted without being tracked.
+  it('refuses a steer when the adopted reply binds on a result frame while a background shell still runs', async () => {
+    queryMock.mockReset();
+    const { provider } = await makeProvider();
+    const live = liveQuery();
+    queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+      live.attach(prompt);
+      return live.query;
+    });
+    live.send(INIT_CHUNK, backgroundShell('task_1', 'sleep 45'), backgroundShell('task_2', 'sleep 90'), STARTED, LEAD_RESULT);
+    const first: StreamChunk[] = [];
+    const firstTurn = runTurn(provider, 'start two shells', (chunk) => first.push(chunk));
+    await waitFor(() => first.some((chunk) => chunk.type === 'complete'));
+    live.send(shellSettled('task_1'));
+    await waitFor(() => provider.canAcceptFollowUpDuringDrain());
+
+    const second: StreamChunk[] = [];
+    const secondTurn = runTurn(provider, 'follow up', (chunk) => second.push(chunk));
+    await waitFor(() => live.prompts.length === 2);
+    const uuid = (live.prompts[1] as { uuid?: string }).uuid;
+    expect(uuid).toEqual(expect.any(String));
+    await firstTurn;
+
+    live.send({ ...LEAD_RESULT, user_message_uuids: [uuid] });
+    await waitFor(() => second.some((chunk) => chunk.type === 'complete'));
+    await expect(provider.steerCurrentTurn('nimbalyst-session-1', 'too late')).resolves.toEqual({ delivered: false });
+    expect(live.prompts).toHaveLength(2);
+
+    provider.abort();
+    await secondTurn;
   });
 });
 

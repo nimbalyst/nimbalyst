@@ -17,13 +17,17 @@
  */
 
 import { ipcMain } from 'electron';
-import { partitionUnansweredQuestions, type UnansweredQuestion } from '@nimbalyst/runtime/ai/server/interactivePromptTools';
+import {
+  isQuestionTool,
+  partitionUnansweredQuestions,
+  type UnansweredQuestion,
+} from '@nimbalyst/runtime/ai/server/interactivePromptTools';
 import { getCodexToolLookupAliases } from '@nimbalyst/runtime/ai/server/toolLookupIds';
 import type { PromptProvenance } from '@nimbalyst/runtime/ai/server/types';
 import { loadViewMessages } from '../../utils/transcriptHelpers';
 import { getQueuedPromptsStore } from '../RepositoryManager';
 import { getRequestUserInputResponseChannel } from '../../mcp/tools/interactivePromptFallback';
-import { hasLiveInteractivePrompt } from '../../mcp/tools/interactivePromptLiveness';
+import { hasLiveInteractivePrompt, listLiveQuestionIds } from '../../mcp/tools/interactivePromptLiveness';
 import { reservePromptAnswer } from './PromptAnswerReservation';
 import {
   hasTerminalizedAskUserQuestion,
@@ -96,6 +100,10 @@ export async function snapshotQuestionsToSupersede(args: {
   const { sessionId, provider } = args;
   if (!isHumanTurn(args.context)) return null;
   try {
+    // A live waiter whose tool_use never reached the transcript still needs
+    // closing; snapshot the ids before the load so one that settles during the
+    // load is not closed, and one that registers during it is left alone.
+    const liveBeforeLoad = listLiveQuestionIds(sessionId);
     const started = Date.now();
     const view = await loadViewMessages(sessionId, provider);
     const elapsedMs = Date.now() - started;
@@ -104,7 +112,18 @@ export async function snapshotQuestionsToSupersede(args: {
     else logger.main.info(timing);
     if (!view.success) throw new Error(view.error);
     const { open, superseded } = partitionUnansweredQuestions(view.messages);
-    return { sessionId, provider, questions: [...superseded, ...open] };
+    const stillLive = new Set(listLiveQuestionIds(sessionId));
+    const inTranscript = new Set<string>([...superseded, ...open].map((q) => q.id));
+    for (const message of view.messages) {
+      const tool = message.toolCall;
+      if (tool?.providerToolCallId && isQuestionTool(tool.toolName)) {
+        inTranscript.add(tool.providerToolCallId);
+      }
+    }
+    const orphans: UnansweredQuestion[] = liveBeforeLoad
+      .filter((id) => stillLive.has(id) && !inTranscript.has(id))
+      .map((id) => ({ id, toolName: 'AskUserQuestion', index: -1 }));
+    return { sessionId, provider, questions: [...superseded, ...open, ...orphans] };
   } catch (error) {
     // Cleanup only: the send goes ahead, and the UI still shows the question closed.
     logger.main.error(`[supersedeOpenQuestions] snapshot failed for ${sessionId}:`, error);

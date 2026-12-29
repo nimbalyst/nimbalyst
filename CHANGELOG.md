@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 <!-- Bug fixes go here -->
+- Messages sent while Claude background agents work now reach the running reply, and a question nobody can answer any more no longer holds back queued messages after your next message.
 
 ### Removed
 <!-- Removed features go here -->
