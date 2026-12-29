@@ -142,6 +142,8 @@ it('reports newer versions without downloading or installing in an unpacked Wind
     downloaded('0.78.2');
     expect(readyToast()).toBeUndefined();
     (service as unknown as { performQuitAndInstall(): void }).performQuitAndInstall();
+    // The install steps run from setImmediate, so let them start before asserting they did not.
+    await new Promise(resolve => setImmediate(resolve));
     expect(quitSteps.stopAllBackendTerminals).not.toHaveBeenCalled();
 
     configPresent.mockReturnValueOnce(true);
