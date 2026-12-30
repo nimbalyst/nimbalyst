@@ -17,6 +17,7 @@
  */
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useImperativeHandle, type KeyboardEvent } from 'react';
+import { flushSync } from 'react-dom';
 import { getWorktreeNameFromPath } from '../../utils/pathUtils';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import {
@@ -1247,7 +1248,9 @@ export const AgentWorkstreamPanel = React.memo(React.forwardRef<AgentWorkstreamP
     }
     // A binary or oversized file gets a warning, not a revealed editor.
     if (!(await confirmFileOpensInEditor(filePath))) return;
-    revealEditor(workstreamId);
+    // Show the editor before opening: an already-open file scrolls to the line at
+    // once, and scrolling does nothing while the editor area is `display: none`.
+    flushSync(() => revealEditor(workstreamId));
     if (editorTabsRef.current) {
       // Editor is mounted, open the file directly
       editorTabsRef.current.openFile(filePath, location);

@@ -12,8 +12,9 @@
  * if needed for further optimization.
  */
 
-import React, { memo, useRef, useCallback, forwardRef, useImperativeHandle } from 'react';
+import React, { memo, useRef, forwardRef, useImperativeHandle } from 'react';
 import { SessionTranscript, SessionTranscriptRef } from '../UnifiedAI/SessionTranscript';
+import type { TranscriptFileLocation } from '@nimbalyst/runtime/ui/AgentTranscript/components/MarkdownRenderer';
 import type { SerializableDocumentContext } from '../../hooks/useDocumentContext';
 
 export interface AgentSessionPanelRef {
@@ -23,7 +24,7 @@ export interface AgentSessionPanelRef {
 export interface AgentSessionPanelProps {
   sessionId: string;
   workspacePath: string;
-  onFileClick?: (filePath: string) => void;
+  onFileClick?: (filePath: string, location?: TranscriptFileLocation) => void;
   onClearAgentSession?: () => void;
   onCreateWorktreeSession?: (worktreeId: string) => Promise<string | null>;
   /** Static document context (scopes the "+ selection" chips to the active editor tab) */
@@ -60,12 +61,6 @@ const AgentSessionPanelComponent = forwardRef<AgentSessionPanelRef, AgentSession
     },
   }), []);
 
-  const handleFileClick = useCallback((filePath: string) => {
-    if (onFileClick) {
-      onFileClick(filePath);
-    }
-  }, [onFileClick]);
-
   return (
     <div
       className={`agent-session-panel flex flex-col overflow-hidden ${collapseTranscript ? '' : 'h-full min-h-0'}`}
@@ -78,7 +73,7 @@ const AgentSessionPanelComponent = forwardRef<AgentSessionPanelRef, AgentSession
         mode="agent"
         hideSidebar={true}
         collapseTranscript={collapseTranscript}
-        onFileClick={handleFileClick}
+        onFileClick={onFileClick}
         onClearAgentSession={onClearAgentSession}
         onCreateWorktreeSession={onCreateWorktreeSession}
         documentContext={documentContext}
