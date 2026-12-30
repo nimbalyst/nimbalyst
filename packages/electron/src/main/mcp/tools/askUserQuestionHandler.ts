@@ -16,6 +16,7 @@ import {
   clearLiveInteractivePrompt,
   noteLiveInteractivePrompt,
   hasLiveInteractivePrompt,
+  registerLiveQuestion,
 } from "./interactivePromptLiveness";
 import {
   attachInteractivePromptCall,
@@ -233,6 +234,7 @@ export async function handleAskUserQuestion(
   return new Promise((resolve, reject) => {
     let settled = false;
     let unregisterTurn: (() => void) | undefined;
+    let unregisterLiveQuestion: (() => void) | undefined;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     let detachCall: (() => void) | null = null;
 
@@ -249,6 +251,7 @@ export async function handleAskUserQuestion(
       settled = true;
       detachCall?.();
       unregisterTurn?.();
+      unregisterLiveQuestion?.();
       if (sessionId) clearLiveInteractivePrompt(sessionId);
 
       // The client walking away does not answer the question. Tear the waiter
@@ -431,6 +434,7 @@ export async function handleAskUserQuestion(
       );
       if (settled) return;
     } else {
+      if (sessionId) unregisterLiveQuestion = registerLiveQuestion(sessionId, questionId);
       ipcMain.once(questionResponseChannel, onQuestionIdResponse);
       // `on`, not `once`: an ignored answer for another card must not take
       // this question's fallback listener with it. Cleanup removes it.

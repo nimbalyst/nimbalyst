@@ -46,6 +46,8 @@ export interface QueueDriveAttemptDeps<W> {
   resolveWindow(workspacePath: string, allowAutoOpen: boolean): Promise<WindowResolution<W>>;
   failAllPending(sessionId: string, errorMessage: string): Promise<number>;
   dispatch(input: { sessionId: string; workspacePath: string; window: W; reason: DriveReason }): Promise<boolean>;
+  /** Informational log for a routine deferral (expected backpressure). */
+  logInfo?(message: string): void;
   logWarn(message: string): void;
 }
 
@@ -77,11 +79,26 @@ export async function runQueueDriveAttempt<W>(
     return { kind: 'nothing-pending' };
   }
 
-  const isBlocked = () =>
-    deps.isCommitProposalInFlight?.(sessionId)
-    || (reason !== 'send-now' && deps.isAwaitingUserInput?.(sessionId))
-    || ((deps.isChainActive(sessionId) || deps.isSessionBusy(sessionId)) && !deps.canDispatchIntoDrain?.(sessionId));
-  if (isBlocked()) return { kind: 'deferred', reason: 'session-busy' };
+  const blockedCondition = ():
+    | 'commit-in-flight'
+    | 'awaiting-user-input'
+    | 'session-busy'
+    | null => {
+    if (deps.isCommitProposalInFlight?.(sessionId)) return 'commit-in-flight';
+    if (reason !== 'send-now' && deps.isAwaitingUserInput?.(sessionId)) return 'awaiting-user-input';
+    if ((deps.isChainActive(sessionId) || deps.isSessionBusy(sessionId)) && !deps.canDispatchIntoDrain?.(sessionId)) {
+      return 'session-busy';
+    }
+    return null;
+  };
+  const deferFor = (condition: string): DriveOutcome => {
+    deps.logInfo?.(
+      `[AIService] queue drive (${reason}): session ${sessionId} pending=${pendingIds.join(',')} blocked by ${condition}`,
+    );
+    return { kind: 'deferred', reason: 'session-busy' };
+  };
+  const blocked = blockedCondition();
+  if (blocked) return deferFor(blocked);
 
   const mayOpen = (reason !== 'project-ask' && allowsAutoOpen(reason))
     || ((reason === 'project-ask' || !!projectAsk) && !!await deps.hasPendingProjectAsk?.(sessionId));
@@ -101,7 +118,10 @@ export async function runQueueDriveAttempt<W>(
   }
 
   // Window resolution can yield while a question, commit, or another turn starts.
-  if (reason === 'held-report' && isBlocked()) return { kind: 'deferred', reason: 'session-busy' };
+  if (reason === 'held-report') {
+    const heldBy = blockedCondition();
+    if (heldBy) return deferFor(heldBy);
+  }
   const dispatched = await deps.dispatch({
     sessionId,
     workspacePath,

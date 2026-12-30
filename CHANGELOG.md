@@ -53,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When your team's definition of a tracker type is written to your project or deleted, more than one leftover local definition file for that type can be set aside as a `.bak` file, and a locked one is retried a few times without stopping the others.
 - A Claude Code session skips the Git snapshot before a Bash command made up only of simple reads such as `cat`, `grep` or `ls`. Other commands, including `git` and `rg`, still take it.
 - In Codex and Gemini sessions, an answer to one form does not also answer another open form when the form's id shows which one it was for. A desktop answer to such a form after its call has ended is sent to the agent as a message.
+- Messages sent while Claude background agents work now reach the running reply, and a question nobody can answer any more no longer holds back queued messages after your next message.
 
 ### Removed
 <!-- Removed features go here -->
