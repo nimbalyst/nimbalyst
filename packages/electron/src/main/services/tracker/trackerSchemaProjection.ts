@@ -320,6 +320,54 @@ export function isSelfWrittenSchemaFile(filePath: string): boolean {
   return selfWrittenSchemaFiles.has(path.resolve(filePath));
 }
 
+/** Codes a rename returns while another handle (antivirus, an editor, an indexer) briefly holds the file. */
+const TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const RETIRE_RETRY_DELAYS_MS: readonly number[] = [100, 250, 500];
+
+/** Rename one definition file to a `.bak` sibling. Throws once a lock outlasts the retries. */
+async function retireSchemaFile(filePath: string): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    markSelfWrittenSchemaFile(filePath);
+    try {
+      await fsPromises.rename(filePath, `${filePath}.${Date.now()}.bak`);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') return; // already gone, so it defines nothing
+      if (!code || !TRANSIENT_RENAME_CODES.has(code) || attempt >= RETIRE_RETRY_DELAYS_MS.length) throw err;
+      await new Promise((resolve) => setTimeout(resolve, RETIRE_RETRY_DELAYS_MS[attempt]));
+    }
+  }
+}
+
+/**
+ * True when both paths name one file. A case-insensitive volume can list the
+ * file just written as `bug.yaml` under an older name, `Bug.yaml`.
+ */
+async function isSameFile(a: string, b: string): Promise<boolean> {
+  if (path.resolve(a) === path.resolve(b)) return true;
+  try {
+    return await fsPromises.realpath(a) === await fsPromises.realpath(b);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Retire every local file defining `type` except `keepPath`. One file that will
+ * not move is logged and does not stop the others.
+ */
+async function retireSchemaFilesForType(workspacePath: string, type: string, keepPath?: string): Promise<void> {
+  for (const filePath of await findWorkspaceSchemaFilesByType(workspacePath, type)) {
+    if (keepPath && await isSameFile(filePath, keepPath)) continue;
+    try {
+      await retireSchemaFile(filePath);
+    } catch (err) {
+      console.error(`[TrackerSchemaService] failed to retire ${type} schema file ${filePath}:`, err);
+    }
+  }
+}
+
 /**
  * Retire the local YAML file for a type the team has deleted, so the retraction
  * actually takes effect on this machine instead of the file re-registering the
@@ -329,14 +377,7 @@ export function isSelfWrittenSchemaFile(filePath: string): boolean {
 export async function retireLocalSchemaFile(workspacePath: string, type: string): Promise<void> {
   // A type can have both a full file and a patch file; retire each, or the one
   // left behind re-registers the dead definition.
-  for (const filePath of await findWorkspaceSchemaFilesByType(workspacePath, type)) {
-    try {
-      markSelfWrittenSchemaFile(filePath);
-      await fsPromises.rename(filePath, `${filePath}.${Date.now()}.bak`);
-    } catch (err) {
-      console.error(`[TrackerSchemaService] failed to retire ${type} schema file:`, err);
-    }
-  }
+  await retireSchemaFilesForType(workspacePath, type);
 }
 
 /**
@@ -485,15 +526,12 @@ export async function writeBackSharedSchema(
     const projected = declaration
       ? projectedDeclarationForFile(fileName, body, model)
       : projectedSchemaFormForFile(fileName, model);
+    // Recorded whether or not the cleanup below finishes: without it the next
+    // load would write the team's copy over an edit made while the app was closed.
     await markTrackerTypeDefProjected(workspacePath, model.type, JSON.stringify(projected));
     // A full-copy override left over from before this type went delta would be
     // loaded alongside the patch; retire it so one file defines one type.
-    // Check every match: the patch just written may be listed first.
-    for (const stale of await findWorkspaceSchemaFilesByType(workspacePath, model.type)) {
-      if (path.resolve(stale) === filePath) continue;
-      markSelfWrittenSchemaFile(stale);
-      await fsPromises.rename(stale, `${stale}.${Date.now()}.bak`);
-    }
+    await retireSchemaFilesForType(workspacePath, model.type, filePath);
   } catch (err) {
     console.error(`[TrackerSchemaService] write-back failed for ${model.type}:`, err);
   }

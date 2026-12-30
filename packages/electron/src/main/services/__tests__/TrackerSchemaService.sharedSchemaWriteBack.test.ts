@@ -14,10 +14,22 @@ import * as path from 'path';
 import { execFileSync } from 'child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { mockWatch, dbRef } = vi.hoisted(() => ({
+const { mockWatch, dbRef, renameFault } = vi.hoisted(() => ({
   mockWatch: vi.fn(() => ({ on() { return this; }, close: vi.fn().mockResolvedValue(undefined) })),
   dbRef: { current: null as unknown },
+  /** Returns the error code a rename of this path should fail with, or null to let it through. */
+  renameFault: { current: null as ((from: string) => string | null) | null },
 }));
+
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  const rename: typeof actual.rename = async (from, to) => {
+    const code = renameFault.current?.(String(from));
+    if (code) throw Object.assign(new Error(`${code}: injected`), { code });
+    return actual.rename(from, to);
+  };
+  return { ...actual, rename, default: { ...actual, rename } };
+});
 
 vi.mock('electron', async () => ({
   app: {
@@ -54,11 +66,17 @@ import {
 } from '../TrackerSchemaService';
 import {
   applyRemoteTrackerSchemaDef,
+  listRetractedTeamOwnedTrackerTypes,
   listUnprojectedTeamOwnedTrackerTypes,
   listUnsyncedTrackerSchemaDefs,
   markTrackerTypeDefProjected,
   materializeYamlTrackerTypeDef,
 } from '../tracker/trackerTypeDefStore';
+import {
+  projectUnprojectedSharedSchemas,
+  retireLocalSchemaFile,
+  writeBackSharedSchema,
+} from '../tracker/trackerSchemaProjection';
 import {
   globalRegistry,
   parseTrackerYAML,
@@ -112,6 +130,7 @@ describe('shared tracker schema write-back (#1178)', () => {
     // one test's schema silently becomes another's baseline.
     globalRegistry.clearWorkspaceSchemas();
     dbRef.current = null;
+    renameFault.current = null;
     await db.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   });
@@ -546,6 +565,131 @@ describe('shared tracker schema write-back (#1178)', () => {
     const patchFile = path.join(trackersDir, `${BUILTIN}.patch.yaml`);
     await vi.waitFor(() => expect(fs.existsSync(patchFile)).toBe(true));
     expect(fs.readdirSync(trackersDir).filter((f) => f.endsWith('.yaml'))).toEqual([`${BUILTIN}.patch.yaml`]);
+  });
+
+  describe('when a leftover definition file cannot be renamed at first', () => {
+    const trackersDir = (): string => path.join(ws, '.nimbalyst', 'trackers');
+    const definitions = (): string[] => fs.readdirSync(trackersDir()).filter((f) => /\.ya?ml$/.test(f)).sort();
+    const team = { ...sharedModel, displayName: 'Bug (team)' };
+    const applyTeam = (syncId = 16) => applyRemoteWorkspaceTrackerSchemaDef(
+      ws, { type: TYPE, model: JSON.stringify(team), syncId },
+    );
+    /** Three leftover definitions of TYPE, YAML and YML, none of them the canonical file. */
+    const seedStale = (): Map<string, string> => {
+      const stale = new Map(['a-old.yaml', 'b-old.yml', 'c-old.yaml'].map((name) => [
+        name, `# kept from ${name}\n${serializeTrackerYAML({ ...sharedModel, displayName: name } as never)}`,
+      ]));
+      for (const [name, content] of stale) fs.writeFileSync(path.join(trackersDir(), name), content);
+      return stale;
+    };
+    const backupOf = (name: string): string | undefined => {
+      const backups = fs.readdirSync(trackersDir()).filter((f) => f.startsWith(`${name}.`) && f.endsWith('.bak'));
+      expect(backups.length).toBeLessThanOrEqual(1);
+      return backups[0] && fs.readFileSync(path.join(trackersDir(), backups[0]), 'utf-8');
+    };
+    const unprojected = async () => (await listUnprojectedTeamOwnedTrackerTypes(ws, db)).map((r) => r.type);
+
+    it('tries a briefly locked file again and records the projection', async () => {
+      const stale = seedStale();
+      const refusals = new Map<string, number>();
+      renameFault.current = (from) => {
+        const seen = refusals.get(from) ?? 0;
+        refusals.set(from, seen + 1);
+        return seen === 0 ? 'EBUSY' : null;
+      };
+
+      await applyTeam();
+
+      expect(definitions()).toEqual([`${TYPE}.yaml`]);
+      for (const [name, content] of stale) expect(backupOf(name)).toBe(content);
+      expect(parseTrackerYAML(fs.readFileSync(schemaFile(), 'utf-8')).displayName).toBe('Bug (team)');
+      expect(await unprojected()).toEqual([]);
+    });
+
+    it('retires the other files when one stays locked, and logs the one it could not move', async () => {
+      const stale = seedStale();
+      // Locked is the first match in listing order, so the other two come after it.
+      const locked = fs.readdirSync(trackersDir())[0];
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      renameFault.current = (from) => (path.basename(from) === locked ? 'EPERM' : null);
+
+      await applyTeam();
+
+      expect(definitions()).toEqual([locked, `${TYPE}.yaml`].sort());
+      for (const [name, content] of stale) expect(backupOf(name)).toBe(name === locked ? undefined : content);
+      expect(fs.readFileSync(path.join(trackersDir(), locked), 'utf-8')).toBe(stale.get(locked));
+      expect(errors.mock.calls.some((call) => call.join(' ').includes(locked))).toBe(true);
+      errors.mockRestore();
+    });
+
+    it('keeps and queues a hand edit made while the app was closed after a file stayed locked', async () => {
+      await applyTeam();
+      fs.writeFileSync(path.join(trackersDir(), 'a-old.yaml'), serializeTrackerYAML(team as never));
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      renameFault.current = (from) => (from.endsWith('a-old.yaml') ? 'EPERM' : null);
+      await writeBackSharedSchema(ws, team as never);
+      errors.mockRestore();
+
+      const edited = { ...team, displayName: 'Offline hand edit' };
+      fs.writeFileSync(schemaFile(), serializeTrackerYAML(edited as never));
+      // What a load does with the file, in its order.
+      await materializeYamlTrackerTypeDef(ws, parseTrackerYAML(fs.readFileSync(schemaFile(), 'utf-8')), db);
+      await projectUnprojectedSharedSchemas(ws);
+
+      expect(parseTrackerYAML(fs.readFileSync(schemaFile(), 'utf-8')).displayName).toBe('Offline hand edit');
+      const queued = await listUnsyncedTrackerSchemaDefs(ws, db);
+      expect(queued.map((def) => JSON.parse(def.model!).displayName)).toEqual(['Offline hand edit']);
+    });
+
+    const caseInsensitive = (() => {
+      const probe = fs.mkdtempSync(path.join(os.tmpdir(), 'nim-case-'));
+      try {
+        fs.writeFileSync(path.join(probe, 'A'), '');
+        return fs.existsSync(path.join(probe, 'a'));
+      } finally {
+        fs.rmSync(probe, { recursive: true, force: true });
+      }
+    })();
+
+    // On a case-sensitive volume the two names are two files, so there is nothing to confuse.
+    it.skipIf(!caseInsensitive)('keeps the file it wrote when the disk lists it under another case (case-insensitive volumes only)', async () => {
+      const variant = 'Bug-1178.yaml';
+      for (const name of ['a-first.yaml', variant]) {
+        fs.writeFileSync(path.join(trackersDir(), name), serializeTrackerYAML(sharedModel as never));
+      }
+
+      await applyTeam();
+
+      expect(definitions()).toEqual([variant]);
+      expect(parseTrackerYAML(fs.readFileSync(schemaFile(), 'utf-8')).displayName).toBe('Bug (team)');
+      expect(backupOf('a-first.yaml')).toBeDefined();
+    });
+
+    it('retires every file of a retracted type the same way', async () => {
+      const stale = seedStale();
+      await applyRemoteTrackerSchemaDef(ws, { type: TYPE, model: JSON.stringify(team), syncId: 16 }, db);
+      const [first, second] = fs.readdirSync(trackersDir());
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      let secondRefused = false;
+      renameFault.current = (from) => {
+        if (path.basename(from) === first) return 'EPERM';
+        if (path.basename(from) !== second || secondRefused) return null;
+        secondRefused = true;
+        return 'EACCES';
+      };
+
+      await applyRemoteWorkspaceTrackerSchemaDef(ws, { type: TYPE, model: null, syncId: 17 });
+      errors.mockRestore();
+
+      expect(definitions()).toEqual([first]);
+      for (const [name, content] of stale) expect(backupOf(name)).toBe(name === first ? undefined : content);
+      // The load-time pass over retracted types picks the last one up.
+      expect(await listRetractedTeamOwnedTrackerTypes(ws, db)).toEqual([TYPE]);
+      renameFault.current = null;
+      await retireLocalSchemaFile(ws, TYPE);
+      expect(definitions()).toEqual([]);
+      expect(backupOf(first)).toBe(stale.get(first));
+    });
   });
 });
 
