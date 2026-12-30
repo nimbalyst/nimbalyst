@@ -244,14 +244,31 @@ export function registerResolvedTrackerSchema(
 }
 
 export async function findWorkspaceSchemaFileByType(workspacePath: string, type: string): Promise<string | null> {
+  return (await findWorkspaceSchemaFilesByType(workspacePath, type))[0] ?? null;
+}
+
+/**
+ * Every YAML file in the workspace's tracker dir that defines `type`, full
+ * schema and patch alike, in directory-listing order.
+ *
+ * Args:
+ *     workspacePath (string): The workspace root.
+ *     type (string): The tracker type to look for.
+ *
+ * Returns:
+ *     Promise<string[]>: The matching file paths; empty when there are none or
+ *         the dir cannot be read.
+ */
+export async function findWorkspaceSchemaFilesByType(workspacePath: string, type: string): Promise<string[]> {
   const trackersDir = path.join(workspacePath, '.nimbalyst', 'trackers');
   let files: string[];
   try {
     files = await fsPromises.readdir(trackersDir);
   } catch {
-    return null;
+    return [];
   }
 
+  const matches: string[] = [];
   for (const file of files) {
     if (!file.endsWith('.yaml') && !file.endsWith('.yml')) continue;
     const filePath = path.join(trackersDir, file);
@@ -259,13 +276,13 @@ export async function findWorkspaceSchemaFileByType(workspacePath: string, type:
       const content = await fsPromises.readFile(filePath, 'utf-8');
       // Match on the declared target type for both full-schema and patch files,
       // so an override located in `<type>.patch.yaml` is found for reset/backup.
-      if (readSchemaFileType(file, content) === type) return filePath;
+      if (readSchemaFileType(file, content) === type) matches.push(filePath);
     } catch {
       // Ignore invalid YAML here; it will be surfaced when that file is loaded.
     }
   }
 
-  return null;
+  return matches;
 }
 
 // ---------------------------------------------------------------------------
@@ -310,13 +327,15 @@ export function isSelfWrittenSchemaFile(filePath: string): boolean {
  * sibling, which the loader ignores (it only reads `.yaml` / `.yml`).
  */
 export async function retireLocalSchemaFile(workspacePath: string, type: string): Promise<void> {
-  const filePath = await findWorkspaceSchemaFileByType(workspacePath, type);
-  if (!filePath) return;
-  try {
-    markSelfWrittenSchemaFile(filePath);
-    await fsPromises.rename(filePath, `${filePath}.${Date.now()}.bak`);
-  } catch (err) {
-    console.error(`[TrackerSchemaService] failed to retire ${type} schema file:`, err);
+  // A type can have both a full file and a patch file; retire each, or the one
+  // left behind re-registers the dead definition.
+  for (const filePath of await findWorkspaceSchemaFilesByType(workspacePath, type)) {
+    try {
+      markSelfWrittenSchemaFile(filePath);
+      await fsPromises.rename(filePath, `${filePath}.${Date.now()}.bak`);
+    } catch (err) {
+      console.error(`[TrackerSchemaService] failed to retire ${type} schema file:`, err);
+    }
   }
 }
 
@@ -469,8 +488,9 @@ export async function writeBackSharedSchema(
     await markTrackerTypeDefProjected(workspacePath, model.type, JSON.stringify(projected));
     // A full-copy override left over from before this type went delta would be
     // loaded alongside the patch; retire it so one file defines one type.
-    const stale = await findWorkspaceSchemaFileByType(workspacePath, model.type);
-    if (stale && path.resolve(stale) !== filePath) {
+    // Check every match: the patch just written may be listed first.
+    for (const stale of await findWorkspaceSchemaFilesByType(workspacePath, model.type)) {
+      if (path.resolve(stale) === filePath) continue;
       markSelfWrittenSchemaFile(stale);
       await fsPromises.rename(stale, `${stale}.${Date.now()}.bak`);
     }

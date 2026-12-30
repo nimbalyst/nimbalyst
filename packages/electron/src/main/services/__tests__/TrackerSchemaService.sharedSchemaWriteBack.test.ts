@@ -518,6 +518,35 @@ describe('shared tracker schema write-back (#1178)', () => {
     const kept = fs.readdirSync(path.join(ws, '.nimbalyst', 'trackers'));
     expect(kept.some((f) => f.startsWith(`${TYPE}.yaml.`) && f.endsWith('.bak'))).toBe(true);
   });
+
+  it('retires every local file for a retracted type, full copy and patch alike', async () => {
+    const trackersDir = path.join(ws, '.nimbalyst', 'trackers');
+    fs.writeFileSync(path.join(trackersDir, `${TYPE}.yaml`), serializeTrackerYAML(sharedModel as never));
+    fs.writeFileSync(path.join(trackersDir, `${TYPE}.patch.yaml`), `type: ${TYPE}\ndisplayName: Defect\n`);
+
+    await applyRemoteWorkspaceTrackerSchemaDef(ws, { type: TYPE, model: null, syncId: 15 });
+
+    const left = fs.readdirSync(trackersDir).filter((f) => f.endsWith('.yaml'));
+    expect(left).toEqual([]);
+  });
+
+  it('retires a leftover full copy when the builtin override is written back as a patch', async () => {
+    const BUILTIN = 'builtin-stale-1178';
+    const seed = { ...sharedModel, type: BUILTIN, fields: [{ name: 'title', type: 'string' }] };
+    globalRegistry.register(seed as never, true);
+    const trackersDir = path.join(ws, '.nimbalyst', 'trackers');
+    // A full-copy override from before this type travelled as a delta.
+    fs.writeFileSync(path.join(trackersDir, `${BUILTIN}.yaml`), serializeTrackerYAML({ ...seed, displayName: 'Old' } as never));
+
+    const payload = encodeTrackerSchemaPatchPayload(
+      diffTrackerSchema(seed as never, { ...seed, displayName: 'Bug (team)' } as never),
+    );
+    await applyRemoteWorkspaceTrackerSchemaDef(ws, { type: BUILTIN, model: payload, syncId: 16 });
+
+    const patchFile = path.join(trackersDir, `${BUILTIN}.patch.yaml`);
+    await vi.waitFor(() => expect(fs.existsSync(patchFile)).toBe(true));
+    expect(fs.readdirSync(trackersDir).filter((f) => f.endsWith('.yaml'))).toEqual([`${BUILTIN}.patch.yaml`]);
+  });
 });
 
 /**
