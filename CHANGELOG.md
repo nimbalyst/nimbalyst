@@ -51,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opening a pull request in a worktree fetches it from the git remote the pull request list was read from, such as `upstream` in a fork, and shows a message when that remote is gone, points at another repository, or the worktree cannot be opened.
 - A session follows a worktree named in an agent's command only when its folder exists, including when the name is directly followed by a shell operator and no quote touches the path, as in `cd <worktree>; ...`. (#2309)
 - When your team's definition of a tracker type is written to your project or deleted, more than one leftover local definition file for that type can be set aside as a `.bak` file, and a locked one is retried a few times without stopping the others.
+- A Claude Code session skips the Git snapshot before a Bash command made up only of simple reads such as `cat`, `grep` or `ls`. Other commands, including `git` and `rg`, still take it.
 
 ### Removed
 <!-- Removed features go here -->

@@ -6,34 +6,44 @@
  * snapshot of every checkout in the workspace. Both lists are allowlists:
  * syntax or a program not covered here counts as a writer, so a misjudgement
  * costs one snapshot rather than a missing file link.
+ *
+ * `git` and `rg` are left out on purpose. Their configuration can name programs
+ * to run that the command line does not show: diff, textconv and filter drivers,
+ * an fsmonitor hook, a transport for missing objects, a ripgrep preprocessor.
+ * Add a program here only if no config file or environment variable can do that.
  */
 
-/** Stands in for a variable's value, which could be any text, including an option. */
+/**
+ * Text the splitter below would read differently from a shell, so the whole
+ * command counts as a writer: a control character or a space other than space,
+ * tab and newline; a line continuation, which can split `$(`; and a subscript
+ * on a variable, where zsh runs a `$(...)` even when it is quoted.
+ */
+const UNMODELED = /[\x00-\x08\x0b-\x1f\x7f-\x9f]|[^\S \t\n]|\\\n|\$[^\s'"]*\[/;
+
+/** Stands in for a variable's value or an unquoted pattern's matches, which could be any text, including an option. */
 const EXPANDED = '\0';
 
-/** Programs that cannot write a file or run another program, whatever their arguments. */
+/**
+ * Programs that cannot write a file or run a configured program, whatever their
+ * arguments. `test`, `[` and `printf` are not here: zsh evaluates some of their
+ * arguments as arithmetic, which can run a command, and `printf` can set a variable.
+ */
 const READERS = new Set([
-  '[', 'basename', 'cat', 'cd', 'cmp', 'comm', 'cut', 'date', 'df', 'diff', 'dirname', 'du', 'echo', 'egrep',
-  'false', 'fgrep', 'grep', 'head', 'jq', 'ls', 'md5sum', 'nl', 'printf', 'pwd', 'readlink', 'realpath',
-  'sha256sum', 'sleep', 'stat', 'tac', 'tail', 'test', 'tr', 'true', 'type', 'wc', 'which',
+  'basename', 'cat', 'cd', 'cmp', 'comm', 'cut', 'date', 'df', 'diff', 'dirname', 'du', 'echo', 'egrep',
+  'false', 'fgrep', 'grep', 'head', 'jq', 'ls', 'md5sum', 'nl', 'pwd', 'readlink', 'realpath',
+  'sha256sum', 'sleep', 'stat', 'tac', 'tail', 'tr', 'true', 'type', 'wc', 'which',
 ]);
 
 /** Programs that read unless given one of these options. Abbreviated long options are covered. */
 const WRITING_OPTIONS: Record<string, RegExp> = {
   find: /^-(exec|ok|delete|fprint|fls)/,
-  rg: /^--(pre|hostname-bin)/,
   sort: /^(-[^-]*[oT]|--[cot])/,
 };
 
-const GIT_READERS = new Set([
-  'blame', 'cat-file', 'check-ignore', 'describe', 'diff', 'grep', 'log', 'ls-files', 'ls-tree', 'merge-base',
-  'name-rev', 'rev-list', 'rev-parse', 'shortlog', 'show', 'status',
-]);
-/** `--output`, external diff and textconv programs, and opening matches in a pager. */
-const GIT_WRITING_OPTIONS = /^(-O|--(ou|op|ext|textc))/;
-
 /** Splits into simple commands, or returns undefined for syntax this does not model. */
 function simpleCommands(line: string): string[][] | undefined {
+  if (UNMODELED.test(line)) return undefined;
   const commands: string[][] = [[]];
   let word: string | undefined;
   let quoted = false;
@@ -57,7 +67,7 @@ function simpleCommands(line: string): string[][] | undefined {
     } else if (char === '\\') {
       const next = line[++i];
       if (next === undefined) return undefined;
-      if (next !== '\n') word = (word ?? '') + (quoted && !'$`"\\'.includes(next) ? char : '') + next;
+      word = (word ?? '') + (quoted && !'$`"\\'.includes(next) ? char : '') + next;
     } else if (quoted) {
       word += char;
     } else if (char === "'") {
@@ -68,21 +78,25 @@ function simpleCommands(line: string): string[][] | undefined {
     } else if (/[(){}]/.test(char) || (char === '#' && word === undefined)) {
       return undefined;
     } else if (/[<>&]/.test(char)) {
-      // The only redirections that create nothing: to /dev/null, between descriptors, and from a file.
-      const redirect = /^(&?>>?[ \t]*\/dev\/null(?![^\s;|&])|>&\d(?![^\s;|&])|<(?![<>(&]))/.exec(rest);
-      if (redirect) {
-        if (word !== undefined && /^\d$/.test(word)) word = undefined;
-        i += redirect[0].length - 1;
-      } else if (char !== '&') return undefined;
+      // The only redirections that create nothing: to /dev/null, between descriptors, and from a plainly named
+      // file that ends the command, so its name cannot be taken for a program or an argument.
+      const redirect = /^(&?>>?[ \t]*\/dev\/null(?![^\s;|&])|>&\d(?![^\s;|&])|<[ \t]*[\w./~@%+:,-]+(?=[ \t]*([;|&\n]|$)))/.exec(rest);
+      // An unquoted digit just before `<` or `>` is the descriptor, not a word.
+      if (redirect && char !== '&' && word !== undefined && /^\d$/.test(word) && /(^|[\s;|&])\d$/.test(line.slice(0, i))) word = undefined;
       endWord();
-      if (!redirect) commands.push([]);
+      if (redirect) {
+        // With no command, zsh gives the file to its configured pager.
+        if (char === '<' && commands[commands.length - 1].length === 0) return undefined;
+        i += redirect[0].length - 1;
+      } else if (char === '&') commands.push([]);
+      else return undefined;
     } else if (/[;|\n]/.test(char)) {
       endWord();
       commands.push([]);
     } else if (/\s/.test(char)) {
       endWord();
     } else {
-      word = (word ?? '') + char;
+      word = (word ?? '') + (/[*?[^#]/.test(char) ? EXPANDED : char);
     }
   }
   if (quoted) return undefined;
@@ -96,16 +110,8 @@ function isReader([program, ...args]: string[]): boolean {
   if (args.some((arg) => arg.includes(EXPANDED))) return false;
   if (Object.hasOwn(WRITING_OPTIONS, program)) return !args.some((arg) => WRITING_OPTIONS[program].test(arg));
   // sed scripts can write files and run programs; only printing line ranges is recognized.
-  if (program === 'sed') {
-    return args[0] === '-n' && /^((\d+|\$)(,(\d+|\$))?p;?)+$/.test(args[1] ?? '') && !args.slice(2).some((arg) => arg.startsWith('-'));
-  }
-  if (program !== 'git') return false;
-  while (args[0]?.startsWith('-')) {
-    const option = args.shift();
-    if (option === '-C') args.shift();
-    else if (option !== '--no-pager' && option !== '--no-optional-locks') return false;
-  }
-  return GIT_READERS.has(args[0]) && !args.some((arg) => GIT_WRITING_OPTIONS.test(arg));
+  return program === 'sed' && args[0] === '-n' && /^((\d+|\$)(,(\d+|\$))?p;?)+$/.test(args[1] ?? '')
+    && !args.slice(2).some((arg) => arg.startsWith('-'));
 }
 
 export function isReadOnlyShellCommand(command: unknown): boolean {

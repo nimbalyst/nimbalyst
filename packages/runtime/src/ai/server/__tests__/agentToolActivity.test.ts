@@ -38,6 +38,14 @@ describe('agent tool activity', () => {
     expect(r.activeSessions('/workspace/a.ts', at())).toEqual([]);
   });
 
+  it.each(['git diff', 'git log -p | head -20', 'rg foo src'])('counts %s as a possible writer, because its configuration can run a program', (command) => {
+    const { r, at } = registry();
+    r.declare('claude', '/workspace');
+    r.started('claude', 'bash', 'Bash', { command });
+    expect(r.writerEvidence('claude', '/workspace/a.ts', at())).toBe('possible');
+    expect(r.activeSessions('/workspace/a.ts', at())).toEqual(['claude']);
+  });
+
   it('keeps a backgrounded command open past its acknowledgement until the turn ends', () => {
     const { r, at, advance } = registry();
     r.declare('claude', '/workspace');

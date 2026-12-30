@@ -245,3 +245,36 @@ it('captures no checkout baseline for a read-only command, and still captures on
   await claudeShellPre('claude-a', 'write', { command: 'python3 edit.py' });
   expect(prepare).toHaveBeenCalledTimes(1);
 });
+
+// Git and ripgrep read configuration that can name a program to run: a diff or
+// textconv driver, a clean filter, an fsmonitor hook, a preprocessor.
+it.each(['git diff', 'git log -p -3', 'rg foo src'])('links a file a program configured for "%s" changed', async (command) => {
+  await register('claude-a');
+  const file = path.join(workspace, 'written-by-helper.ts');
+  await fs.writeFile(file, 'before');
+  await claudeShellPre('claude-a', 'bash-1', { command });
+  await pause(5);
+  await fs.writeFile(file, 'written by the helper');
+  fixture.observed.get(workspace)!('change', file, Date.now());
+  claudeShellPost('claude-a', 'bash-1');
+  expect(await takeClaudeShellAttributedFiles('claude-a')).toEqual([file]);
+});
+
+it.each(['git diff', 'git log -p -3', 'rg foo src'])('does not credit a change to one session while another runs "%s"', async (command) => {
+  await register('claude-a');
+  await register('claude-b');
+  for (const id of ['claude-a', 'claude-b']) agentToolActivity.declare(id, workspace);
+  const file = path.join(workspace, 'written-by-helper.ts');
+  await fs.writeFile(file, 'before');
+  agentToolActivity.started('claude-b', 'read-b', 'Bash', { command });
+  await claudeShellPre('claude-b', 'read-b', { command });
+
+  await heredocEdit('claude-a', 'bash-1', file);
+  agentToolActivity.finished('claude-b', 'read-b');
+  claudeShellPost('claude-b', 'read-b');
+  await takeClaudeShellAttributedFiles('claude-b');
+
+  expect(addFileLink).not.toHaveBeenCalled();
+  const [a] = await shellTrackingCoverage.readMany(['claude-a']);
+  expect(a.reasons.competingOwners).toBeGreaterThan(0);
+});
