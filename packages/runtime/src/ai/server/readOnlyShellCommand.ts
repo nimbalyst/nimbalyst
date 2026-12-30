@@ -21,7 +21,7 @@
  */
 const UNMODELED = /[\x00-\x08\x0b-\x1f\x7f-\x9f]|[^\S \t\n]|\\\n|\$[^\s'"]*\[/;
 
-/** Stands in for a variable's value or an unquoted pattern's matches, which could be any text, including an option. */
+/** Stands in for a variable's value, an unquoted pattern's matches or `~`, which could be any text, including an option. */
 const EXPANDED = '\0';
 
 /**
@@ -45,6 +45,7 @@ const WRITING_OPTIONS: Record<string, RegExp> = {
 function simpleCommands(line: string): string[][] | undefined {
   if (UNMODELED.test(line)) return undefined;
   const commands: string[][] = [[]];
+  const redirected: string[][] = [];
   let word: string | undefined;
   let quoted = false;
   const endWord = () => {
@@ -85,8 +86,7 @@ function simpleCommands(line: string): string[][] | undefined {
       if (redirect && char !== '&' && word !== undefined && /^\d$/.test(word) && /(^|[\s;|&])\d$/.test(line.slice(0, i))) word = undefined;
       endWord();
       if (redirect) {
-        // With no command, zsh gives the file to its configured pager.
-        if (char === '<' && commands[commands.length - 1].length === 0) return undefined;
+        redirected.push(commands[commands.length - 1]);
         i += redirect[0].length - 1;
       } else if (char === '&') commands.push([]);
       else return undefined;
@@ -96,11 +96,13 @@ function simpleCommands(line: string): string[][] | undefined {
     } else if (/\s/.test(char)) {
       endWord();
     } else {
-      word = (word ?? '') + (/[*?[^#]/.test(char) ? EXPANDED : char);
+      word = (word ?? '') + (/[*?[^#~]/.test(char) ? EXPANDED : char);
     }
   }
   if (quoted) return undefined;
   endWord();
+  // For a redirection with no command, zsh runs the program that NULLCMD or READNULLCMD names.
+  if (redirected.some((words) => words.length === 0)) return undefined;
   return commands.filter((words) => words.length > 0);
 }
 

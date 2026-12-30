@@ -15,7 +15,7 @@ describe('isReadOnlyShellCommand', () => {
     'wc -l < a.ts', 'cat <a.ts | head -5', 'cat < src/a.ts; ls', 'grep foo 0< a.ts',
     'ls | sort -rn -k2',
     'grep "cost$" a.ts', "grep '[a-z]$' a.ts",
-    'cat a.txt', 'ls -la', 'grep -n foo src/*.ts', 'head -20 file | wc -l', 'cd sub && ls', 'cat a.txt\nls',
+    'cat a.txt', 'ls -la', 'grep -n foo src/*.ts', 'head -20 file | wc -l', 'cd sub && ls', 'cat a.txt\nls', 'cat a.txt;\n\nls &\n', '>/dev/null cat a.txt', 'cat ~/a.txt', "find . -name '*~'",
     'cat *.md', 'ls *', 'wc -l *', 'cat file[0-9].txt', "find . -name '*.ts'", 'sort "a[1].txt"', 'sort a.txt 2>/dev/null',
   ])('reads: %s', (command) => {
     expect(isReadOnlyShellCommand(command)).toBe(true);
@@ -36,6 +36,8 @@ describe('isReadOnlyShellCommand', () => {
     '<cat touch pwned', '< cat touch pwned', '0<cat touch pwned', "<'cat' touch pwned", '<ls rm a.txt', '>/dev/null <cat touch pwned',
     '<find touch pwned', 'cd sub && <cat touch pwned', "sed -n <1p 'w pwned' a.txt", "sed -n <1p 's/alpha/ALPHA/w pwned' a.txt",
     'cat < a.txt b.txt', 'cat < a.txt > b.txt', 'cat < "$F"', 'cat < a* b', 'ls; < a.txt', '< a.txt',
+    // A redirect with no command: zsh runs the program its NULLCMD names.
+    'echo ok | >/dev/null', 'echo ok; >/dev/null', 'echo ok | 1>/dev/null', 'echo ok | &>/dev/null', 'echo ok | >&2', 'echo ok && >>/dev/null', '>/dev/null\ncat a',
     // A line continuation can split `$(` and the like.
     'echo "$\\\n(touch pwned)"', 'cat "$\\\n(touch pwned)"', 'echo "$\\\n{x:=$\\\n(touch pwned)}"', 'echo "$\\\n[$\\\n(touch pwned)]"',
     "echo $\\\n'\\'' ; touch pwned #'", 'cat <\\\n<cat\necho "$\\\n(touch pwned)"\ncat', 'cat a \\\n  b', 'cat a \\\r\n  b',
@@ -52,6 +54,7 @@ describe('isReadOnlyShellCommand', () => {
     // An unquoted pattern can expand to a file named like an option.
     'sort *', 'sort -? out.txt a.txt', 'sort -[n-p] out.txt a.txt', 'sort --* a.txt', 'find . -del*', 'find . -ex* touch pwned \\;',
     "printf -? 'a[$(touch pwned)]' x", "test -? 'a[$(touch pwned)]'", 'sed -n 1p *', 'sort {-o,b} a', 'find . -name *.ts', 'sort ^zzz', 'sort x#-o a',
+    'sort ~ out.txt a.txt', 'find . ~', "sed -n '1,2p' ~ a.txt",
     // A quoted digit before a redirect, or any digit before `&>`, is a word: here the program to run.
     "'1'>/dev/null cat a.txt", '1&>/dev/null cat a.txt',
     "test -v 'a[$(gen)]'", "[ -v 'a[$(gen)]' ]", "printf -v 'a[$(gen)]' x", 'printf $OPTS x',
