@@ -1473,24 +1473,31 @@ export class MessageStreamingHandler {
       }
     };
 
-    // Moves the session to the existing worktree a shell command names. Returns
-    // whether it named one.
-    const adoptWorktreeFromShellCall = async (toolCall: { name: string; arguments?: any }): Promise<boolean> => {
-      const { name, args } = normalizeShellToolCall(toolCall);
-      if (name !== 'Bash' || typeof args?.command !== 'string') return false;
-      const inferredWorktreePath = this.svc.inferWorktreePathFromCommand(args.command, workspacePath);
-      if (!inferredWorktreePath) return false;
-      await this.svc.adoptWorktreeForSession(session, inferredWorktreePath, event);
-      effectiveWorkspacePath = session.worktreePath || effectiveWorkspacePath;
-      permissionsPath = session.worktreeProjectPath || permissionsPath;
-      return true;
-    };
     // A worktree a command created is adopted when its result arrives, which can
     // be after a later call or file edit moved the session. Each call is numbered
     // so that such a result does not move it back.
     let worktreeSequence = 0;
     let worktreeSelectedAt = 0;
     const shellCallSequence = new WeakMap<object, number>();
+    const selectWorktree = async (worktreePath: string, sequence: number): Promise<void> => {
+      try {
+        await this.svc.adoptWorktreeForSession(session, worktreePath, event);
+      } finally {
+        // Adoption saves the selection before it attaches the watcher, so it can
+        // fail with the session already moved. One that failed earlier selected
+        // nothing and must not hold back an older result.
+        if (session.worktreePath === worktreePath) worktreeSelectedAt = sequence;
+      }
+      effectiveWorkspacePath = session.worktreePath || effectiveWorkspacePath;
+      permissionsPath = session.worktreeProjectPath || permissionsPath;
+    };
+    // Moves the session to the existing worktree a shell command names, if any.
+    const adoptWorktreeFromShellCall = async (toolCall: { name: string; arguments?: any }, sequence: number): Promise<void> => {
+      const { name, args } = normalizeShellToolCall(toolCall);
+      if (name !== 'Bash' || typeof args?.command !== 'string') return;
+      const inferredWorktreePath = this.svc.inferWorktreePathFromCommand(args.command, workspacePath);
+      if (inferredWorktreePath) await selectWorktree(inferredWorktreePath, sequence);
+    };
 
     // The turn is in flight from here. The tray's ambient surfaces call a
     // running session "not responding" after a silence, and a turn sitting
@@ -1892,10 +1899,7 @@ export class MessageStreamingHandler {
                   : path.resolve(effectiveWorkspacePath, entry.path);
                 const inferredWorktreePath = this.svc.inferWorktreePathFromFilePath(workspacePath, absPath);
                 if (inferredWorktreePath) {
-                  await this.svc.adoptWorktreeForSession(session, inferredWorktreePath, event);
-                  worktreeSelectedAt = ++worktreeSequence;
-                  effectiveWorkspacePath = session.worktreePath || effectiveWorkspacePath;
-                  permissionsPath = session.worktreeProjectPath || permissionsPath;
+                  await selectWorktree(inferredWorktreePath, ++worktreeSequence);
                   break;
                 }
               }
@@ -2052,7 +2056,7 @@ export class MessageStreamingHandler {
 
                   const sequence = ++worktreeSequence;
                   shellCallSequence.set(chunk.toolCall, sequence);
-                  if (await adoptWorktreeFromShellCall(chunk.toolCall)) worktreeSelectedAt = sequence;
+                  await adoptWorktreeFromShellCall(chunk.toolCall, sequence);
 
                   // Codex reuses raw item IDs (e.g. `item_0`) across turns, so we
                   // never persist them as toolUseId directly. The provider stamps
@@ -2385,7 +2389,7 @@ export class MessageStreamingHandler {
               && sequence > worktreeSelectedAt
             ) {
               try {
-                if (await adoptWorktreeFromShellCall(chunk.toolCall)) worktreeSelectedAt = sequence;
+                await adoptWorktreeFromShellCall(chunk.toolCall, sequence);
               } catch (adoptError) {
                 logger.ai.error('[AIService] Failed to adopt a worktree after a command finished', adoptError);
               }

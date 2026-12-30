@@ -54,8 +54,10 @@ test.describe('PR review golden path', () => {
   let page: Page;
   let workspaceDir: string;
   // Git writes a trace into this folder if it can see the global configuration
-  // or an inherited GIT_* variable set below. It stays empty when every git
-  // process of the spec and of the app is isolated from the developer's own.
+  // or an inherited GIT_* variable set below. Staying empty shows that for the
+  // spec's own git calls and the app's pull request fetch. It does not cover
+  // every process the app starts: startup shell detection sources the user's
+  // profile with only HOME set, so git run from there would leave no trace.
   let gitTraceDir: string;
   let restoreGitEnv: (() => void) | undefined;
   const { XDG_CONFIG_HOME: savedXdg, GIT_TRACE2_EVENT: savedTrace } = process.env;
