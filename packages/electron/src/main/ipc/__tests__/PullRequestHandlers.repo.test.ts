@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   /** Remote URLs of each repository, by its path */
   remotes: {} as Record<string, Record<string, string>>,
   simpleGit: vi.fn(),
+  withLock: vi.fn((_repo: string, _operation: string, run: () => Promise<unknown>) => run()),
 }));
 
 vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [] } }));
@@ -50,7 +51,7 @@ vi.mock('../../services/GitWorktreeService', () => ({
 }));
 vi.mock('../../services/WorktreeStore', () => ({ createWorktreeStore: () => mocks.store }));
 vi.mock('../../services/GitOperationLock', () => ({
-  gitOperationLock: { withLock: (_key: string, _op: string, fn: () => Promise<unknown>) => fn() },
+  gitOperationLock: { withLock: mocks.withLock },
 }));
 vi.mock('../../file/GitRefWatcher', () => ({ gitRefWatcher: { start: vi.fn().mockResolvedValue(undefined) } }));
 vi.mock('../../database/initialize', () => ({ getDatabase: () => ({}) }));
@@ -113,6 +114,8 @@ describe('the GitHub panel on one of the workspace\'s repositories', () => {
     expect(result.success).toBe(true);
     expect(mocks.simpleGit).toHaveBeenCalledWith('/work/api');
     expect(mocks.git.fetch).toHaveBeenCalledExactlyOnceWith('upstream', 'pull/7/head:pr-7');
+    // The fetch waits for git work in the repository it writes to, not in the project root
+    expect(mocks.withLock).toHaveBeenCalledExactlyOnceWith('/work/api', 'pr-fetch', expect.any(Function));
     expect(mocks.createWorktree).toHaveBeenCalledWith('/work/api', expect.objectContaining({ baseBranch: 'pr-7' }));
     expect(mocks.store.create).toHaveBeenCalledWith(expect.objectContaining({
       projectPath: '/work',
