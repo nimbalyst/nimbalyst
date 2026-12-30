@@ -69,10 +69,26 @@ async function register(sessionId: string) {
   await registerClaudeShellSession(sessionId, workspace);
 }
 
+/**
+ * Waits until a file written now is stamped later than this call. The tracker
+ * ignores a file whose mtime is not newer than its window, and Linux stamps
+ * files from a tick-based clock that trails Date.now() by several milliseconds,
+ * so after a fixed pause a write can still be dated before the window opened.
+ * A real command spends longer than that starting its shell.
+ */
+async function fileClockPassesNow() {
+  const now = Date.now();
+  const probe = path.join(workspace, '.file-clock');
+  do {
+    await pause(1);
+    await fs.writeFile(probe, 'x');
+  } while ((await fs.stat(probe)).mtimeMs <= now);
+}
+
 /** A heredoc edit that names the file only as a bare basename, run from a persisted cwd. */
 async function heredocEdit(sessionId: string, toolUseId: string, file: string) {
   await claudeShellPre(sessionId, toolUseId, { command: `python3 - <<'EOF'\np='${path.basename(file)}'\nopen(p,'w').write('x')\nEOF` });
-  await pause(5);
+  await fileClockPassesNow();
   await fs.writeFile(file, `edited by ${toolUseId}`);
   fixture.observed.get(workspace)!('change', file, Date.now());
   claudeShellPost(sessionId, toolUseId);
@@ -154,7 +170,7 @@ it('keeps a backgrounded command window open after its acknowledgement', async (
   await claudeShellPre('claude-a', 'bg-1', { command: './codegen.sh', run_in_background: true });
   claudeShellPost('claude-a', 'bg-1');
   await takeClaudeShellAttributedFiles('claude-a');
-  await pause(5);
+  await fileClockPassesNow();
   await fs.writeFile(file, 'generated');
   fixture.observed.get(workspace)!('add', file, Date.now());
   expect(await takeClaudeShellAttributedFiles('claude-a')).toEqual([file]);
@@ -165,7 +181,7 @@ it('tags the link with the content the file held before the window', async () =>
   const file = path.join(workspace, 'dirty.ts');
   await fs.writeFile(file, 'uncommitted work');
   await claudeShellPre('claude-a', 'bash-1', { command: 'python3 edit.py' });
-  await pause(5);
+  await fileClockPassesNow();
   await fs.writeFile(file, 'after');
   // The session's own watcher reports what its cache held just before the change.
   shellBeforeContentLedger.record('claude-a', file, 'uncommitted work', Date.now());
@@ -185,7 +201,7 @@ it("does not link another Claude session's Edit to this session's Bash", async (
   await fs.writeFile(file, 'before');
   await claudeShellPre('claude-a', 'bash-1', { command: 'pnpm test' });
   agentToolActivity.started('claude-b', 'edit-1', 'Edit', { file_path: file });
-  await pause(5);
+  await fileClockPassesNow();
   await fs.writeFile(file, 'written by B');
   fixture.observed.get(workspace)!('change', file, Date.now());
   agentToolActivity.finished('claude-b', 'edit-1');
@@ -227,7 +243,7 @@ it('persists a backgrounded command\'s checkout-deferred edits when the turn end
   const file = path.join(workspace, 'background-output.ts');
   await claudeShellPre('claude-a', 'bg-1', { command: './codegen.sh', run_in_background: true });
   claudeShellPost('claude-a', 'bg-1');
-  await pause(5);
+  await fileClockPassesNow();
   await fs.writeFile(file, 'generated');
   fixture.observed.get(workspace)!('add', file, Date.now());
   expect(await takeClaudeShellAttributedFiles('claude-a')).toEqual([]);
@@ -253,7 +269,7 @@ it.each(['git diff', 'git log -p -3', 'rg foo src'])('links a file a program con
   const file = path.join(workspace, 'written-by-helper.ts');
   await fs.writeFile(file, 'before');
   await claudeShellPre('claude-a', 'bash-1', { command });
-  await pause(5);
+  await fileClockPassesNow();
   await fs.writeFile(file, 'written by the helper');
   fixture.observed.get(workspace)!('change', file, Date.now());
   claudeShellPost('claude-a', 'bash-1');
