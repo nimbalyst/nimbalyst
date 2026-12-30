@@ -17,8 +17,9 @@
 
 import { createHash } from 'node:crypto';
 import { getSessionStateManager } from '@nimbalyst/runtime/ai/server/SessionStateManager';
-import { persistInteractivePromptTerminalResult } from './askUserQuestionFallbackResolution';
+import { persistInteractivePromptTerminalResult, terminalRowSource } from './askUserQuestionFallbackResolution';
 import { isLeadTurnPending } from './drainFollowUp';
+import { noteAnsweredForm } from '../../mcp/tools/interactivePromptFallback';
 import { hasLiveInteractivePrompt } from '../../mcp/tools/interactivePromptLiveness';
 import { getQueuedPromptsStore } from '../RepositoryManager';
 import type { QueuedPrompt } from '../PGLiteQueuedPromptsStore';
@@ -163,8 +164,9 @@ export async function settleOrphanedRequestUserInput(args: {
 }): Promise<void> {
   const { event, sessionId, promptId, answers, cancelled, respondedBy, session } = args;
 
+  noteAnsweredForm(sessionId, [promptId]);
   // Terminalize before resuming so the resumed turn cannot see an open form.
-  await persistInteractivePromptTerminalResult({ sessionId, questionId: promptId, answers, cancelled, respondedBy });
+  await persistInteractivePromptTerminalResult({ sessionId, questionId: promptId, answers, cancelled, respondedBy, source: terminalRowSource(session?.provider) });
 
   if (cancelled) return;
   if (!session) {

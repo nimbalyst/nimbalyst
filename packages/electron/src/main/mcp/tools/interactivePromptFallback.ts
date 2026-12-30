@@ -25,8 +25,66 @@ export function getRequestUserInputFallbackResponseChannel(
 /** Per-session count of interactive prompt waiters currently blocked on input. */
 const pendingInteractiveWaiters = new Map<string, number>();
 
+/**
+ * Per-session ids (with aliases) of the interactive prompt waiters registered
+ * so far, settled ones included: an answer naming one of them belongs to that
+ * waiter's card, so no other waiter may take it as "unambiguously mine".
+ */
+const knownInteractivePromptIds = new Map<string, Set<string>>();
+const MAX_KNOWN_PROMPT_IDS_PER_SESSION = 200;
+const NO_KNOWN_PROMPT_IDS: ReadonlySet<string> = new Set();
+
+/** Ids of every waiter registered for a session, live or settled. */
+export function getKnownInteractivePromptIds(sessionKey: string): ReadonlySet<string> {
+  return knownInteractivePromptIds.get(sessionKey) ?? NO_KNOWN_PROMPT_IDS;
+}
+
+/**
+ * Per-session ids of forms whose answer has gone to the agent. Polling, the
+ * desktop and the mobile app can each carry an answer to the same form, and
+ * only the first may be delivered. A form closed by a new turn is not in here.
+ */
+const answeredForms = new Map<string, Set<string>>();
+
+/**
+ * Record, before any await, that these ids' answer is on its way to the agent.
+ * For a card, pass its own id only: Codex reuses the raw id inside it each turn.
+ */
+export function noteAnsweredForm(sessionKey: string, ids: readonly string[]): void {
+  const answered = answeredForms.get(sessionKey) ?? new Set<string>();
+  answeredForms.set(sessionKey, answered);
+  for (const id of ids) answered.add(id);
+  // A card id that did not line up with its waiter is known from here on.
+  rememberPromptIds(sessionKey, ids);
+}
+
+/** Whether an answer to this form has already gone to the agent. */
+export function isFormAnswered(sessionKey: string, ids: readonly string[]): boolean {
+  const answered = answeredForms.get(sessionKey);
+  return answered !== undefined && ids.some((id) => answered.has(id));
+}
+
+function rememberPromptIds(sessionKey: string, ids: readonly string[]): void {
+  const known = knownInteractivePromptIds.get(sessionKey) ?? new Set<string>();
+  knownInteractivePromptIds.set(sessionKey, known);
+  for (const id of ids) {
+    known.delete(id);
+    known.add(id);
+  }
+  for (const oldest of known) {
+    if (known.size <= MAX_KNOWN_PROMPT_IDS_PER_SESSION) break;
+    known.delete(oldest);
+  }
+}
+
 /** Record that a new interactive prompt waiter has started blocking for a session. */
-export function notePendingInteractiveWaiter(sessionKey: string): void {
+export function notePendingInteractiveWaiter(
+  sessionKey: string,
+  promptIds: readonly string[] = [],
+): void {
+  // A provider can reuse a raw id for a later form.
+  for (const id of promptIds) answeredForms.get(sessionKey)?.delete(id);
+  rememberPromptIds(sessionKey, promptIds);
   pendingInteractiveWaiters.set(
     sessionKey,
     (pendingInteractiveWaiters.get(sessionKey) ?? 0) + 1,
@@ -69,9 +127,11 @@ export function fallbackAnswerNamesAnotherCard(params: {
   waiterPromptId: string;
   promptIdAliasSet: ReadonlySet<string>;
   responsePromptIds: readonly string[];
+  /** The waiter published its card under its own id, as Gemini's do. */
+  ownsCardId?: boolean;
 }): boolean {
-  const { waiterPromptId, promptIdAliasSet, responsePromptIds } = params;
-  return isClaudeCodeToolUseId(waiterPromptId)
+  const { waiterPromptId, promptIdAliasSet, responsePromptIds, ownsCardId } = params;
+  return (ownsCardId === true || isClaudeCodeToolUseId(waiterPromptId))
     && responsePromptIds.length > 0
     && !responsePromptIds.some((id) => promptIdAliasSet.has(id));
 }
@@ -81,12 +141,14 @@ export function fallbackAnswerNamesAnotherCard(params: {
  * session fallback. A Claude Code card's waiter is always on its own channel,
  * so with none there the card has no live waiter, and any fallback listener is
  * a different question (session 723ddabd). The caller then closes the card
- * itself. Other providers keep the fallback (see `isClaudeCodeToolUseId`).
+ * itself. The same holds for a Gemini card, published under its waiter's id.
+ * Other providers keep the fallback (see `isClaudeCodeToolUseId`).
  */
 export function sessionFallbackMayCarryAnswer(
   provider: string | null | undefined,
   cardId: string,
 ): boolean {
+  if (provider === "antigravity-gemini-agent") return !/^(ask|rui)-/.test(cardId);
   if (provider !== "claude-code" && provider !== "claude-code-cli") return true;
   return !isClaudeCodeToolUseId(cardId);
 }
@@ -94,8 +156,9 @@ export function sessionFallbackMayCarryAnswer(
 /**
  * Decide whether a session-scoped fallback response should settle the waiter.
  *
- * - A synthetic (`rui-`) waiter never had a correlatable id, so accept as before.
  * - Accept when the response carries an id in the waiter's alias set.
+ * - Reject an answer naming another registered waiter's prompt.
+ * - A synthetic (`rui-`) waiter never had a correlatable id, so accept as before.
  * - Reject an answer naming another card when the waiter holds a Claude Code
  *   tool_use id (see `fallbackAnswerNamesAnotherCard`).
  * - Otherwise accept only when this is the sole pending prompt for the session
@@ -107,19 +170,26 @@ export function shouldSettleFromSessionFallback(params: {
   promptIdAliasSet: ReadonlySet<string>;
   responsePromptIds: readonly string[];
   pendingWaiterCountForSession: number;
+  /** See `getKnownInteractivePromptIds`. */
+  knownPromptIds?: ReadonlySet<string>;
 }): boolean {
   const {
     waiterPromptId,
     promptIdAliasSet,
     responsePromptIds,
     pendingWaiterCountForSession,
+    knownPromptIds = NO_KNOWN_PROMPT_IDS,
   } = params;
 
-  if (waiterPromptId.startsWith('rui-')) {
+  if (responsePromptIds.some((id) => promptIdAliasSet.has(id))) {
     return true;
   }
 
-  if (responsePromptIds.some((id) => promptIdAliasSet.has(id))) {
+  if (responsePromptIds.some((id) => knownPromptIds.has(id))) {
+    return false;
+  }
+
+  if (waiterPromptId.startsWith('rui-')) {
     return true;
   }
 

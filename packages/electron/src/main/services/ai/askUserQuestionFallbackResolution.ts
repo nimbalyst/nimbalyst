@@ -59,6 +59,14 @@ export function clearTerminalizedAskUserQuestions(sessionId: string): void {
 }
 
 /**
+ * Raw-log source for a card closed without its waiter. A Gemini row has to
+ * carry its provider to be published while the turn waits on another card.
+ */
+export function terminalRowSource(provider: string | null | undefined): string | undefined {
+  return provider === 'antigravity-gemini-agent' ? provider : undefined;
+}
+
+/**
  * Persist the terminal `nimbalyst_tool_result` for a question prompt
  * (AskUserQuestion, PromptForUserInput) that no live handler picked up, so the
  * widget completes durably instead of resurrecting on the next remount.

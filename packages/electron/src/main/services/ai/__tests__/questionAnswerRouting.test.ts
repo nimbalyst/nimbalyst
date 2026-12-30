@@ -196,6 +196,28 @@ describe('an answer for a card with no live waiter', () => {
     }
   });
 
+  it.each(['answer', 'cancel'])('leaves the live Gemini question alone on %s, closing its own card', async (action) => {
+    h.provider = 'antigravity-gemini-agent';
+    const liveQuestion = vi.fn();
+    h.ipcMain.on(`ask-user-question:${sid}`, liveQuestion);
+    noteLiveInteractivePrompt(sid);
+    const card = `ask-${sid}-stale`;
+    try {
+      if (action === 'answer') {
+        expect(await answerQuestion(vi.fn(), card)).toEqual({ success: true });
+      } else {
+        registerInteractivePromptHandlers({ sendMessageHandler: vi.fn(), driveQueuedPrompts: vi.fn(), publishQueueStateToSync: vi.fn() } as any);
+        expect(await h.handlers.get('claude-code:cancel-question')!({}, { questionId: card, sessionId: sid })).toMatchObject({ success: true });
+      }
+
+      expect(liveQuestion).not.toHaveBeenCalled();
+      // The source is what publishes the row while Gemini waits on another card.
+      expect(h.rows).toEqual([expect.objectContaining({ toolUseId: card, source: 'antigravity-gemini-agent' })]);
+    } finally {
+      clearLiveInteractivePrompt(sid);
+    }
+  });
+
   it('still reaches a fallback waiter on a provider whose waiter ids do not match its cards', async () => {
     h.provider = 'opencode';
     const waiter = vi.fn();

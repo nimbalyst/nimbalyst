@@ -410,6 +410,7 @@ export async function handleAskUserQuestion(
           waiterPromptId: questionId,
           promptIdAliasSet: questionIdAliasSet,
           responsePromptIds: responseQuestionIds,
+          ownsCardId: isGemini,
         })
       ) {
         return;

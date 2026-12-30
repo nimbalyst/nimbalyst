@@ -185,6 +185,24 @@ it("publishes a Gemini MCP question before answering and delivers the widget rep
   }
 });
 
+it("keeps a Gemini question open when the session channel carries an answer to another card", async () => {
+  mocks.get.mockResolvedValue({ id: "session", provider: "antigravity-gemini-agent", workspacePath: "/workspace" });
+  const controller = new AbortController();
+  let settled = false;
+  const pending = handleAskUserQuestion({ questions: [question] }, "session", {}, { signal: controller.signal })
+    .finally(() => { settled = true; });
+  try {
+    await vi.waitFor(() => expect(ipcMain.listenerCount("ask-user-question:session")).toBe(1));
+    ipcMain.emit("ask-user-question:session", {} as any, { questionId: "ask-session-other", answers: { "Proceed?": "Other" } });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(settled).toBe(false);
+  } finally {
+    controller.abort();
+    await pending;
+    mocks.get.mockResolvedValue({ id: "session", provider: "openai-codex", workspacePath: "/workspace" });
+  }
+});
+
 describe("Codex first answer delivery", () => {
   it("recovers the first answer after the turn ended without an MCP abort", async () => {
     const turn = setup();
