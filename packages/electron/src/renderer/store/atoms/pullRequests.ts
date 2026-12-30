@@ -28,8 +28,13 @@ export const ghCliStatusAtom = atom<GhCliStatus | null>(null);
  */
 export interface PrRemoteInfo {
   workspacePath: string;
-  remote: string;
-  host: string;
+  /**
+   * `owner/repo`, or null when the repository chosen in the panel has no GitHub
+   * remote but another one of the workspace has. The panel then stays
+   * reachable, so that its picker can choose that one.
+   */
+  remote: string | null;
+  host: string | null;
   /** The git remote it was read from, such as `origin` or `upstream`. */
   remoteName?: string;
   /** The repository whose remote this is; the workspace root when unset */

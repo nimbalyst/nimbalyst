@@ -229,6 +229,21 @@ const choose = (repo: string) => fireEvent.change(screen.getByTestId('pr-repo-pi
 const openRemote = () => screen.queryByTestId('open-pull-request')?.getAttribute('data-remote') ?? null;
 
 describe('switching the GitHub panel to another repository of the project', () => {
+  it('comes back from a repository without a GitHub remote through Cmd+U and the picker', async () => {
+    await openPanel(work);
+    await screen.findByText('Pull request of acme/work');
+    choose(api);
+    await screen.findByText(/No GitHub remote detected/);
+    act(() => store.set(windowModeAtom, 'files'));
+
+    const isMac = navigator.platform.startsWith('Mac');
+    fireEvent.keyDown(window, { key: 'u', metaKey: isMac, ctrlKey: !isMac });
+
+    expect(store.get(windowModeAtom)).toBe('pr-review');
+    choose(work);
+    await screen.findByText('Pull request of acme/work');
+  }, 30_000);
+
   it('opens a worktree of the chosen repository\'s pull request, fetched from the remote the panel read', async () => {
     addRemote(api, 'origin', 'me/api');
     addRemote(api, 'upstream', 'acme/api');

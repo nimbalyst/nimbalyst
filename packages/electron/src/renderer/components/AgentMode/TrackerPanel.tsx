@@ -141,7 +141,7 @@ const TrackerItemRow: React.FC<TrackerItemRowProps> = React.memo(({ itemId, onNa
 
   // PR jump when the item references a PR on the workspace's GitHub remote.
   const prReference = useMemo(() => {
-    if (!item || !prRemote) return null;
+    if (!item || !prRemote?.remote) return null;
     const wanted = prRemote.remote.toLowerCase();
     return getRecordPrReferences(item).find((ref) => ref.remote === wanted) ?? null;
   }, [item, prRemote]);
