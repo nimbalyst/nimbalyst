@@ -33,6 +33,7 @@ describe('agent tool activity', () => {
     r.started('claude', 'read', 'Read', { file_path: '/workspace/a.ts' });
     r.started('claude', 'grep', 'Grep', { pattern: 'x' });
     r.started('claude', 'task', 'Task', { prompt: 'go' });
+    r.started('claude', 'cat', 'Bash', { command: 'cat a.ts | head -20' });
     expect(r.writerEvidence('claude', '/workspace/a.ts', at())).toBe('idle');
     expect(r.activeSessions('/workspace/a.ts', at())).toEqual([]);
   });

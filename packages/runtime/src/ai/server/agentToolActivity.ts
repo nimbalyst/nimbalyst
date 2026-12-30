@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { isReadOnlyShellCommand } from './readOnlyShellCommand';
 
 /**
  * Cross-provider record of which agent tools are executing, so inferred file
@@ -27,7 +28,7 @@ export type ToolWriteEffect =
   | { kind: 'unknown'; detached: boolean };
 
 /** What a tool call can do to workspace files, from its name and input alone.
- * `unknown` means any file: a shell command, an MCP tool, or an unrecognized tool. */
+ * `unknown` means any file: a shell command not proven read-only, an MCP tool, or an unrecognized tool. */
 export function toolWriteEffect(toolName: string, input: unknown, workspacePath: string): ToolWriteEffect {
   if (READ_ONLY_TOOLS.has(toolName)) return { kind: 'none' };
   const args = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
@@ -37,6 +38,7 @@ export function toolWriteEffect(toolName: string, input: unknown, workspacePath:
     if (raw.length === 0) return { kind: 'unknown', detached: false };
     return { kind: 'paths', paths: raw.map(p => path.resolve(workspacePath, p)) };
   }
+  if (toolName === 'Bash' && isReadOnlyShellCommand(args.command)) return { kind: 'none' };
   // A backgrounded command keeps running after its acknowledgement.
   return { kind: 'unknown', detached: toolName === 'Bash' && args.run_in_background === true };
 }
