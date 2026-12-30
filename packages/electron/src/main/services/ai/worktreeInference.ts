@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'path';
+import { logger } from '../../utils/logger';
 
 /**
  * Infer a session worktree path from a file path an agent touched.
@@ -34,95 +35,74 @@ export function inferWorktreePathFromFilePath(
   return worktreePath;
 }
 
-/** What can follow a worktree name: whitespace, a quote, a shell operator or a slash. */
-const NAME_BOUNDARY = /[\s'"`;&|()<>\\/]/;
-/** Characters a POSIX shell command may write with a backslash before them. */
-const POSIX_ESCAPABLE = /[\s'"`;&|()<>\\$#*?[\]{}!~]/;
+/** Shell operators that end a word without a space before them. */
+const SHELL_OPERATOR = /[;&|()<>`]/;
 
-function isDirectoryLink(target: string): boolean {
-  try {
-    return fs.statSync(target).isDirectory();
-  } catch {
-    return false;
-  }
+function isExistingDirectory(target: string): boolean {
+  return fs.statSync(target).isDirectory();
 }
 
-/** Names of the directories, and links to directories, in the worktrees folder. */
-function listExistingWorktreeNames(worktreesDir: string): string[] {
-  try {
-    return fs
-      .readdirSync(worktreesDir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory()
-        || (entry.isSymbolicLink() && isDirectoryLink(path.join(worktreesDir, entry.name))))
-      .map((entry) => entry.name);
-  } catch {
-    return [];
-  }
-}
-
-/**
- * How much of `after` spells `name` from its start, or -1 when it does not.
- *
- * A POSIX backslash escape (`my\ topic\;notes`) counts as the character it
- * escapes, but never before a letter: `\n` in `$'...'` is not an `n`.
- */
-function matchNamePrefix(after: string, name: string, allowPosixEscape: boolean): number {
-  let end = 0;
-  for (const char of name.split('')) {
-    if (allowPosixEscape && after[end] === '\\' && after[end + 1] === char && POSIX_ESCAPABLE.test(char)) {
-      end += 2;
-    } else if (after[end] === char) {
-      end += 1;
-    } else {
-      return -1;
-    }
-  }
-  return end;
+/** Whether a failed lookup shows that nothing is there, rather than that it could not be checked. */
+function isNotThere(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
 /**
  * Infer a session worktree path from a shell command an agent ran (e.g. a
  * `cd .../<workspace>_worktrees/<name>` or a path argument). Same trust gate
  * as {@link inferWorktreePathFromFilePath}: only the session's own worktree
- * namespace is honored and the result can never escape it.
+ * namespace is honored, `..` is rejected, and the result can never escape it.
  *
- * The command is not parsed. Where a name ends depends on shell quoting,
- * escapes, heredocs and nested scripts, so the text after the worktrees folder
- * is compared with the directories that exist there (#2309). The answer is null
- * unless exactly one of them fits, because the caller stores it as the
- * session's root. A command that creates a worktree is therefore inferred only
- * after it has run.
+ * The caller stores the answer as the session's root, so a folder that does
+ * not exist is not returned; one the command creates is found after it has run.
  *
- * `existingWorktreeNames` replaces reading the folder.
+ * Shell syntax is deliberately not parsed. The name ends at whitespace, a
+ * quote or a slash. If no such folder exists, the name is cut at its first
+ * shell operator, since `cd <worktree>; ls` has no space before the semicolon
+ * (#2309). It is not cut when a quote touches either end of it, because the
+ * operator may then belong to the name.
+ *
+ * `isDirectory` answers or throws like `fs.statSync(path).isDirectory()`.
  */
 export function inferWorktreePathFromCommand(
   command: string | undefined,
   workspacePath: string,
-  existingWorktreeNames?: Iterable<string>,
+  isDirectory: (target: string) => boolean = isExistingDirectory,
 ): string | null {
   if (!command || !workspacePath) return null;
-  const worktreesDir = `${path.normalize(workspacePath)}_worktrees`;
-  const worktreePrefix = `${worktreesDir}${path.sep}`;
-
-  // Windows accepts either slash. On POSIX a backslash is an escape, not a separator.
-  const text = path.sep === '\\' ? command.replace(/\//g, '\\') : command;
-  let idx = text.indexOf(worktreePrefix);
+  const normalizedWorkspace = path.normalize(workspacePath);
+  const worktreePrefix = `${normalizedWorkspace}_worktrees${path.sep}`;
+  const normalizedCommand = command.replace(/\\/g, path.sep);
+  const idx = normalizedCommand.indexOf(worktreePrefix);
   if (idx === -1) return null;
 
-  const names = [...(existingWorktreeNames ?? listExistingWorktreeNames(worktreesDir))]
-    .filter((name) => name && !name.includes('..') && !/[\\/]/.test(name));
-  const matched = new Set<string>();
-  while (idx !== -1 && names.length > 0) {
-    const after = text.slice(idx + worktreePrefix.length);
-    for (const name of names) {
-      const end = matchNamePrefix(after, name, path.sep === '/');
-      if (end !== -1 && (end === after.length || NAME_BOUNDARY.test(after[end]))) matched.add(name);
-    }
-    idx = text.indexOf(worktreePrefix, idx + worktreePrefix.length);
-  }
-  if (matched.size !== 1) return null;
+  const after = normalizedCommand.slice(idx + worktreePrefix.length);
+  const worktreeName = after.split(/[\s'"\r\n\\/]/)[0];
+  if (!worktreeName || worktreeName === '.' || worktreeName.includes('..')) return null;
 
-  const [worktreeName] = matched;
-  const result = path.resolve(path.join(worktreesDir, worktreeName));
-  return result.startsWith(worktreePrefix) ? result : null;
+  const result = path.resolve(path.join(`${normalizedWorkspace}_worktrees`, worktreeName));
+  if (!result.startsWith(worktreePrefix.slice(0, -1))) return null;
+  try {
+    if (isDirectory(result)) return result;
+  } catch (error) {
+    if (!isNotThere(error)) {
+      logger.main.warn('[worktreeInference] Could not check a worktree folder named in a command; using it unchecked', error);
+      return result;
+    }
+  }
+
+  const operatorAt = worktreeName.search(SHELL_OPERATOR);
+  if (operatorAt === -1) return null;
+  const touchesQuote = [normalizedCommand[idx - 1], after[worktreeName.length]]
+    .some((char) => char === '"' || char === "'");
+  const shortName = worktreeName.slice(0, operatorAt);
+  if (touchesQuote || !shortName || shortName === '.') return null;
+
+  const shortResult = path.resolve(path.join(`${normalizedWorkspace}_worktrees`, shortName));
+  try {
+    return isDirectory(shortResult) ? shortResult : null;
+  } catch {
+    return null;
+  }
 }
