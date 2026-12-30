@@ -2,7 +2,7 @@
 /**
  * Two PromptForUserInput forms in one session: an answer the user gave to one
  * of them must never settle the other. The relaxation for ids that do not line
- * up (NIM-1981) let a form that became the only pending one take the answer
+ * up let a form that became the only pending one take the answer
  * persisted for its neighbour, or the answer to a card whose call had ended.
  *
  * Runs the real tool handler against the real answer handler over one
@@ -29,7 +29,6 @@ const messages = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({ ipcMain: h.ipc = new EventEmitter(), BrowserWindow: { getAllWindows: () => [] } }));
-vi.mock('@nimbalyst/runtime', () => ({ AgentMessagesRepository: messages }));
 vi.mock('@nimbalyst/runtime/storage/repositories/AgentMessagesRepository', () => ({ AgentMessagesRepository: messages }));
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
   AISessionsRepository: {
@@ -244,7 +243,7 @@ it('settles a live form even when the session row cannot be read', async () => {
   expect(live.answer).toBe('mine');
 });
 
-describe('ids that do not line up (NIM-1981)', () => {
+describe('ids that do not line up', () => {
   // Codex numbers raw ids per turn, so item_0 names a new card in each one.
   it.each(['ipc', 'polling', 'no form'])('settles the next form when its card reuses a raw id answered through %s', async (route) => {
     const earlier = route === 'no form' ? undefined : await openForm('exec-1');
@@ -257,6 +256,34 @@ describe('ids that do not line up (NIM-1981)', () => {
     await respond('nimtc|item_0|2000|0', 'mine');
 
     expect(form.answer).toBe('mine');
+  });
+
+  // The abandoned call held item_0 itself, so that raw id is a remembered one.
+  it.each(['ipc', 'polling'])('settles the next form when its card reuses the raw id of an abandoned call (%s)', async (route) => {
+    const abandoned = await openForm('item_0');
+    const abandonedCard = `nimtc|item_0|${Date.now()}|0`;
+    abandoned.abort();
+    await flush();
+    const form = await openForm('exec-2');
+    const laterCard = `nimtc|item_0|${Date.now() + 60_000}|1`;
+
+    await respond(abandonedCard, 'for the abandoned form');
+    await poll();
+    expect(form.answer).toBeUndefined();
+    expect(h.queued.size).toBe(1);
+
+    if (route === 'ipc') {
+      await respond(laterCard, 'mine');
+    } else {
+      h.rows.push({
+        content: JSON.stringify({ type: 'request_user_input_response', promptId: laterCard, rawPromptId: 'item_0', answers: { ok: 'mine' } }),
+        createdAt: new Date(),
+      });
+      await poll();
+    }
+
+    expect(form.answer).toBe('mine');
+    expect(h.queued.size).toBe(1);
   });
 
   it.each([['a wrong Codex id', 'exec-wrong'], ['a synthetic id', undefined]])(

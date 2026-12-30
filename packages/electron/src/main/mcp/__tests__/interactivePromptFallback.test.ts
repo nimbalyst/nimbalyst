@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
@@ -5,6 +6,9 @@ import {
   countPendingInteractiveWaiters,
   fallbackAnswerNamesAnotherCard,
   getKnownInteractivePromptIds,
+  isFormAnswered,
+  namesKnownPrompt,
+  noteAnsweredForm,
   notePendingInteractiveWaiter,
   sessionFallbackMayCarryAnswer,
   shouldSettleFromSessionFallback,
@@ -137,19 +141,38 @@ describe('pending interactive waiter registry', () => {
     expect(settles('rui-known-1', 'call_a')).toBe(false);
     // A second delivery of the same call holds the same id.
     expect(settles('call_a', 'call_a')).toBe(true);
-    // NIM-1981: an id no waiter registered is still accepted.
+    // An id no waiter registered is still accepted.
     expect(settles('call_b', 'call_unknown')).toBe(true);
     expect(getKnownInteractivePromptIds('other').size).toBe(0);
+  });
+
+  it('tells the card of a remembered raw id from a later card that reuses it', () => {
+    notePendingInteractiveWaiter('reuse', ['item_0']);
+    noteAnsweredForm('reuse', ['item_0']);
+    clearPendingInteractiveWaiter('reuse');
+    const card = (offsetMs: number) => [`nimtc|item_0|${Date.now() + offsetMs}|1`, 'item_0'];
+    const known = getKnownInteractivePromptIds('reuse');
+
+    // The card starts around the time its waiter registers, on either side.
+    for (const offset of [-500, 500]) {
+      expect(namesKnownPrompt(known, card(offset))).toBe(true);
+      expect(isFormAnswered('reuse', card(offset))).toBe(true);
+    }
+    expect(namesKnownPrompt(known, card(10_000))).toBe(false);
+    expect(isFormAnswered('reuse', card(10_000))).toBe(false);
   });
 
   it('keeps only the latest ids of a long session', () => {
     for (let i = 0; i < 300; i++) {
       notePendingInteractiveWaiter('long', [`call_${i}`]);
+      noteAnsweredForm('long', [`call_${i}`]);
       clearPendingInteractiveWaiter('long');
     }
     const known = getKnownInteractivePromptIds('long');
     expect(known.size).toBe(200);
     expect(known.has('call_299')).toBe(true);
     expect(known.has('call_0')).toBe(false);
+    expect(isFormAnswered('long', ['call_299'])).toBe(true);
+    expect(isFormAnswered('long', ['call_0'])).toBe(false);
   });
 });

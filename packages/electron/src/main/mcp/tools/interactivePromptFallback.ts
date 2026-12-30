@@ -9,6 +9,8 @@
 // registry so the guard can be relaxed safely in that sole-pending case while
 // staying strict when multiple prompts are concurrently pending.
 
+import { parseCodexToolLookupId } from "@nimbalyst/runtime/ai/server/toolLookupIds";
+
 export function getRequestUserInputResponseChannel(
   sessionId: string,
   promptId: string,
@@ -25,53 +27,80 @@ export function getRequestUserInputFallbackResponseChannel(
 /** Per-session count of interactive prompt waiters currently blocked on input. */
 const pendingInteractiveWaiters = new Map<string, number>();
 
+interface KnownPrompt {
+  /** When this id's waiter registered, or when a card without one was answered. */
+  since: number;
+  /**
+   * Whether the answer has gone to the agent. Polling, the desktop and the
+   * mobile app can each carry an answer to the same form, and only the first
+   * may be delivered. A form closed by a new turn does not count.
+   */
+  answered: boolean;
+}
+export type KnownPrompts = ReadonlyMap<string, KnownPrompt>;
+
 /**
  * Per-session ids (with aliases) of the interactive prompt waiters registered
  * so far, settled ones included: an answer naming one of them belongs to that
  * waiter's card, so no other waiter may take it as "unambiguously mine".
  */
-const knownInteractivePromptIds = new Map<string, Set<string>>();
+const knownInteractivePrompts = new Map<string, Map<string, KnownPrompt>>();
 const MAX_KNOWN_PROMPT_IDS_PER_SESSION = 200;
-const NO_KNOWN_PROMPT_IDS: ReadonlySet<string> = new Set();
+const NO_KNOWN_PROMPTS: KnownPrompts = new Map();
 
 /** Ids of every waiter registered for a session, live or settled. */
-export function getKnownInteractivePromptIds(sessionKey: string): ReadonlySet<string> {
-  return knownInteractivePromptIds.get(sessionKey) ?? NO_KNOWN_PROMPT_IDS;
+export function getKnownInteractivePromptIds(sessionKey: string): KnownPrompts {
+  return knownInteractivePrompts.get(sessionKey) ?? NO_KNOWN_PROMPTS;
 }
 
 /**
- * Per-session ids of forms whose answer has gone to the agent. Polling, the
- * desktop and the mobile app can each carry an answer to the same form, and
- * only the first may be delivered. A form closed by a new turn is not in here.
+ * Codex starts a call's card just before the call reaches its waiter, but the
+ * two arrive on different transports, so allow for the card being a bit late.
  */
-const answeredForms = new Map<string, Set<string>>();
+const CARD_START_TOLERANCE_MS = 1000;
+
+/** The entries in `known` for the prompt these ids (a card id, its raw id) name. */
+function findKnownPrompts(known: KnownPrompts, ids: readonly string[]): KnownPrompt[] {
+  // Codex reuses raw ids like item_0 in later turns. The card id says when its
+  // call started, so a card newer than a remembered waiter is a different one.
+  const cardStartedAt = Math.max(...ids.map((id) => parseCodexToolLookupId(id)?.timestampMs ?? 0));
+  return ids.flatMap((id) => {
+    const prompt = known.get(id);
+    if (!prompt) return [];
+    const isCardId = parseCodexToolLookupId(id) !== null;
+    return isCardId || cardStartedAt <= prompt.since + CARD_START_TOLERANCE_MS ? [prompt] : [];
+  });
+}
+
+/** Whether these ids name a prompt whose waiter or answer is remembered. */
+export function namesKnownPrompt(known: KnownPrompts, ids: readonly string[]): boolean {
+  return findKnownPrompts(known, ids).length > 0;
+}
 
 /**
  * Record, before any await, that these ids' answer is on its way to the agent.
  * For a card, pass its own id only: Codex reuses the raw id inside it each turn.
  */
 export function noteAnsweredForm(sessionKey: string, ids: readonly string[]): void {
-  const answered = answeredForms.get(sessionKey) ?? new Set<string>();
-  answeredForms.set(sessionKey, answered);
-  for (const id of ids) answered.add(id);
   // A card id that did not line up with its waiter is known from here on.
-  rememberPromptIds(sessionKey, ids);
+  const known = getKnownInteractivePromptIds(sessionKey);
+  rememberPrompts(sessionKey, ids, (id) => ({ since: known.get(id)?.since ?? Date.now(), answered: true }));
 }
 
 /** Whether an answer to this form has already gone to the agent. */
 export function isFormAnswered(sessionKey: string, ids: readonly string[]): boolean {
-  const answered = answeredForms.get(sessionKey);
-  return answered !== undefined && ids.some((id) => answered.has(id));
+  return findKnownPrompts(getKnownInteractivePromptIds(sessionKey), ids).some((prompt) => prompt.answered);
 }
 
-function rememberPromptIds(sessionKey: string, ids: readonly string[]): void {
-  const known = knownInteractivePromptIds.get(sessionKey) ?? new Set<string>();
-  knownInteractivePromptIds.set(sessionKey, known);
+function rememberPrompts(sessionKey: string, ids: readonly string[], promptFor: (id: string) => KnownPrompt): void {
+  const known = knownInteractivePrompts.get(sessionKey) ?? new Map<string, KnownPrompt>();
+  knownInteractivePrompts.set(sessionKey, known);
   for (const id of ids) {
+    const prompt = promptFor(id);
     known.delete(id);
-    known.add(id);
+    known.set(id, prompt);
   }
-  for (const oldest of known) {
+  for (const oldest of known.keys()) {
     if (known.size <= MAX_KNOWN_PROMPT_IDS_PER_SESSION) break;
     known.delete(oldest);
   }
@@ -82,9 +111,8 @@ export function notePendingInteractiveWaiter(
   sessionKey: string,
   promptIds: readonly string[] = [],
 ): void {
-  // A provider can reuse a raw id for a later form.
-  for (const id of promptIds) answeredForms.get(sessionKey)?.delete(id);
-  rememberPromptIds(sessionKey, promptIds);
+  // A provider can reuse a raw id for a later form, which is not answered yet.
+  rememberPrompts(sessionKey, promptIds, () => ({ since: Date.now(), answered: false }));
   pendingInteractiveWaiters.set(
     sessionKey,
     (pendingInteractiveWaiters.get(sessionKey) ?? 0) + 1,
@@ -171,21 +199,21 @@ export function shouldSettleFromSessionFallback(params: {
   responsePromptIds: readonly string[];
   pendingWaiterCountForSession: number;
   /** See `getKnownInteractivePromptIds`. */
-  knownPromptIds?: ReadonlySet<string>;
+  knownPromptIds?: KnownPrompts;
 }): boolean {
   const {
     waiterPromptId,
     promptIdAliasSet,
     responsePromptIds,
     pendingWaiterCountForSession,
-    knownPromptIds = NO_KNOWN_PROMPT_IDS,
+    knownPromptIds = NO_KNOWN_PROMPTS,
   } = params;
 
   if (responsePromptIds.some((id) => promptIdAliasSet.has(id))) {
     return true;
   }
 
-  if (responsePromptIds.some((id) => knownPromptIds.has(id))) {
+  if (namesKnownPrompt(knownPromptIds, responsePromptIds)) {
     return false;
   }
 
