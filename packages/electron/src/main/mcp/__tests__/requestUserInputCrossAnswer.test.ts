@@ -99,6 +99,10 @@ import { registerSessionPromptResponseHandler } from '../../ipc/sessionPromptRes
 import { configureRequestUserInputResume } from '../../services/ai/requestUserInputOrphanedAnswer';
 import { handleRequestUserInput } from '../tools/interactiveToolHandlers';
 
+// Codex names an MCP call `exec-<uuid>`.
+const EXEC_A = 'exec-7581233b-2348-4d7a-ad5c-7e14e65e4157';
+const EXEC_B = 'exec-21d55d57-adc9-4a89-a25a-2d4c65520fe2';
+
 let n = 0;
 let sid = '';
 const open: AbortController[] = [];
@@ -125,8 +129,8 @@ afterEach(async () => {
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
 const poll = async () => { await vi.advanceTimersByTimeAsync(2100); await flush(); };
 
-/** `callId` is what Codex sends in `_meta`; without it the waiter gets a synthetic id. */
-async function openForm(callId?: string) {
+/** `callId` is what the client sends in `_meta`; without it the waiter gets a synthetic id. */
+async function openForm(callId?: string, meta?: Record<string, unknown>) {
   const abort = new AbortController();
   open.push(abort);
   const form = { answer: undefined as string | undefined, cancelled: false, abort: () => abort.abort(), card: '' };
@@ -134,7 +138,7 @@ async function openForm(callId?: string) {
     { fields: [{ id: 'ok', type: 'confirm', label: 'Continue?' }] },
     sid,
     undefined,
-    { params: callId ? { _meta: { callId } } : {} },
+    { params: callId || meta ? { _meta: { ...(callId && { callId }), ...meta } } : {} },
     { signal: abort.signal } as any,
   ).then((result) => {
     const body = JSON.parse((result.content[0] as { text: string }).text);
@@ -159,7 +163,7 @@ const respond = async (card: string, value: string) => {
 };
 
 describe.each([
-  ['Codex', 'openai-codex', ['call_a', 'call_b']],
+  ['Codex', 'openai-codex', [EXEC_A, EXEC_B]],
   ['Gemini', 'antigravity-gemini-agent', [undefined, undefined]],
 ] as const)('%s: two forms in one session', (_name, provider, [idA, idB]) => {
   beforeEach(() => { h.provider = provider; });
@@ -196,6 +200,19 @@ describe.each([
   });
 });
 
+it('leaves the second Codex form open after the first is answered when their raw ids can repeat', async () => {
+  const a = await openForm('call_a');
+  const b = await openForm('call_b');
+
+  await respond(a.card, 'for A');
+  await poll();
+  expect(a.answer).toBe('for A');
+  expect(b.answer).toBeUndefined();
+
+  await respond(b.card, 'for B');
+  expect(b.answer).toBe('for B');
+});
+
 it('delivers an answer once when polling settles its form before the answer handler emits', async () => {
   const a = await openForm('call_a');
   const b = await openForm('call_b');
@@ -221,10 +238,10 @@ it.each(['whileProcessing', 'whileReadingSession'] as const)('delivers an answer
 });
 
 it('keeps an answer whose form a new turn closed while it was being stored', async () => {
-  const a = await openForm('call_a');
-  await openForm('call_b');
+  const a = await openForm(EXEC_A);
+  await openForm(EXEC_B);
   h.whileProcessing = async () => {
-    h.ipc.emit(`request-user-input-response:${sid}:call_a`, null, { cancelled: true, reason: 'superseded' });
+    h.ipc.emit(`request-user-input-response:${sid}:${EXEC_A}`, null, { cancelled: true, reason: 'superseded' });
     await flush();
   };
 
@@ -258,32 +275,63 @@ describe('ids that do not line up', () => {
     expect(form.answer).toBe('mine');
   });
 
-  // The abandoned call held item_0 itself, so that raw id is a remembered one.
-  it.each(['ipc', 'polling'])('settles the next form when its card reuses the raw id of an abandoned call (%s)', async (route) => {
+  // The abandoned call held item_0 itself. No gap between the calls tells the
+  // two cards apart, and a card can also carry the bare raw id.
+  it.each(
+    [0, 500, 1000, 60_000, null].flatMap((gapMs) => [[gapMs, 'ipc'], [gapMs, 'polling']] as const),
+  )('settles the next form when its card reuses the raw id of an abandoned call (%s ms later, %s)', async (gapMs, route) => {
+    const registeredAt = Date.now();
     const abandoned = await openForm('item_0');
-    const abandonedCard = `nimtc|item_0|${Date.now()}|0`;
     abandoned.abort();
     await flush();
     const form = await openForm('exec-2');
-    const laterCard = `nimtc|item_0|${Date.now() + 60_000}|1`;
-
-    await respond(abandonedCard, 'for the abandoned form');
-    await poll();
-    expect(form.answer).toBeUndefined();
-    expect(h.queued.size).toBe(1);
+    const card = gapMs === null ? 'item_0' : `nimtc|item_0|${registeredAt + gapMs}|1`;
 
     if (route === 'ipc') {
-      await respond(laterCard, 'mine');
+      await respond(card, 'mine');
     } else {
       h.rows.push({
-        content: JSON.stringify({ type: 'request_user_input_response', promptId: laterCard, rawPromptId: 'item_0', answers: { ok: 'mine' } }),
+        content: JSON.stringify({ type: 'request_user_input_response', promptId: card, rawPromptId: 'item_0', answers: { ok: 'mine' } }),
         createdAt: new Date(),
       });
       await poll();
     }
 
     expect(form.answer).toBe('mine');
-    expect(h.queued.size).toBe(1);
+    expect(h.queued.size).toBe(0);
+  });
+
+  // Without `_meta.callId` the id is recovered from the transcript, where a
+  // later call can find only the first call's card and take its id.
+  describe('a later call that took the first form\'s id', () => {
+    const openBoth = async () => {
+      const first = await openForm();
+      h.rows.push({
+        content: JSON.stringify({ method: 'item/started', params: { turnId: 't1', item: { type: 'mcpToolCall', tool: 'PromptForUserInput', id: EXEC_A } } }),
+        createdAt: new Date(),
+      });
+      return { first, later: await openForm(undefined, { 'x-codex-turn-metadata': { turn_id: 't1' } }) };
+    };
+
+    it('does not keep the answer from the first form once the later call has ended', async () => {
+      const { first, later } = await openBoth();
+      later.abort();
+      await flush();
+      expect(later.cancelled).toBe(true);
+
+      await respond(`nimtc|${EXEC_A}|1000|0`, 'mine');
+
+      expect(first.answer).toBe('mine');
+    });
+
+    it('still lets the first form pick up the answer the later call was given', async () => {
+      const { first, later } = await openBoth();
+
+      await respond(`nimtc|${EXEC_A}|1000|0`, 'mine');
+      await poll();
+
+      expect([first.answer, later.answer]).toEqual(['mine', 'mine']);
+    });
   });
 
   it.each([['a wrong Codex id', 'exec-wrong'], ['a synthetic id', undefined]])(
@@ -312,11 +360,11 @@ describe('ids that do not line up', () => {
   });
 
   it('finds its own older row behind a newer answer to another form', async () => {
-    const a = await openForm('call_a');
-    const b = await openForm('call_b');
+    const a = await openForm(EXEC_A);
+    const b = await openForm(EXEC_B);
     a.abort();
     await flush();
-    for (const [id, ok] of [['call_b', 'for B'], ['call_a', 'for A']]) {
+    for (const [id, ok] of [[EXEC_B, 'for B'], [EXEC_A, 'for A']]) {
       h.rows.push({
         content: JSON.stringify({ type: 'request_user_input_response', promptId: id, answers: { ok } }),
         createdAt: new Date(),

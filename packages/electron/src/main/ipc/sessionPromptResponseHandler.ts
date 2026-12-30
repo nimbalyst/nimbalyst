@@ -22,7 +22,6 @@ import {
   getRequestUserInputFallbackResponseChannel,
   getRequestUserInputResponseChannel,
   isFormAnswered,
-  namesKnownPrompt,
   sessionFallbackMayCarryAnswer,
 } from "../mcp/tools/interactivePromptFallback";
 
@@ -317,6 +316,7 @@ export function registerSessionPromptResponseHandler(): void {
             if (ipcMain.listenerCount(channel) > 0) {
               notifiedWaiter = true;
               ipcMain.emit(channel, null, {
+                promptId: canonicalPromptId,
                 answers: response.answers,
                 cancelled: response.cancelled === true,
                 respondedBy,
@@ -332,7 +332,8 @@ export function registerSessionPromptResponseHandler(): void {
             getRequestUserInputFallbackResponseChannel(sessionId);
           // This card had its own waiter and it is gone, so whoever listens on
           // the fallback is a different form and would only drop the answer.
-          const ownWaiterEnded = namesKnownPrompt(getKnownInteractivePromptIds(sessionId), waiterPromptIds);
+          const knownPromptIds = getKnownInteractivePromptIds(sessionId);
+          const ownWaiterEnded = waiterPromptIds.some((id) => knownPromptIds.has(id));
           if (
             !notifiedWaiter &&
             !ownWaiterEnded &&

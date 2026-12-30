@@ -20,6 +20,7 @@ vi.mock('@nimbalyst/runtime/ai/server/SessionStateManager', () => ({
   getSessionStateManager: () => ({ updateActivity: async () => {}, isSessionActive: () => true }),
 }));
 vi.mock('../tools/codexToolCallResolver', () => ({
+  extractToolUseIdFromMcpRequest: (request: { id: string }) => request.id,
   resolveToolUseIdFromMcpRequest: async (request: { id: string }) => request.id,
   resolveRequestUserInputPromptTargets: (id: string) => ({ waiterPromptIds: [id] }),
 }));

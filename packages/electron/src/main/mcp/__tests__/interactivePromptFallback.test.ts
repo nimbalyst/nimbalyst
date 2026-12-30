@@ -7,7 +7,6 @@ import {
   fallbackAnswerNamesAnotherCard,
   getKnownInteractivePromptIds,
   isFormAnswered,
-  namesKnownPrompt,
   noteAnsweredForm,
   notePendingInteractiveWaiter,
   sessionFallbackMayCarryAnswer,
@@ -127,7 +126,7 @@ describe('pending interactive waiter registry', () => {
   });
 
   it('remembers settled waiters, so an answer naming one is not taken by the next', () => {
-    notePendingInteractiveWaiter('known', ['nimtc|call_a|1|0', 'call_a']);
+    notePendingInteractiveWaiter('known', ['nimtc|item_0|1|0', 'item_0', 'toolu_a']);
     clearPendingInteractiveWaiter('known');
     const settles = (waiterPromptId: string, responseId: string) => shouldSettleFromSessionFallback({
       waiterPromptId,
@@ -137,42 +136,46 @@ describe('pending interactive waiter registry', () => {
       knownPromptIds: getKnownInteractivePromptIds('known'),
     });
 
-    expect(settles('call_b', 'call_a')).toBe(false);
-    expect(settles('rui-known-1', 'call_a')).toBe(false);
+    expect(settles('call_b', 'nimtc|item_0|1|0')).toBe(false);
+    expect(settles('call_b', 'toolu_a')).toBe(false);
+    expect(settles('rui-known-1', 'toolu_a')).toBe(false);
     // A second delivery of the same call holds the same id.
-    expect(settles('call_a', 'call_a')).toBe(true);
+    expect(settles('toolu_a', 'toolu_a')).toBe(true);
+    // Codex reuses raw ids, so this one may name a later card.
+    expect(settles('call_b', 'item_0')).toBe(true);
     // An id no waiter registered is still accepted.
     expect(settles('call_b', 'call_unknown')).toBe(true);
     expect(getKnownInteractivePromptIds('other').size).toBe(0);
   });
 
-  it('tells the card of a remembered raw id from a later card that reuses it', () => {
-    notePendingInteractiveWaiter('reuse', ['item_0']);
-    noteAnsweredForm('reuse', ['item_0']);
-    clearPendingInteractiveWaiter('reuse');
-    const card = (offsetMs: number) => [`nimtc|item_0|${Date.now() + offsetMs}|1`, 'item_0'];
-    const known = getKnownInteractivePromptIds('reuse');
+  it.each([
+    ['a Codex card id', 'nimtc|item_0|1000|0', true],
+    ['a Claude tool_use id', 'toolu_01X5A', true],
+    ['a Codex call id', 'exec-7581233b-2348-4d7a-ad5c-7e14e65e4157', true],
+    ['a Gemini form id', 'rui-s1-7581233b-2348-4d7a-ad5c-7e14e65e4157', true],
+    ['a Codex raw item id', 'item_0', false],
+    ['a call id of unknown origin', 'call_a', false],
+    ['a JSON-RPC request id', '7', false],
+    ['a clock-based id', 'rui-7581233b-2348-4d7a-ad5c-7e14e65e4157-1798192416482', false],
+  ])('remembers only ids that name one prompt for good: %s', (_label, id, remembered) => {
+    notePendingInteractiveWaiter(`form-${id}`, [id]);
+    noteAnsweredForm(`form-${id}`, [id]);
 
-    // The card starts around the time its waiter registers, on either side.
-    for (const offset of [-500, 500]) {
-      expect(namesKnownPrompt(known, card(offset))).toBe(true);
-      expect(isFormAnswered('reuse', card(offset))).toBe(true);
-    }
-    expect(namesKnownPrompt(known, card(10_000))).toBe(false);
-    expect(isFormAnswered('reuse', card(10_000))).toBe(false);
+    expect(getKnownInteractivePromptIds(`form-${id}`).has(id)).toBe(remembered);
+    expect(isFormAnswered(`form-${id}`, [id])).toBe(remembered);
   });
 
   it('keeps only the latest ids of a long session', () => {
     for (let i = 0; i < 300; i++) {
-      notePendingInteractiveWaiter('long', [`call_${i}`]);
-      noteAnsweredForm('long', [`call_${i}`]);
+      notePendingInteractiveWaiter('long', [`toolu_${i}`]);
+      noteAnsweredForm('long', [`toolu_${i}`]);
       clearPendingInteractiveWaiter('long');
     }
     const known = getKnownInteractivePromptIds('long');
     expect(known.size).toBe(200);
-    expect(known.has('call_299')).toBe(true);
-    expect(known.has('call_0')).toBe(false);
-    expect(isFormAnswered('long', ['call_299'])).toBe(true);
-    expect(isFormAnswered('long', ['call_0'])).toBe(false);
+    expect(known.has('toolu_299')).toBe(true);
+    expect(known.has('toolu_0')).toBe(false);
+    expect(isFormAnswered('long', ['toolu_299'])).toBe(true);
+    expect(isFormAnswered('long', ['toolu_0'])).toBe(false);
   });
 });

@@ -1,4 +1,4 @@
-import { isClaudeCodeToolUseId, namesKnownPrompt, type KnownPrompts } from "./interactivePromptFallback";
+import { isClaudeCodeToolUseId } from "./interactivePromptFallback";
 
 type InteractiveResponseMessage = {
   content: string;
@@ -18,9 +18,9 @@ export function findFreshInteractiveResponse(
     // Codex tool-call ids don't line up. Ignored for a Claude Code waiter, whose
     // id is its card's own (see isClaudeCodeToolUseId).
     matchAnyId?: boolean;
-    // Every waiter registered for the session. A row naming one that is not in
-    // acceptedIds answers another prompt, so matchAnyId skips it.
-    knownPromptIds?: KnownPrompts;
+    // Unique ids of the session's known prompts. A row naming one that is not
+    // in acceptedIds answers another prompt, so matchAnyId skips it.
+    knownPromptIds?: { has(id: string): boolean };
   },
 ): Record<string, unknown> | null {
   const matchAnyId = options.matchAnyId === true
@@ -41,7 +41,7 @@ export function findFreshInteractiveResponse(
         .map((field) => content[field])
         .filter((id): id is string => typeof id === "string");
       if (ids.some((id) => options.acceptedIds.has(id))) return content;
-      if (matchAnyId && !(options.knownPromptIds && namesKnownPrompt(options.knownPromptIds, ids))) return content;
+      if (matchAnyId && !ids.some((id) => options.knownPromptIds?.has(id))) return content;
     } catch {
       // Non-JSON transcript rows are unrelated to interactive responses.
     }

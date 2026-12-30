@@ -27,78 +27,63 @@ export function getRequestUserInputFallbackResponseChannel(
 /** Per-session count of interactive prompt waiters currently blocked on input. */
 const pendingInteractiveWaiters = new Map<string, number>();
 
-interface KnownPrompt {
-  /** When this id's waiter registered, or when a card without one was answered. */
-  since: number;
-  /**
-   * Whether the answer has gone to the agent. Polling, the desktop and the
-   * mobile app can each carry an answer to the same form, and only the first
-   * may be delivered. A form closed by a new turn does not count.
-   */
-  answered: boolean;
-}
-export type KnownPrompts = ReadonlyMap<string, KnownPrompt>;
+const UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+/** `ask-` and `rui-` ids ending in a UUID, which a Gemini waiter publishes its card under. */
+const GEMINI_CARD_ID = new RegExp(`^(?:ask|rui)-.+-${UUID}$`, "i");
+/** Codex app-server's id for an MCP call. */
+const CODEX_CALL_ID = new RegExp(`^exec-${UUID}$`, "i");
 
 /**
- * Per-session ids (with aliases) of the interactive prompt waiters registered
- * so far, settled ones included: an answer naming one of them belongs to that
- * waiter's card, so no other waiter may take it as "unambiguously mine".
+ * Whether an id's own form shows that it names one prompt for good: a card id
+ * (`nimtc|...`), or an id its provider generates per call. Codex reuses raw
+ * ids like `item_0` in later turns, so an id of any other form may name a
+ * later prompt too, and having seen it before proves nothing.
  */
-const knownInteractivePrompts = new Map<string, Map<string, KnownPrompt>>();
+function isUniquePromptId(id: string): boolean {
+  return parseCodexToolLookupId(id) !== null
+    || isClaudeCodeToolUseId(id)
+    || GEMINI_CARD_ID.test(id)
+    || CODEX_CALL_ID.test(id);
+}
+
+/** Prompt ids, each with whether its answer has gone to the agent. */
+type KnownPrompts = ReadonlyMap<string, boolean>;
+
+/**
+ * Per-session unique ids of the interactive prompts whose waiter registered or
+ * whose card was answered, settled ones included: an answer naming one of them
+ * belongs to that card, so no other waiter may take it as "unambiguously mine".
+ *
+ * The answered flag is there because polling, the desktop and the mobile app
+ * can each carry an answer to the same form, and only the first may be
+ * delivered. A form closed by a new turn does not count as answered.
+ */
+const knownInteractivePrompts = new Map<string, Map<string, boolean>>();
 const MAX_KNOWN_PROMPT_IDS_PER_SESSION = 200;
 const NO_KNOWN_PROMPTS: KnownPrompts = new Map();
 
-/** Ids of every waiter registered for a session, live or settled. */
+/** Unique ids of the prompts seen in a session, live or settled. */
 export function getKnownInteractivePromptIds(sessionKey: string): KnownPrompts {
   return knownInteractivePrompts.get(sessionKey) ?? NO_KNOWN_PROMPTS;
 }
 
-/**
- * Codex starts a call's card just before the call reaches its waiter, but the
- * two arrive on different transports, so allow for the card being a bit late.
- */
-const CARD_START_TOLERANCE_MS = 1000;
-
-/** The entries in `known` for the prompt these ids (a card id, its raw id) name. */
-function findKnownPrompts(known: KnownPrompts, ids: readonly string[]): KnownPrompt[] {
-  // Codex reuses raw ids like item_0 in later turns. The card id says when its
-  // call started, so a card newer than a remembered waiter is a different one.
-  const cardStartedAt = Math.max(...ids.map((id) => parseCodexToolLookupId(id)?.timestampMs ?? 0));
-  return ids.flatMap((id) => {
-    const prompt = known.get(id);
-    if (!prompt) return [];
-    const isCardId = parseCodexToolLookupId(id) !== null;
-    return isCardId || cardStartedAt <= prompt.since + CARD_START_TOLERANCE_MS ? [prompt] : [];
-  });
-}
-
-/** Whether these ids name a prompt whose waiter or answer is remembered. */
-export function namesKnownPrompt(known: KnownPrompts, ids: readonly string[]): boolean {
-  return findKnownPrompts(known, ids).length > 0;
-}
-
-/**
- * Record, before any await, that these ids' answer is on its way to the agent.
- * For a card, pass its own id only: Codex reuses the raw id inside it each turn.
- */
+/** Record, before any await, that these ids' answer is on its way to the agent. */
 export function noteAnsweredForm(sessionKey: string, ids: readonly string[]): void {
-  // A card id that did not line up with its waiter is known from here on.
-  const known = getKnownInteractivePromptIds(sessionKey);
-  rememberPrompts(sessionKey, ids, (id) => ({ since: known.get(id)?.since ?? Date.now(), answered: true }));
+  rememberPrompts(sessionKey, ids, true);
 }
 
 /** Whether an answer to this form has already gone to the agent. */
 export function isFormAnswered(sessionKey: string, ids: readonly string[]): boolean {
-  return findKnownPrompts(getKnownInteractivePromptIds(sessionKey), ids).some((prompt) => prompt.answered);
+  const known = getKnownInteractivePromptIds(sessionKey);
+  return ids.some((id) => known.get(id) === true);
 }
 
-function rememberPrompts(sessionKey: string, ids: readonly string[], promptFor: (id: string) => KnownPrompt): void {
-  const known = knownInteractivePrompts.get(sessionKey) ?? new Map<string, KnownPrompt>();
+function rememberPrompts(sessionKey: string, ids: readonly string[], answered: boolean): void {
+  const known = knownInteractivePrompts.get(sessionKey) ?? new Map<string, boolean>();
   knownInteractivePrompts.set(sessionKey, known);
-  for (const id of ids) {
-    const prompt = promptFor(id);
+  for (const id of ids.filter(isUniquePromptId)) {
     known.delete(id);
-    known.set(id, prompt);
+    known.set(id, answered);
   }
   for (const oldest of known.keys()) {
     if (known.size <= MAX_KNOWN_PROMPT_IDS_PER_SESSION) break;
@@ -106,13 +91,15 @@ function rememberPrompts(sessionKey: string, ids: readonly string[], promptFor: 
   }
 }
 
-/** Record that a new interactive prompt waiter has started blocking for a session. */
+/**
+ * Record that a new interactive prompt waiter has started blocking for a
+ * session. Pass `promptIds` only when they came with the call itself.
+ */
 export function notePendingInteractiveWaiter(
   sessionKey: string,
   promptIds: readonly string[] = [],
 ): void {
-  // A provider can reuse a raw id for a later form, which is not answered yet.
-  rememberPrompts(sessionKey, promptIds, () => ({ since: Date.now(), answered: false }));
+  rememberPrompts(sessionKey, promptIds, false);
   pendingInteractiveWaiters.set(
     sessionKey,
     (pendingInteractiveWaiters.get(sessionKey) ?? 0) + 1,
@@ -185,7 +172,7 @@ export function sessionFallbackMayCarryAnswer(
  * Decide whether a session-scoped fallback response should settle the waiter.
  *
  * - Accept when the response carries an id in the waiter's alias set.
- * - Reject an answer naming another registered waiter's prompt.
+ * - Reject an answer naming another known prompt.
  * - A synthetic (`rui-`) waiter never had a correlatable id, so accept as before.
  * - Reject an answer naming another card when the waiter holds a Claude Code
  *   tool_use id (see `fallbackAnswerNamesAnotherCard`).
@@ -199,7 +186,7 @@ export function shouldSettleFromSessionFallback(params: {
   responsePromptIds: readonly string[];
   pendingWaiterCountForSession: number;
   /** See `getKnownInteractivePromptIds`. */
-  knownPromptIds?: KnownPrompts;
+  knownPromptIds?: Pick<KnownPrompts, 'has'>;
 }): boolean {
   const {
     waiterPromptId,
@@ -213,7 +200,7 @@ export function shouldSettleFromSessionFallback(params: {
     return true;
   }
 
-  if (namesKnownPrompt(knownPromptIds, responsePromptIds)) {
+  if (responsePromptIds.some((id) => knownPromptIds.has(id))) {
     return false;
   }
 
