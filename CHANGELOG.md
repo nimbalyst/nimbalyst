@@ -13,12 +13,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 <!-- Changes to existing functionality go here -->
-- iOS message box: the add button, text and send button line up, several photos can be added at once, photos and camera open as half-height sheets, and images paste from the text field's own menu.
+
+### Fixed
+<!-- Bug fixes go here -->
+
+### Removed
+<!-- Removed features go here -->
+
+## [0.88.1] - 2026-12-30
+
+
+### Changed
+<!-- Changes to existing functionality go here -->
+- iOS message box: the controls line up, several photos can be added at once, photos and camera open as half-height sheets, and images can be pasted.
 - iOS: a long paste is attached as a text file instead of filling the message field; pastes over about 300 KB need this desktop version.
 
 ### Fixed
 <!-- Bug fixes go here -->
-- iOS: a prompt queued during a running turn stays in the queue strip, marked Sending and then Queued, instead of appearing mid-turn in the transcript and hiding one of the agent's messages.
+- iOS: a prompt queued during a running turn stays in the queue strip, marked Sending then Queued, instead of appearing mid-turn in the transcript.
 - iOS: fixed three cases where the Thinking indicator was missing while a session was running.
 - Change tracking skips named pipes and other non-regular files in a workspace instead of waiting to read them.
 - When many files change at once, the file tree lists each affected folder once per batch.
@@ -45,18 +57,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Commit proposals include changes to tracked files inside an ignored folder.
 - On Windows, change tracking skips files that were only read, and committing selected files starts from Git's existing file index so unchanged files are not read again.
 - Windows builds that ship without update configuration check for new versions and report them, but do not try to download or install them.
-- In chat, Markdown links to file paths with spaces open the file, Windows and network paths with spaces in inline code are linked whole, and file paths can contain non-Latin letters.
+- In chat, file paths with spaces or non-Latin letters are linked and open, including Windows and network paths with spaces in inline code.
 - When git times out while the app looks up a project's team, the lookup is tried again instead of recording that the project has no team.
 - Automatic CPU profiles from the SQLite worker are saved in the app's logs folder, where the existing cleanup removes old ones.
-- Opening a pull request in a worktree fetches it from the git remote the pull request list was read from, such as `upstream` in a fork, and shows a message when that remote is gone, points at another repository, or the worktree cannot be opened.
-- A session follows a worktree named in an agent's command only when its folder exists, including when the name is directly followed by a shell operator and no quote touches the path, as in `cd <worktree>; ...`. (#2309)
-- When your team's definition of a tracker type is written to your project or deleted, more than one leftover local definition file for that type can be set aside as a `.bak` file, and a locked one is retried a few times without stopping the others.
-- A Claude Code session skips the Git snapshot before a Bash command made up only of simple reads such as `cat`, `grep` or `ls`. Other commands, including `git` and `rg`, still take it.
-- In Codex and Gemini sessions, an answer to one form does not also answer another open form when the form's id shows which one it was for. A desktop answer to such a form after its call has ended is sent to the agent as a message.
+- Opening a pull request in a worktree fetches from the remote the pull request list was read from, such as `upstream` in a fork, and shows the reason when it cannot.
+- A session follows a worktree named in an agent's command only when its folder exists, including an unquoted name directly followed by a shell operator (#2309).
+- Writing or deleting a team tracker type sets aside each leftover local definition file for it as `.bak`, retrying a locked one without stopping the others.
+- Claude Code sessions skip the Git snapshot before a Bash command made up only of simple reads such as `cat`, `grep` or `ls`; `git`, `rg` and others still take it.
+- In Codex and Gemini sessions, an answer to one form does not also answer another open form when its id identifies it; a desktop answer after the call ended is sent as a message.
 - A message sent while Claude background work is running can join the reply in progress once that reply has started.
-
-### Removed
-<!-- Removed features go here -->
 
 ## [0.88.0] - 2026-12-26
 
