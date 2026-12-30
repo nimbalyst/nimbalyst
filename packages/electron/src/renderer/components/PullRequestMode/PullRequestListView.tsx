@@ -17,6 +17,7 @@ import {
   prListLoadingAtom,
   prListErrorAtom,
   prListUpdatedAtom,
+  prRepoSwitchingAtom,
   prModeLayoutAtom,
   setPrModeLayoutAtom,
   ghCliStatusAtom,
@@ -28,6 +29,12 @@ import { getRecordStatus } from '@nimbalyst/runtime/plugins/TrackerPlugin/tracke
 import { usePrTrackerReferences, useSessionCountsByTrackerItem } from './usePrTrackerContext';
 import { GithubListToolbar, type GithubListSortOption } from './GithubListToolbar';
 import { matchesGithubListSearch } from './githubListSearch';
+
+/**
+ * The newest fetch. The list atoms are shared, so only that one may write them,
+ * whichever mount of the list started it.
+ */
+let latestFetch = 0;
 
 interface PullRequestListViewProps {
   workspaceId: string;
@@ -57,6 +64,7 @@ export function PullRequestListView({
   const error = useAtomValue(prListErrorAtom);
   const setError = useSetAtom(prListErrorAtom);
   const listUpdated = useAtomValue(prListUpdatedAtom);
+  const switchingRepo = useAtomValue(prRepoSwitchingAtom);
 
   const [search, setSearch] = useState('');
 
@@ -69,6 +77,7 @@ export function PullRequestListView({
 
   const runFetch = useCallback(async () => {
     if (!remote) return;
+    const fetchId = ++latestFetch;
     setLoading(true);
     setError(null);
     try {
@@ -76,11 +85,11 @@ export function PullRequestListView({
         state: stateParam,
         awaitingMyReview,
       });
-      setPrList(rows);
+      if (fetchId === latestFetch) setPrList(rows);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to load pull requests');
+      if (fetchId === latestFetch) setError(err instanceof Error ? err.message : 'Failed to load pull requests');
     } finally {
-      setLoading(false);
+      if (fetchId === latestFetch) setLoading(false);
     }
   }, [workspaceId, remote, stateParam, awaitingMyReview, setPrList, setLoading, setError]);
 
@@ -158,7 +167,7 @@ export function PullRequestListView({
               Retry
             </button>
           </div>
-        ) : loading && prList.length === 0 ? (
+        ) : (loading || switchingRepo) && prList.length === 0 ? (
           <div className="flex items-center justify-center gap-2 py-10 text-nim-muted text-sm">
             <div className="spinner w-5 h-5 border-[3px] border-nim-secondary border-t-nim-primary rounded-full animate-spin" />
             Loading pull requests…

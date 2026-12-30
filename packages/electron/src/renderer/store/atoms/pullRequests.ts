@@ -50,6 +50,18 @@ export const prRemoteAtom = atom<PrRemoteInfo | null>(null);
  */
 export const prSelectedRepoAtom = atom<{ workspacePath: string; repoPath: string } | null>(null);
 
+/**
+ * Whether the remote of a repository just chosen in the panel is still being
+ * read. Until it is known, `prRemoteAtom` is the previous repository's.
+ */
+export const prRepoSwitchingAtom = atom((get) => {
+  const remote = get(prRemoteAtom);
+  const selected = get(prSelectedRepoAtom);
+  return remote !== null
+    && selected?.workspacePath === remote.workspacePath
+    && selected.repoPath !== (remote.repoPath ?? remote.workspacePath);
+});
+
 /** Point the GitHub panel at one of the workspace's repositories, and remember it */
 export function selectPrRepo(workspacePath: string, repoPath: string): void {
   store.set(prSelectedRepoAtom, { workspacePath, repoPath });
@@ -57,11 +69,24 @@ export function selectPrRepo(workspacePath: string, repoPath: string): void {
     ?.catch?.(() => {});
 }
 
+/** The rows last fetched, whichever repository they were fetched for */
+const fetchedPrRowsAtom = atom<PullRequestRow[]>([]);
+
 /**
  * Cached PR list for the active workspace. Replaced wholesale by the mode
  * component after each `pr:list` fetch / `pr:list-updated` broadcast.
+ *
+ * Holds only rows of the repository the panel points at. A PR number is not an
+ * identity, so a row that outlives a switch to another repository must not be
+ * opened, or acted on, under that repository's remote.
  */
-export const prListAtom = atom<PullRequestRow[]>([]);
+export const prListAtom = atom(
+  (get): PullRequestRow[] => {
+    const remote = get(prRepoSwitchingAtom) ? undefined : get(prRemoteAtom)?.remote?.toLowerCase();
+    return get(fetchedPrRowsAtom).filter((row) => row.remote.toLowerCase() === remote);
+  },
+  (_get, set, rows: PullRequestRow[]) => set(fetchedPrRowsAtom, rows),
+);
 
 export const prListLoadingAtom = atom<boolean>(false);
 export const prListErrorAtom = atom<string | null>(null);

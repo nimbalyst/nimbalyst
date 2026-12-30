@@ -229,6 +229,70 @@ const choose = (repo: string) => fireEvent.change(screen.getByTestId('pr-repo-pi
 const openRemote = () => screen.queryByTestId('open-pull-request')?.getAttribute('data-remote') ?? null;
 
 describe('switching the GitHub panel to another repository of the project', () => {
+  it.each([
+    ['is slow', () => new Promise(() => {}), 'Loading pull requests…'],
+    ['fails', () => Promise.reject(new Error('gh failed')), 'Retry'],
+  ])('leaves no pull request of the previous repository open when the new list %s', async (_label, answer, shown) => {
+    addRemote(api, 'origin', 'acme/api');
+    await openPanel(api, 'pr:acme/api');
+    await waitFor(() => expect(openRemote()).toBe('acme/api'));
+
+    m.listPullRequests.mockImplementation(answer);
+    choose(work);
+
+    await waitFor(() => expect(store.get(prRemoteAtom)?.remote).toBe('acme/work'));
+    await waitFor(() => expect(m.listPullRequests).toHaveBeenLastCalledWith(work, 'acme/work', expect.anything()));
+    expect(openRemote()).toBeNull();
+    await screen.findByText(shown);
+    expect(openRemote()).toBeNull();
+    expect(screen.queryByText('Pull request of acme/api')).toBeNull();
+  }, 30_000);
+
+  it('closes it at once, before the new repository\'s remote is known', async () => {
+    addRemote(api, 'origin', 'acme/api');
+    await openPanel(api, 'pr:acme/api');
+    await waitFor(() => expect(openRemote()).toBe('acme/api'));
+
+    let release!: () => void;
+    m.held['pr:detect-remote'] = new Promise((resolve) => { release = resolve; });
+    choose(work);
+
+    expect(openRemote()).toBeNull();
+    screen.getByText('Loading pull requests…');
+    release();
+    await screen.findByText('Pull request of acme/work');
+    expect(openRemote()).toBeNull();
+  }, 30_000);
+
+  it('ignores what still arrives for the previous repository\'s list, before and after the new one answers', async () => {
+    addRemote(api, 'origin', 'acme/api');
+    const answers: Record<string, Array<{ resolve: (rows: unknown[]) => void; reject: (error: Error) => void }>> = {};
+    m.listPullRequests.mockImplementation((_workspace: string, remote: string) =>
+      new Promise((resolve, reject) => { (answers[remote] ??= []).push({ resolve, reject }); }));
+    const settle = (run: () => void) => act(async () => {
+      run();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await openPanel(api, 'pr:acme/api');
+    await waitFor(() => expect(answers['acme/api']).toHaveLength(1));
+    // A poll asks for the same list again while the first answer is still out
+    act(() => store.set(prListUpdatedAtom, { version: 1, payload: { workspacePath: work, remote: 'acme/api' } }));
+    await waitFor(() => expect(answers['acme/api']).toHaveLength(2));
+    choose(work);
+    await waitFor(() => expect(answers['acme/work']).toHaveLength(1));
+
+    await settle(() => answers['acme/api'][0].resolve([pullRequest('acme/api')]));
+    expect(openRemote()).toBeNull();
+    screen.getByText('Loading pull requests…');
+
+    await settle(() => answers['acme/work'][0].resolve([pullRequest('acme/work')]));
+    screen.getByText('Pull request of acme/work');
+
+    await settle(() => answers['acme/api'][1].reject(new Error('gh failed')));
+    screen.getByText('Pull request of acme/work');
+    expect(openRemote()).toBeNull();
+  }, 30_000);
+
   it('comes back from a repository without a GitHub remote through Cmd+U and the picker', async () => {
     await openPanel(work);
     await screen.findByText('Pull request of acme/work');
