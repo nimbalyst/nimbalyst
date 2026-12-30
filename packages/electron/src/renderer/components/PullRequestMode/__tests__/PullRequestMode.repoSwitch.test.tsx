@@ -275,9 +275,11 @@ describe('switching the GitHub panel to another repository of the project', () =
     });
     await openPanel(api, 'pr:acme/api');
     await waitFor(() => expect(answers['acme/api']).toHaveLength(1));
-    // A poll asks for the same list again while the first answer is still out
-    act(() => store.set(prListUpdatedAtom, { version: 1, payload: { workspacePath: work, remote: 'acme/api' } }));
-    await waitFor(() => expect(answers['acme/api']).toHaveLength(2));
+    // Polls ask for the same list again while the first answer is still out
+    for (const version of [1, 2]) {
+      act(() => store.set(prListUpdatedAtom, { version, payload: { workspacePath: work, remote: 'acme/api' } }));
+      await waitFor(() => expect(answers['acme/api']).toHaveLength(version + 1));
+    }
     choose(work);
     await waitFor(() => expect(answers['acme/work']).toHaveLength(1));
 
@@ -288,7 +290,9 @@ describe('switching the GitHub panel to another repository of the project', () =
     await settle(() => answers['acme/work'][0].resolve([pullRequest('acme/work')]));
     screen.getByText('Pull request of acme/work');
 
-    await settle(() => answers['acme/api'][1].reject(new Error('gh failed')));
+    await settle(() => answers['acme/api'][1].resolve([pullRequest('acme/api')]));
+    screen.getByText('Pull request of acme/work');
+    await settle(() => answers['acme/api'][2].reject(new Error('gh failed')));
     screen.getByText('Pull request of acme/work');
     expect(openRemote()).toBeNull();
   }, 30_000);
