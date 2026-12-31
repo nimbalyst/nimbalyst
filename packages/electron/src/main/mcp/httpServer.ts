@@ -28,6 +28,7 @@ import { pickClipTarget } from "./clipTarget";
 import { loadFileIntoWindow } from "../file/FileOperations";
 import { withTrackerSchemaWorkspace } from "../services/tracker/trackerSchemaScope";
 import { logger } from "../utils/logger";
+import { resolveCallerWorkspaceId } from "../utils/workspaceIdentity";
 
 // Extracted modules
 import {
@@ -435,6 +436,17 @@ export function createSharedMcpServer(
         ? `nimbalyst-${endpoint.extensionShortName}`
         : endpoint.kind === "proxy" ? MCP_CORE : "nimbalyst-fallback";
 
+  // Tracker items and schemas belong to the project, so a session in a git
+  // worktree reads and writes its parent project's tracker (#2310). Every other
+  // tool keeps `workspacePath`: file, git and editor tools act on the worktree.
+  const projectPath = workspacePath && resolveCallerWorkspaceId(workspacePath);
+  // Items are keyed by the exact string the project was opened with, so keep it
+  // when resolving only tidied it (a trailing slash).
+  const trackerWorkspacePath =
+    workspacePath && projectPath && path.relative(projectPath, workspacePath) === ""
+      ? workspacePath
+      : projectPath;
+
   const server = new Server(
     { name: serverName, version: "1.0.0" },
     { capabilities: { tools: { listChanged: true } } }
@@ -574,13 +586,13 @@ export function createSharedMcpServer(
 
   // Register tool execution handler. Tracker schema lookups are process-global
   // and keyed by type name, so a tool call must resolve schemas against ITS OWN
-  // workspace -- otherwise a call for one project reads (and used to overwrite)
+  // project -- otherwise a call for one project reads (and used to overwrite)
   // another open project's identically-named tracker types (#1035).
   // `extra` carries the SDK's per-request `sendNotification` and `signal`. The
   // interactive prompts need both: progress keepalives so the client's idle
   // watchdog never aborts a question the user is still looking at, and the
   // abort signal so a cancelled call tears its waiter down (#1341).
-  server.setRequestHandler(CallToolRequestSchema, withTrackerSchemaWorkspace(workspacePath, async (request: any, extra: any) => {
+  server.setRequestHandler(CallToolRequestSchema, withTrackerSchemaWorkspace(trackerWorkspacePath, async (request: any, extra: any) => {
     if (endpoint.kind === "proxy") {
       const { name: operation, arguments: input } = request.params;
       const fail = (text: string) => ({ content: [{ type: "text", text }], isError: true });
@@ -734,58 +746,58 @@ export function createSharedMcpServer(
           return handleGitCommitProposal(args, sessionId, workspacePath, request, extra);
 
         case "tracker_list":
-          return handleTrackerList(args, workspacePath);
+          return handleTrackerList(args, trackerWorkspacePath);
 
         case "tracker_ready":
-          return handleTrackerReady(args, workspacePath);
+          return handleTrackerReady(args, trackerWorkspacePath);
 
         case "work_radar":
-          return handleWorkRadar(args, workspacePath);
+          return handleWorkRadar(args, trackerWorkspacePath);
 
         case "tracker_get":
-          return handleTrackerGet(args, workspacePath);
+          return handleTrackerGet(args, trackerWorkspacePath);
 
         case "tracker_list_types":
-          return handleTrackerListTypes(args, workspacePath);
+          return handleTrackerListTypes(args, trackerWorkspacePath);
 
         case "tracker_define_type":
-          return handleTrackerDefineType(args, workspacePath);
+          return handleTrackerDefineType(args, trackerWorkspacePath);
 
         case "tracker_delete_type":
-          return handleTrackerDeleteType(args, workspacePath);
+          return handleTrackerDeleteType(args, trackerWorkspacePath);
 
         case "tracker_create":
-          return handleTrackerCreate(args, workspacePath, sessionId);
+          return handleTrackerCreate(args, trackerWorkspacePath, sessionId);
 
         case "tracker_update":
-          return handleTrackerUpdate(args, workspacePath, sessionId);
+          return handleTrackerUpdate(args, trackerWorkspacePath, sessionId);
 
         case "tracker_link_session":
-          return handleTrackerLinkSession(args, sessionId, workspacePath);
+          return handleTrackerLinkSession(args, sessionId, trackerWorkspacePath);
 
         case "tracker_unlink_session":
-          return handleTrackerUnlinkSession(args, sessionId, workspacePath);
+          return handleTrackerUnlinkSession(args, sessionId, trackerWorkspacePath);
 
         case "tracker_link_file":
-          return handleTrackerLinkFile(args, sessionId, workspacePath);
+          return handleTrackerLinkFile(args, sessionId, trackerWorkspacePath);
 
         case "tracker_add_comment":
-          return handleTrackerAddComment(args, workspacePath);
+          return handleTrackerAddComment(args, trackerWorkspacePath);
 
         case "tracker_importer_list":
-          return handleTrackerImporterList(args, workspacePath);
+          return handleTrackerImporterList(args, trackerWorkspacePath);
 
         case "tracker_importer_search":
-          return handleTrackerImporterSearch(args, workspacePath);
+          return handleTrackerImporterSearch(args, trackerWorkspacePath);
 
         case "tracker_import":
-          return handleTrackerImport(args, workspacePath);
+          return handleTrackerImport(args, trackerWorkspacePath);
 
         case "tracker_resnapshot":
-          return handleTrackerResnapshot(args, workspacePath);
+          return handleTrackerResnapshot(args, trackerWorkspacePath);
 
         case "tracker_get_by_urn":
-          return handleTrackerGetByUrn(args, workspacePath);
+          return handleTrackerGetByUrn(args, trackerWorkspacePath);
 
         case "feedback_anonymize_text":
           return handleFeedbackAnonymizeText(args, workspacePath);
