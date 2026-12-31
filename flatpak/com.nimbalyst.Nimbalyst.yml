@@ -70,6 +70,8 @@ modules:
   - name: nimbalyst
     buildsystem: simple
     build-options:
+      # Extracting debug info strips binaries, which removes the program embedded in the Bun-built `claude`.
+      no-debuginfo: true
       env:
         npm_config_offline: "true"
         # @vscode/ripgrep looks for its pre-fetched tarball in $TMPDIR/vscode-ripgrep-cache-<version>.
