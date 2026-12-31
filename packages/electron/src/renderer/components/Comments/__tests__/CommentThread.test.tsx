@@ -84,7 +84,8 @@ describe('CommentThread', () => {
 
     await waitFor(() => screen.getByTestId('comment-row-msg-001'));
     expect(screen.getByTestId('comment-row-msg-003').getAttribute('data-actor-kind')).toBe('agent');
-    screen.getByTestId('comment-composer-input');
+    // The composer's editor can mount after the rows on a loaded machine, as the draft test below also allows for.
+    await waitFor(() => screen.getByTestId('comment-composer-input'));
   });
 
   it('renders no reactions affordance at all when the adapter omits react', async () => {
