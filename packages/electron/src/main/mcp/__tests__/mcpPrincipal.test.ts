@@ -8,7 +8,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   sessions: {} as Record<string, { provider: string; workspacePath: string }>,
@@ -28,6 +28,9 @@ import { setProjectAskTools } from '../projectAskTools';
 import { generateMcpAuthToken, mintMcpToken } from '../mcpAuth';
 import { shutdownHttpServer, startMcpHttpServer } from '../httpServer';
 import { shutdownExtensionDevServer, startExtensionDevServer } from '../extensionDevServer';
+import { setMetaAgentToolFns } from '../metaAgentServer';
+import { clearWorktreeIdentityCache } from '../../utils/workspaceDetection';
+import { sameWorkspaceIdentity } from '../../utils/workspaceIdentity';
 
 const OWN = '/projects/own';
 const OTHER = '/projects/other';
@@ -173,6 +176,148 @@ describe('who the unified server says is calling', () => {
   });
 });
 
+// A token names a folder by path. What that path leads to can be changed by the
+// agent it was given to, so it is settled when the token is made.
+describe('a folder that is replaced after its token was made', () => {
+  let root = '';
+  let project = '';
+  let worktree = '';
+  let other = '';
+  /** The project each session tool call was run as. */
+  const ranAs: string[] = [];
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    clearWorktreeIdentityCache();
+    ranAs.length = 0;
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-principal-swap-')));
+    project = path.join(root, 'project');
+    worktree = path.join(root, 'project_worktrees', 'feature');
+    other = path.join(root, 'other');
+    const gitDir = path.join(project, '.git', 'worktrees', 'feature');
+    fs.mkdirSync(gitDir, { recursive: true });
+    fs.mkdirSync(worktree, { recursive: true });
+    fs.writeFileSync(path.join(worktree, '.git'), `gitdir: ${gitDir}\n`);
+    fs.writeFileSync(path.join(gitDir, 'gitdir'), `${path.join(worktree, '.git')}\n`);
+    fs.mkdirSync(path.join(other, '.git'), { recursive: true });
+    h.sessions = { mine: { provider: 'claude-code', workspacePath: project }, theirs: { provider: 'claude-code', workspacePath: other } };
+    setMetaAgentToolFns(new Proxy({}, {
+      get: () => async (_caller: string, workspaceId: string) => { ranAs.push(workspaceId); return '{}'; },
+    }) as never);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  /** Put a link to the other project where `folder` was, and outlast the 30s cache. */
+  const replaceWithLink = (folder: string, target = other) => {
+    if (fs.lstatSync(folder).isSymbolicLink()) fs.unlinkSync(folder);
+    else fs.renameSync(folder, `${folder}.away`);
+    fs.symlinkSync(target, folder, 'dir');
+    vi.setSystemTime(Date.now() + 31_000);
+  };
+  const open = async (token: string, workspacePath: string) => {
+    const url = mcp({ workspacePath });
+    const opened = await send(token, url, { body: initialize });
+    return { status: opened.status, url, transport: opened.headers.get('mcp-session-id') ?? '' };
+  };
+  /** Run a session tool on a connection and report the project it was run as. */
+  const sessionToolRanAs = async (token: string, connection: { url: string; transport: string }) => {
+    ranAs.length = 0;
+    await send(token, connection.url, { transport: connection.transport, body: { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_session_status', arguments: { sessionId: 'theirs' } } } });
+    expect(ranAs).toHaveLength(1);
+    return ranAs[0];
+  };
+
+  it.each([
+    ['a worktree', () => worktree],
+    ['the project folder', () => project],
+  ])('keeps a session token for %s out of the project its folder was pointed at', async (_name, own) => {
+    const token = sessionToken('mine', own());
+    replaceWithLink(own());
+
+    expect((await send(token, mcp({ workspacePath: other }), { body: initialize })).status).toBe(403);
+    const connection = await open(token, own());
+    expect(connection.status).toBe(200);
+    // The service serves a session when this holds for the project the tool ran as.
+    expect(sameWorkspaceIdentity(other, await sessionToolRanAs(token, connection))).toBe(false);
+    expect(sameWorkspaceIdentity(project, ranAs[0])).toBe(true);
+  });
+
+  // A worktree's session tools run as its parent project, by a path that is
+  // worked out from the worktree and then read again. That path is held too.
+  it('keeps a worktree token out of the project its parent folder was pointed at', async () => {
+    const token = sessionToken('mine', worktree);
+    const connection = await open(token, worktree);
+    expect(sameWorkspaceIdentity(project, await sessionToolRanAs(token, connection))).toBe(true);
+
+    replaceWithLink(project);
+    expect(sameWorkspaceIdentity(other, await sessionToolRanAs(token, connection))).toBe(false);
+  });
+
+  it('does not follow a parent the agent registered its own folder under and then re-pointed', async () => {
+    const token = sessionToken('mine', project);
+    const connection = await open(token, project);
+    // Inside its own folder: turn the project into a worktree of a folder it made.
+    const made = path.join(root, 'made');
+    const registration = path.join(made, '.git', 'worktrees', 'p');
+    fs.mkdirSync(registration, { recursive: true });
+    fs.renameSync(path.join(project, '.git'), path.join(project, '.git.away'));
+    fs.writeFileSync(path.join(project, '.git'), `gitdir: ${registration}\n`);
+    fs.writeFileSync(path.join(registration, 'gitdir'), `${path.join(project, '.git')}\n`);
+    vi.setSystemTime(Date.now() + 31_000);
+    await sessionToolRanAs(token, connection);
+
+    // Re-point the made folder while the registration is still remembered.
+    fs.renameSync(made, `${made}.away`);
+    fs.symlinkSync(other, made, 'dir');
+    vi.setSystemTime(Date.now() + 5_000);
+    expect(sameWorkspaceIdentity(other, await sessionToolRanAs(token, connection))).toBe(false);
+  });
+
+  it("reads the permission mode of a worktree's own project after its folder was pointed elsewhere", async () => {
+    const { getPermissionService } = await import('../../services/PermissionService');
+    const permissions = getPermissionService();
+    permissions.trustWorkspace(project, 'ask');
+    permissions.trustWorkspace(other, 'allow-all');
+    sessionToken('mine', worktree);
+    expect(permissions.getPermissionMode(worktree)).toBe('ask');
+    replaceWithLink(worktree);
+    expect(permissions.getPermissionMode(worktree)).toBe('ask');
+  });
+
+  it('keeps a project token out of the sessions of the project its folder was pointed at', async () => {
+    const token = mintMcpToken({ sessionId: 'mine', workspacePath: project, sharedRegistration: true })!;
+    replaceWithLink(project);
+    expect((await send(token, mcp({ workspacePath: project, sessionId: 'theirs' }), { body: initialize })).status).toBe(403);
+    expect((await send(token, mcp({ workspacePath: project, sessionId: 'mine' }), { body: initialize })).status).toBe(200);
+  });
+
+  it('holds a connection to the project its URL named when it was opened', async () => {
+    const token = sessionToken('mine', project);
+    // A link the agent can make inside its own folder, naming its own project.
+    const link = path.join(project, 'link');
+    fs.symlinkSync(project, link, 'dir');
+    const connection = await open(token, link);
+    expect(connection.status).toBe(200);
+
+    replaceWithLink(link);
+    expect(sameWorkspaceIdentity(other, await sessionToolRanAs(token, connection))).toBe(false);
+    expect(sameWorkspaceIdentity(project, ranAs[0])).toBe(true);
+  });
+
+  it("asks under the project's permission mode from a link that leads out of the project", async () => {
+    const token = sessionToken('mine', project);
+    fs.mkdirSync(path.join(project, 'packages'));
+    fs.symlinkSync(other, path.join(project, 'link'), 'dir');
+    const ask = (cwd: string) => send(token, `http://127.0.0.1:${port}/permission`, { body: { toolName: 'Bash', sessionId: 'mine', cwd } });
+    await ask(path.join(project, 'link'));
+    await ask(path.join(project, 'packages'));
+    expect(h.permission.mock.calls.map((call) => call[2])).toEqual([project, path.join(project, 'packages')]);
+  });
+});
+
 describe('ask_project', () => {
   const call = async (token: string, method: string, params: object = {}) => {
     const url = mcp({ workspacePath: OWN, sessionId: 'mine' });
@@ -228,6 +373,24 @@ describe('/permission', () => {
     await ask(sessionToken(), { sessionId: 'mine', cwd: OTHER });
     await ask(sessionToken(), { sessionId: 'mine', cwd: `${OWN}/packages/a` });
     expect(h.permission.mock.calls.map((call) => call[2])).toEqual([OWN, `${OWN}/packages/a`]);
+  });
+
+  // The directory is judged by where it is, which must not cost a project opened
+  // through a link its own subfolders.
+  it('keeps a subfolder of a project that was opened through a link', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-principal-alias-')));
+    try {
+      fs.mkdirSync(path.join(root, 'real', 'project', 'packages'), { recursive: true });
+      fs.symlinkSync(path.join(root, 'real'), path.join(root, 'opened'), 'dir');
+      const opened = path.join(root, 'opened', 'project');
+      h.sessions.mine = { provider: 'claude-code', workspacePath: opened };
+      await ask(sessionToken('mine', opened), { sessionId: 'mine', cwd: path.join(opened, 'packages') });
+      // The CLI may report the resolved directory instead.
+      await ask(sessionToken('mine', opened), { sessionId: 'mine', cwd: path.join(root, 'real', 'project', 'packages') });
+      expect(h.permission.mock.calls.map((call) => call[2])).toEqual([path.join(opened, 'packages'), path.join(root, 'real', 'project', 'packages')]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('holds a project token to its own project, and leaves the launch token alone', async () => {

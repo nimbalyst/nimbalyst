@@ -73,10 +73,24 @@ interface WorktreeIdentity {
   isWorktree: boolean;
   parentRoot: string | null;
   canonical: string;
+  /** The path could not be resolved at all, so `canonical` is only the input. */
+  unresolved?: true;
+}
+
+/**
+ * What a workspace path names right now: the directory it leads to, whether
+ * that directory is a linked worktree, and every spelling of its project.
+ */
+export interface ProjectIdentity {
+  /** The directory the path leads to with symlinks resolved, or null when it cannot be resolved. */
+  canonical: string | null;
+  isWorktree: boolean;
+  /** As `resolveProjectPathCandidates` returns them. */
+  candidates: string[];
 }
 
 const WORKTREE_IDENTITY_CACHE = new Map<string, { value: WorktreeIdentity; expiresAt: number }>();
-const PROJECT_PATH_CANDIDATES_CACHE = new Map<string, { value: string[]; expiresAt: number }>();
+const PROJECT_PATH_CANDIDATES_CACHE = new Map<string, { value: ProjectIdentity; expiresAt: number }>();
 const WORKTREE_IDENTITY_CACHE_TTL_MS = 30_000;
 
 /**
@@ -92,6 +106,15 @@ export function clearWorktreeIdentityCache(): void {
 function cacheWorktreeIdentity(key: string, value: WorktreeIdentity): WorktreeIdentity {
   WORKTREE_IDENTITY_CACHE.set(key, { value, expiresAt: Date.now() + WORKTREE_IDENTITY_CACHE_TTL_MS });
   return value;
+}
+
+/**
+ * When the worktree reading for `canonical` stops being remembered. An answer
+ * built from that reading is kept no longer than this, so the two caches cannot
+ * disagree about whether a directory is a worktree.
+ */
+function worktreeIdentityExpiry(canonical: string): number {
+  return WORKTREE_IDENTITY_CACHE.get(canonical)?.expiresAt ?? Date.now() + WORKTREE_IDENTITY_CACHE_TTL_MS;
 }
 
 /**
@@ -134,7 +157,7 @@ function resolveWorktreeIdentity(workspacePath: string): WorktreeIdentity {
   } catch {
     // Cannot even resolve the path (does not exist, unreadable, etc).
     // Fail closed: treat as its own project, not a worktree.
-    return { isWorktree: false, parentRoot: null, canonical: workspacePath };
+    return { isWorktree: false, parentRoot: null, canonical: workspacePath, unresolved: true };
   }
 
   const cached = WORKTREE_IDENTITY_CACHE.get(canonical);
@@ -244,8 +267,19 @@ export function resolveProjectPath(workspacePath: string): string {
  * just the canonical key, and an empty input yields no candidates at all.
  */
 export function resolveProjectPathCandidates(workspacePath: string): string[] {
+  return resolveProjectIdentity(workspacePath).candidates;
+}
+
+/**
+ * `resolveProjectPathCandidates` together with the directory those candidates
+ * were read from, taken in ONE resolution of the path. A caller that has to
+ * notice the path being re-pointed (workspaceIdentity.ts) compares `canonical`
+ * from the same answer it takes the candidates from; resolving the path a second
+ * time to check would leave a gap between the two reads.
+ */
+export function resolveProjectIdentity(workspacePath: string): ProjectIdentity {
   if (!workspacePath) {
-    return [];
+    return { canonical: null, isWorktree: false, candidates: [] };
   }
 
   const cached = PROJECT_PATH_CANDIDATES_CACHE.get(workspacePath);
@@ -273,11 +307,18 @@ export function resolveProjectPathCandidates(workspacePath: string): string[] {
     add(identity.canonical);
   }
 
+  const value: ProjectIdentity = {
+    canonical: identity.unresolved ? null : identity.canonical,
+    isWorktree: identity.isWorktree && !!identity.parentRoot,
+    candidates,
+  };
   PROJECT_PATH_CANDIDATES_CACHE.set(workspacePath, {
-    value: candidates,
-    expiresAt: Date.now() + WORKTREE_IDENTITY_CACHE_TTL_MS,
+    value,
+    expiresAt: identity.unresolved
+      ? Date.now() + WORKTREE_IDENTITY_CACHE_TTL_MS
+      : worktreeIdentityExpiry(identity.canonical),
   });
-  return candidates;
+  return value;
 }
 
 /**

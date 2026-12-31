@@ -17,6 +17,7 @@ vi.mock('../store', async (importOriginal) => ({
 import {
   resolveProjectPath,
   resolveProjectPathCandidates,
+  resolveProjectIdentity,
   isWorktreePath,
   clearWorktreeIdentityCache,
   findNearestAncestor,
@@ -234,6 +235,29 @@ describe('resolveProjectPathCandidates', () => {
     const missing = path.join(tmpRoot, 'does-not-exist');
     expect(resolveProjectPathCandidates(missing)).toEqual([missing]);
     expect(resolveProjectPathCandidates('')).toEqual([]);
+  });
+
+  // The candidates are remembered separately from the worktree reading they
+  // were built from. Remembered for a full period of their own, they kept
+  // naming a parent for up to a second period after the worktree was removed.
+  it('stops naming a parent as soon as isWorktreePath stops calling it a worktree', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const project = fs.realpathSync.native(fs.mkdtempSync(path.join(tmpRoot, 'project-')));
+      const worktree = path.join(path.dirname(project), 'wt');
+      createLinkedWorktree(project, worktree, 'wt');
+
+      expect(isWorktreePath(worktree)).toBe(true);
+      vi.setSystemTime(Date.now() + 29_000);
+      expect(resolveProjectIdentity(worktree)).toMatchObject({ isWorktree: true, candidates: [project] });
+
+      fs.rmSync(path.join(project, '.git', 'worktrees', 'wt'), { recursive: true });
+      vi.setSystemTime(Date.now() + 2_000);
+      expect(isWorktreePath(worktree)).toBe(false);
+      expect(resolveProjectIdentity(worktree)).toMatchObject({ isWorktree: false, candidates: [worktree] });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

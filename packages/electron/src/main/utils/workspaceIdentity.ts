@@ -11,7 +11,7 @@
  * children under a workspace no window was open on
  * (https://github.com/nimbalyst/nimbalyst/issues/1551, follow-up to #1433).
  *
- * Two rules keep this from becoming a way in:
+ * Three rules keep this from becoming a way in:
  *
  * - Equivalence is only ever read from the filesystem. Every candidate spelling
  *   comes from `resolveProjectPathCandidates`, which confirms with `realpath`
@@ -21,10 +21,17 @@
  * - Nothing is ever re-keyed. The match is resolved at comparison time and the
  *   *stored* spelling is what continues to be written, so persisted state keeps
  *   the identity it already has.
+ * - A path an agent acts under is settled once and then held. The filesystem
+ *   answers for whatever a path leads to *now*, and an agent can change that: it
+ *   can replace its own folder with a link to another project, or open a
+ *   connection under a link it made and re-point the link afterwards. So the
+ *   folder a token names is settled when the token is made, a connection's
+ *   spelling when the connection is accepted, and from then on the path keeps
+ *   meaning that directory. See `settleWorkspaceIdentity`.
  */
 
 import * as path from 'path';
-import { isWorktreePath, resolveProjectPath, resolveProjectPathCandidates } from './workspaceDetection';
+import { resolveProjectIdentity, resolveProjectPath, type ProjectIdentity } from './workspaceDetection';
 
 function normalize(workspacePath: string): string {
   const normalized = path.normalize(workspacePath);
@@ -32,6 +39,186 @@ function normalize(workspacePath: string): string {
     return normalized.slice(0, -1);
   }
   return normalized;
+}
+
+/**
+ * What each settled path named when it was settled, keyed by normalized path.
+ * Held in memory for the life of the process, like the tokens themselves.
+ */
+const SETTLED = new Map<string, ProjectIdentity>();
+const WARNED = new Set<string>();
+
+/**
+ * Spellings settled because a connection was opened under them. An agent chooses
+ * these, so they are bounded; past the bound a connection carries its token's
+ * own spelling instead. Token folders are not counted and are always settled.
+ */
+const MAX_CONNECTION_SPELLINGS = 2000;
+let connectionSpellings = 0;
+
+/**
+ * Hold `workspacePath` to the directory it leads to now. Called when a token is
+ * made for it, which is before the agent that receives the token has run. The
+ * first call for a path wins; a path that cannot be resolved is left alone.
+ *
+ * What this does not cover: a folder that was already replaced before its first
+ * token of this launch was made, which includes one replaced before a restart.
+ * That takes write access outside the agent's own folder.
+ */
+export function settleWorkspaceIdentity(workspacePath: string): void {
+  if (!workspacePath) {
+    return;
+  }
+  const key = normalize(workspacePath);
+  if (SETTLED.has(key)) {
+    return;
+  }
+  const identity = resolveProjectIdentity(workspacePath);
+  if (identity.canonical !== null) {
+    hold(key, identity);
+  }
+}
+
+/**
+ * Record what `key` names, and with it the parent project a worktree resolves
+ * to. Session tools run as that parent, by a path string that is read again
+ * later, so the parent has to be held at the moment the worktree was read: an
+ * agent can register its folder under a directory it made and then re-point
+ * that directory. The parent is written down from the worktree's own reading
+ * (a resolved path to a main repository, so it names itself), never resolved a
+ * second time, which would let it be re-pointed in between.
+ */
+function hold(key: string, identity: ProjectIdentity): void {
+  SETTLED.set(key, identity);
+  if (!identity.isWorktree) {
+    return;
+  }
+  const [parent, ...aliases] = identity.candidates;
+  if (!parent) {
+    return;
+  }
+  if (!SETTLED.has(parent)) {
+    SETTLED.set(parent, { canonical: parent, isWorktree: false, candidates: [parent] });
+  }
+  for (const alias of aliases) {
+    if (!SETTLED.has(alias)) {
+      SETTLED.set(alias, { canonical: parent, isWorktree: false, candidates: [alias, parent] });
+    }
+  }
+}
+
+/** Forget every settled path. Only for tests. */
+export function clearSettledWorkspaceIdentitiesForTest(): void {
+  SETTLED.clear();
+  WARNED.clear();
+  connectionSpellings = 0;
+}
+
+/**
+ * What a path names, for comparison. A path that was never settled is read from
+ * the filesystem as it is now. A settled one is read the same way while it still
+ * leads to the directory it was settled on, so a worktree registered or removed
+ * there is noticed; once it leads somewhere else it keeps the last answer it
+ * gave for the original directory.
+ *
+ * Held, not refused, so the agent's own project keeps answering to the path.
+ * The cost falls on a user who moves a project and leaves a link at the old
+ * path while the app is running: the old path keeps its old identity, and stops
+ * matching the project's new location, until restart.
+ */
+function identityOf(workspacePath: string): ProjectIdentity {
+  const live = resolveProjectIdentity(workspacePath);
+  const key = normalize(workspacePath);
+  const settled = SETTLED.get(key);
+  if (!settled) {
+    return live;
+  }
+  if (live.canonical !== settled.canonical) {
+    if (!WARNED.has(key)) {
+      WARNED.add(key);
+      // console, not the logger: the logger opens a settings store on import.
+      console.warn(
+        `[workspaceIdentity] ${key} no longer leads to the directory it did when its agent started ` +
+          `(${settled.canonical} -> ${live.canonical ?? 'unresolvable'}); keeping the original until restart`,
+      );
+    }
+    return settled;
+  }
+  hold(key, live);
+  return live;
+}
+
+/**
+ * `resolveProjectPathCandidates` for lookups that decide what an agent may do:
+ * a settled path answers for the directory it was settled on.
+ */
+export function heldProjectPathCandidates(workspacePath: string): string[] {
+  return workspacePath ? identityOf(workspacePath).candidates : [];
+}
+
+/**
+ * Decide the spelling a connection is keyed by. `claimedPath` is the one in its
+ * URL and `tokenPath` the folder its token names. Returns null when they are
+ * different projects.
+ *
+ * The URL's spelling is kept when it names the token's project, because windows
+ * and tool lookups are keyed by it, and it is settled in the same step from the
+ * same reading that matched, so re-pointing it later changes nothing.
+ */
+export function settleConnectionWorkspace(tokenPath: string, claimedPath: string): string | null {
+  const key = normalize(claimedPath);
+  if (key === normalize(tokenPath)) {
+    return claimedPath;
+  }
+  const claimed = identityOf(claimedPath);
+  const token = identityOf(tokenPath);
+  if (!claimed.candidates.some((candidate) => token.candidates.includes(candidate))) {
+    return null;
+  }
+  if (SETTLED.has(key)) {
+    return claimedPath;
+  }
+  if (claimed.canonical === null || connectionSpellings >= MAX_CONNECTION_SPELLINGS) {
+    // Nothing to hold it to, or no room: the token's own spelling is always safe.
+    return tokenPath;
+  }
+  hold(key, claimed);
+  connectionSpellings++;
+  return claimedPath;
+}
+
+/**
+ * Is `directory` really inside the project `projectPath` names? Decided on where
+ * the directory is, not on how it is spelled: a link inside a project can lead
+ * out of it, and the permission mode read for it would then be the target's.
+ */
+export function isDirectoryInsideWorkspace(directory: string, projectPath: string): boolean {
+  if (!path.isAbsolute(directory) || !projectPath) {
+    return false;
+  }
+  for (let dir = realLocation(path.normalize(directory)); ; dir = path.dirname(dir)) {
+    if (sameWorkspaceIdentity(dir, projectPath)) {
+      return true;
+    }
+    if (dir === path.dirname(dir)) {
+      return false;
+    }
+  }
+}
+
+/** `directory` with its symlinks resolved, as far up as it exists. */
+function realLocation(directory: string): string {
+  const missing: string[] = [];
+  for (let dir = directory; ; dir = path.dirname(dir)) {
+    const identity = resolveProjectIdentity(dir);
+    if (identity.canonical !== null) {
+      return path.join(identity.canonical, ...missing);
+    }
+    if (dir === path.dirname(dir)) {
+      return directory;
+    }
+    missing.unshift(path.basename(dir));
+  }
 }
 
 /**
@@ -49,13 +236,14 @@ export function resolveCallerWorkspaceId(rawWorkspacePath: string): string {
   if (!rawWorkspacePath) {
     return rawWorkspacePath;
   }
-  if (!isWorktreePath(rawWorkspacePath)) {
+  const identity = identityOf(rawWorkspacePath);
+  if (!identity.isWorktree) {
     return normalize(rawWorkspacePath);
   }
 
   // Candidate 0 is the realpath'd parent; a later candidate, when present, is
   // that same parent spelled through the symlink the caller came in by.
-  const candidates = resolveProjectPathCandidates(rawWorkspacePath);
+  const { candidates } = identity;
   return candidates[candidates.length - 1] ?? resolveProjectPath(rawWorkspacePath);
 }
 
@@ -78,8 +266,8 @@ export function sameWorkspaceIdentity(
 
   // Both sides are expanded, so the match still works after the caller's path
   // has been canonicalized and has only one spelling left of its own.
-  const storedCandidates = resolveProjectPathCandidates(storedPath);
-  const callerCandidates = resolveProjectPathCandidates(callerWorkspaceId);
+  const storedCandidates = identityOf(storedPath).candidates;
+  const callerCandidates = identityOf(callerWorkspaceId).candidates;
   return storedCandidates.some((candidate) => callerCandidates.includes(candidate));
 }
 

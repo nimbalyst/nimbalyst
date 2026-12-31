@@ -20,11 +20,11 @@ import { getDatabase } from '../database/initialize';
 import { createWorktreeStore } from './WorktreeStore';
 import {
   resolveProjectPath,
-  resolveProjectPathCandidates,
   isWorktreePath,
   findNearestAncestor,
   findProjectRoot,
 } from '../utils/workspaceDetection';
+import { heldProjectPathCandidates } from '../utils/workspaceIdentity';
 
 type PermissionMode = 'ask' | 'allow-all' | 'bypass-all';
 
@@ -84,7 +84,9 @@ export interface WorkspaceTrustState {
  * trust.
  */
 function findTrustedProjectPath(startPath: string): string | null {
-  for (const candidate of resolveProjectPathCandidates(startPath)) {
+  // Held candidates: a folder an agent was started in keeps answering for the
+  // project it named then, not for one the folder has since been pointed at.
+  for (const candidate of heldProjectPathCandidates(startPath)) {
     const boundary = findProjectRoot(candidate) ?? candidate;
     const trustedAncestor = findNearestAncestor(
       candidate,

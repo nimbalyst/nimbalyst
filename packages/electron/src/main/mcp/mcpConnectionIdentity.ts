@@ -3,9 +3,8 @@
  * says, with the URL only allowed to agree. See mcpAuth.ts for the principals.
  */
 
-import * as path from "path";
 import { AISessionsRepository } from "@nimbalyst/runtime/storage/repositories/AISessionsRepository";
-import { sameWorkspaceIdentity } from "../utils/workspaceIdentity";
+import { isDirectoryInsideWorkspace, sameWorkspaceIdentity, settleConnectionWorkspace } from "../utils/workspaceIdentity";
 import type { McpPrincipal } from "./mcpAuth";
 
 export type McpConnectionIdentity =
@@ -20,15 +19,15 @@ export async function identifyMcpConnection(
 ): Promise<McpConnectionIdentity> {
   if (principal.kind === "app") return { ok: true, workspacePath: claimed.workspacePath, sessionId: claimed.sessionId };
 
-  if (
-    claimed.workspacePath &&
-    principal.workspacePath &&
-    !sameWorkspaceIdentity(principal.workspacePath, claimed.workspacePath)
-  ) {
-    return refuse("This token belongs to a different project");
+  // Keep the URL's spelling: windows and tool lookups are keyed by it. It is
+  // settled as it is accepted, so a link re-pointed later does not move the
+  // connection to another project.
+  let workspacePath = claimed.workspacePath ?? (principal.workspacePath || undefined);
+  if (claimed.workspacePath && principal.workspacePath) {
+    const accepted = settleConnectionWorkspace(principal.workspacePath, claimed.workspacePath);
+    if (accepted === null) return refuse("This token belongs to a different project");
+    workspacePath = accepted;
   }
-  // Keep the URL's spelling: windows and tool lookups are keyed by it.
-  const workspacePath = claimed.workspacePath ?? (principal.workspacePath || undefined);
 
   if (principal.kind === "session") {
     if (claimed.sessionId && claimed.sessionId !== principal.sessionId) {
@@ -58,7 +57,7 @@ export async function identifyPermissionRequest(
   if (principal.kind === "app") return { sessionId: claimed.sessionId, cwd: claimed.cwd };
   // The directory picks the permission mode, so one outside the project falls
   // back to the project instead of borrowing that directory's trust.
-  const cwd = claimed.cwd && isInsideProject(claimed.cwd, principal.workspacePath)
+  const cwd = claimed.cwd && isDirectoryInsideWorkspace(claimed.cwd, principal.workspacePath)
     ? claimed.cwd
     : principal.workspacePath || claimed.cwd;
 
@@ -70,12 +69,4 @@ export async function identifyPermissionRequest(
   // still this session; only another known session is a mismatch.
   if (claimed.sessionId !== principal.sessionId && (await AISessionsRepository.get(claimed.sessionId))) return null;
   return { sessionId: principal.sessionId, cwd };
-}
-
-function isInsideProject(directory: string, project: string): boolean {
-  if (!path.isAbsolute(directory)) return false;
-  for (let dir = path.normalize(directory); ; dir = path.dirname(dir)) {
-    if (sameWorkspaceIdentity(dir, project)) return true;
-    if (dir === path.dirname(dir)) return false;
-  }
 }

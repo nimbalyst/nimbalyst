@@ -18,12 +18,17 @@
  * calling without taking the caller's word for it. Nothing is stored, and every
  * token stops working at restart, when the launch token changes.
  *
+ * A token names its project by path, and the agent holding it can change what
+ * that path leads to. So making a token also settles the directory its path
+ * names (workspaceIdentity.ts), and later checks hold the path to it.
+ *
  * This identifies an agent acting through its tools. It does not contain one
  * with unrestricted shell access, which runs as the user and can read the launch
  * token from the CLI's endpoint descriptor.
  */
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { IncomingMessage } from "http";
+import { settleWorkspaceIdentity } from "../utils/workspaceIdentity";
 
 let mcpAuthToken: string | null = null;
 
@@ -80,6 +85,8 @@ function sign(launchToken: string, payload: string): string {
 export function mintMcpToken(scope: McpTokenScope): string | null {
   const { sessionId, workspacePath = "", sharedRegistration } = scope;
   if (!mcpAuthToken || (!sessionId && !workspacePath)) return null;
+  // Before the agent that gets this token has run, so before it can re-point the path.
+  settleWorkspaceIdentity(workspacePath);
   const principal: McpPrincipal =
     sessionId && !sharedRegistration
       ? { kind: "session", sessionId, workspacePath }
