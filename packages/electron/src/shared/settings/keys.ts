@@ -88,7 +88,7 @@ function setting<S extends z.ZodTypeAny>(
  *   - ai.provider.<id>  -- per-provider config (enabled, models, baseUrl, ...)
  *   - ai.apiKey.<name>  -- per-provider API key (string, may be empty)
  *   - ai.defaultProvider, ai.showToolCalls, ai.chatShowToolCalls, ai.aiDebugLogging,
- *     ai.showPromptAdditions, ai.customClaudeCodePath, ai.autoCommitEnabled,
+ *     ai.showPromptAdditions, ai.customClaudeCodePath, ai.custom<Agent>Path, ai.autoCommitEnabled,
  *     ai.showMcpSessionStatus, ai.trackerAutomation, ai.diffPeekSize
  */
 export const SETTINGS_REGISTRY = {
@@ -251,6 +251,36 @@ export const SETTINGS_REGISTRY = {
   'ai.customClaudeCodePath': setting(
     z.string(),
     { store: 'ai-settings', path: 'customClaudeCodePath' },
+    '',
+  ),
+  'ai.customCodexPath': setting(
+    z.string(),
+    { store: 'ai-settings', path: 'customCodexPath' },
+    '',
+  ),
+  'ai.customOpenCodePath': setting(
+    z.string(),
+    { store: 'ai-settings', path: 'customOpenCodePath' },
+    '',
+  ),
+  'ai.customCopilotPath': setting(
+    z.string(),
+    { store: 'ai-settings', path: 'customCopilotPath' },
+    '',
+  ),
+  'ai.customGrokPath': setting(
+    z.string(),
+    { store: 'ai-settings', path: 'customGrokPath' },
+    '',
+  ),
+  'ai.customCursorPath': setting(
+    z.string(),
+    { store: 'ai-settings', path: 'customCursorPath' },
+    '',
+  ),
+  'ai.customAntigravityPath': setting(
+    z.string(),
+    { store: 'ai-settings', path: 'customAntigravityPath' },
     '',
   ),
   'ai.autoCommitEnabled': setting(

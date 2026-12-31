@@ -16,6 +16,7 @@
  * - Custom Nimbalyst plugin integration for file edit tracking
  */
 
+import { getCustomCliPath } from '../customCliPath';
 import { ChildProcess, execFile, spawn } from 'child_process';
 import { promises as fs } from 'fs';
 import type { Command } from '@opencode-ai/sdk';
@@ -316,7 +317,7 @@ export class OpenCodeServerManager {
     this.v2Password = null;
     this.stdoutText = '';
 
-    this.serverProcess = spawn('opencode', [
+    this.serverProcess = spawn(getCustomCliPath('opencode') ?? 'opencode', [
       'serve',
       '--port', String(this.port),
       '--hostname', '127.0.0.1',
@@ -436,7 +437,7 @@ export class OpenCodeServerManager {
     // mockable in tests.
     return new Promise((resolve) => {
       execFile(
-        'opencode',
+        getCustomCliPath('opencode') ?? 'opencode',
         ['--version'],
         { cwd: this.workspacePath || undefined, env, timeout: CLI_VERSION_PROBE_TIMEOUT_MS, windowsHide: true },
         (error, stdout) => resolve(error ? null : String(stdout).trim() || null),

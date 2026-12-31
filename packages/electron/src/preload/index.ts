@@ -668,10 +668,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // CLI management
   cliCheckInstallation: (tool: string) => ipcRenderer.invoke('cli:checkInstallation', tool),
-  cliGetInstallStrategy: (tool: string) => ipcRenderer.invoke('cli:getInstallStrategy', tool),
-  cliInstall: (tool: string, options: any) => ipcRenderer.invoke('cli:install', tool, options),
-  cliUninstall: (tool: string) => ipcRenderer.invoke('cli:uninstall', tool),
-  cliUpgrade: (tool: string) => ipcRenderer.invoke('cli:upgrade', tool),
+  cliInstall: (tool: string) => ipcRenderer.invoke('cli:install', tool),
   cliCheckNpmAvailable: () => ipcRenderer.invoke('cli:checkNpmAvailable'),
   cliInstallNodeJs: () => ipcRenderer.invoke('cli:installNodeJs'),
 

@@ -10,9 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- The settings of every agent show what runs it. One dialog switches between the built-in agent, its CLI and any other executable, and installs the CLI if needed.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
+- All agent settings pages have the same layout: the enable switch comes first, and the other settings show only while the agent is on and installed.
 
 ### Fixed
 <!-- Bug fixes go here -->

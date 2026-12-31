@@ -1,3 +1,4 @@
+import { getCustomCliPath } from '@nimbalyst/runtime/ai/server/customCliPath';
 import { createHash } from 'crypto';
 import { promises as fs } from 'fs';
 import * as fsSync from 'fs';
@@ -27,7 +28,7 @@ export async function createOpenCodeModelCatalogCacheKey(
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
   const homedir = options.homedir ?? os.homedir();
-  const binaryPath = resolveOpenCodeExecutable(options.enhancedPath, platform);
+  const binaryPath = getCustomCliPath('opencode') ?? resolveOpenCodeExecutable(options.enhancedPath, platform);
   const authPath = path.join(
     options.xdgDataHome || path.join(homedir, '.local', 'share'),
     'opencode',

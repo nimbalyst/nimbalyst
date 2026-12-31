@@ -16,6 +16,7 @@ import {
 } from '../components/Feedback';
 import { ApiKeyDialog } from '../components/ApiKeyDialog';
 import { ShareDialog } from '../components/ShareDialog/ShareDialog';
+import { InstallAgentDialog, type InstallAgentDialogData } from '../components/AgentReadiness/InstallAgentDialog';
 import { DIALOG_IDS } from './registry';
 
 // Type definitions for dialog data
@@ -162,6 +163,13 @@ export function registerSimpleDialogs() {
     component:
       FeedbackIntakeWrapper as DialogConfig<FeedbackIntakeData>['component'],
     priority: 150,
+  });
+
+  registerDialog<InstallAgentDialogData>({
+    id: DIALOG_IDS.INSTALL_AGENT,
+    group: 'settings',
+    component: InstallAgentDialog,
+    priority: 200,
   });
 
   registerDialog<ApiKeyDialogData>({

@@ -16,6 +16,7 @@ import { execFile, type spawn } from 'node:child_process';
 import { agyModelForDesktopId, isAntigravityCliModel } from '../agentCapabilities';
 import { parseAgyLoginStatus, parseAgyUsageJson, type AgyLoginStatus, type AgyUsageSnapshot } from './geminiAntigravity/agyUsage';
 import type { ProviderSessionData } from './ProviderSessionManager';
+import { getCustomCliPath } from '../customCliPath';
 import { listAgyModels, resolveAgyBinaryPath } from './geminiAntigravity/agyModels';
 import { BaseAgentProvider } from './BaseAgentProvider';
 import { CodexACPProtocol, type ACPAvailableCommand, type ACPToolPermissionRequest } from '../protocols/CodexACPProtocol';
@@ -254,7 +255,7 @@ export class GeminiCodingAgentProvider extends BaseAgentProvider {
   }
 
   static cliPath() {
-    return resolveAgyBinaryPath({ enhancedPath: this.loadPath?.() });
+    return getCustomCliPath('antigravity-gemini-agent') ?? resolveAgyBinaryPath({ enhancedPath: this.loadPath?.() });
   }
 
   private static childEnvironment() {

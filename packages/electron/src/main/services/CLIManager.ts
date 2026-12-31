@@ -1,4 +1,4 @@
-import { spawn, ChildProcess, exec, execSync } from 'child_process';
+import { exec, execSync, spawn } from 'child_process';
 import { BrowserWindow } from 'electron';
 import { openExternalInBackground } from '../utils/systemShell';
 import { safeHandle } from '../utils/ipcRegistry';
@@ -6,14 +6,13 @@ import * as fs from 'fs/promises';
 import * as fsSync from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { promisify } from 'util';
 import { createGit } from './gitClient';
 import {AnalyticsService} from "./analytics/AnalyticsService.ts";
 import { getAppSetting } from '../utils/store';
 import { findExecutableInWindowsPath, refreshWindowsRegistryPath } from './WindowsPathResolver';
 import { getEnhancedPath } from './shellEnvironment';
-
-const execAsync = promisify(exec);
+import type { CliAgentId } from '@nimbalyst/runtime/ai/server/customCliPath';
+import { cliAgent, cliInstallCommand } from '../../shared/cliAgents';
 
 function findExecutableInPathEntries(
   executableNames: string[],
@@ -39,10 +38,7 @@ function findExecutableInPathEntries(
 interface InstallationStatus {
   installed: boolean;
   version?: string;
-  updateAvailable?: boolean;
   path?: string;
-  latestVersion?: string;
-  claudeDesktopVersion?: string; // Version installed by Claude Desktop (if any)
 }
 
 interface NodeInstallProgress {
@@ -51,110 +47,10 @@ interface NodeInstallProgress {
   log?: string;
 }
 
-interface InstallOptions {
-  localInstall?: boolean;
-}
-
-type CLITool =
-  | 'claude-code'
-  | 'openai-codex'
-  | 'opencode'
-  | 'copilot-cli'
-  | 'grok-build'
-  | 'cursor-agent'
-  | 'antigravity-gemini-agent';
-
-/**
- * How a CLI gets onto the machine.
- *
- * `'npm'` tools are ones Nimbalyst installs, upgrades and uninstalls itself.
- * `'script'` tools ship only as a vendor install script; Nimbalyst does not
- * pipe a remote script to a shell, so the strategy is display-only — the
- * settings panel shows `command` and links `docsUrl`, and install/upgrade/
- * uninstall refuse. Detection is deliberately independent of all this: a tool
- * we cannot install is still a tool we must find.
- */
-type CLIInstallStrategy =
-  | { kind: 'npm'; package: string }
-  | {
-      kind: 'script';
-      command: string;
-      docsUrl: string;
-      /** Replaces `command` on Windows, where the vendor ships a PowerShell script. */
-      windowsCommand?: string;
-    };
-
-/** The strategy as the current platform sees it: `command` is the one to run here. */
-export function resolveInstallStrategy(
-  strategy: CLIInstallStrategy | undefined,
-  platform: NodeJS.Platform = process.platform
-): CLIInstallStrategy | null {
-  if (!strategy) return null;
-  if (strategy.kind !== 'script') return strategy;
-  const { windowsCommand, ...rest } = strategy;
-  return platform === 'win32' && windowsCommand ? { ...rest, command: windowsCommand } : rest;
-}
-
-const CLI_INSTALL_STRATEGIES: Record<CLITool, CLIInstallStrategy> = {
-  'claude-code': { kind: 'npm', package: '@anthropic-ai/claude-agent-sdk' },  // renamed from claude-code
-  'openai-codex': { kind: 'npm', package: '@openai/codex' },
-  'opencode': { kind: 'npm', package: 'opencode-ai' },      // npm: opencode-ai, binary: opencode
-  'copilot-cli': { kind: 'npm', package: '@github/copilot' },  // npm: @github/copilot, binary: copilot
-  'grok-build': {
-    kind: 'script',
-    command: 'curl -fsSL https://x.ai/cli/install.sh | bash',
-    docsUrl: 'https://docs.x.ai/build/cli/headless-scripting',
-  },
-  'cursor-agent': {
-    kind: 'script',
-    command: 'curl -fsSL https://cursor.com/install | bash',
-    docsUrl: 'https://cursor.com/docs/cli/using',
-  },
-  // Google's Antigravity CLI Quickstart (CLI tab).
-  'antigravity-gemini-agent': {
-    kind: 'script',
-    command: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
-    windowsCommand: 'irm https://antigravity.google/cli/install.ps1 | iex',
-    docsUrl: 'https://antigravity.google/docs/getting-started?tab=cli',
-  },
-};
-
-function npmPackageFor(tool: CLITool): string {
-  const strategy = CLI_INSTALL_STRATEGIES[tool];
-  if (strategy.kind !== 'npm') {
-    throw new Error(
-      `${tool} is not an npm package. Install it with: ${strategy.command}`
-    );
-  }
-  return strategy.package;
-}
-
-const CLI_COMMANDS: Record<CLITool, string> = {
-  'claude-code': 'claude',        // The actual command once installed
-  'openai-codex': 'codex',
-  'opencode': 'opencode',
-  'copilot-cli': 'copilot',
-  'grok-build': 'grok',
-  'cursor-agent': 'cursor-agent',  // NOT `agent`: both vendors symlink that name
-  'antigravity-gemini-agent': 'agy',
-};
-
-/**
- * Where a script-installed CLI lands, beyond whatever is on the enhanced PATH.
- *
- * GUI-launched Electron does not inherit a login shell, so `~/.local/bin` and
- * friends are frequently absent from PATH even when the tool is installed and
- * working in the user's terminal. Probing the known locations directly is what
- * makes detection independent of install.
- */
-const CLI_EXTRA_INSTALL_LOCATIONS: Partial<Record<CLITool, readonly string[]>> = {
-  'grok-build': ['.grok/bin/grok', '.local/bin/grok'],
-  'cursor-agent': ['.local/bin/cursor-agent'],
-  'antigravity-gemini-agent': ['.local/bin/agy', '.agy/bin/agy', 'AppData/Local/agy/bin/agy.exe'],
-};
+type CLITool = CliAgentId;
 
 export class CLIManager {
-  private installingTools = new Map<CLITool, ChildProcess>();
+  private installingTools = new Set<CLITool>();
   private npmAvailable: boolean | null = null;
 
   constructor() {
@@ -162,26 +58,12 @@ export class CLIManager {
   }
 
   private setupIPCHandlers() {
-    safeHandle('cli:checkInstallation', async (_event, tool: CLITool) => {
-      return this.checkInstallation(tool);
+    safeHandle('cli:checkInstallation', async (_event, tool: CLITool, customPath?: string) => {
+      return this.checkInstallation(tool, customPath);
     });
 
-    // Lets a settings panel render the vendor's install command for a tool
-    // Nimbalyst cannot install itself, instead of offering a button that fails.
-    safeHandle('cli:getInstallStrategy', async (_event, tool: CLITool) => {
-      return resolveInstallStrategy(CLI_INSTALL_STRATEGIES[tool]);
-    });
-
-    safeHandle('cli:install', async (_event, tool: CLITool, options: InstallOptions) => {
-      return this.install(tool, options);
-    });
-
-    safeHandle('cli:uninstall', async (_event, tool: CLITool) => {
-      return this.uninstall(tool);
-    });
-
-    safeHandle('cli:upgrade', async (_event, tool: CLITool) => {
-      return this.upgrade(tool);
+    safeHandle('cli:install', async (_event, tool: CLITool) => {
+      return this.install(tool);
     });
 
     safeHandle('cli:checkNpmAvailable', async () => {
@@ -322,564 +204,105 @@ export class CLIManager {
     }
   }
 
-  private getCodexExecutableCandidates(enhancedPath: string): string[] {
-    const candidates = new Set<string>();
-    const addCandidate = (candidate: string | undefined) => {
-      if (!candidate) return;
-      candidates.add(candidate);
-    };
-
-    if (process.platform === 'win32') {
-      addCandidate(path.join(process.env.APPDATA || '', 'npm', 'codex.cmd'));
-      addCandidate(path.join(os.homedir(), 'AppData', 'Roaming', 'npm', 'codex.cmd'));
-      addCandidate(path.join(os.homedir(), '.openai', 'codex', 'bin', 'codex.exe'));
-      addCandidate(path.join(os.homedir(), '.openai', 'codex', 'bin', 'codex.cmd'));
-      addCandidate(findExecutableInWindowsPath(['codex.cmd', 'codex.exe'], enhancedPath) || undefined);
-      addCandidate('codex');
-      return Array.from(candidates);
-    }
-
-    addCandidate(path.join(os.homedir(), '.openai', 'codex', 'bin', 'codex'));
-    addCandidate(path.join(os.homedir(), '.local', 'bin', 'codex'));
-    addCandidate(path.join(os.homedir(), '.npm-global', 'bin', 'codex'));
-    addCandidate('/usr/local/bin/codex');
-    addCandidate('/opt/homebrew/bin/codex');
-    addCandidate(findExecutableInPathEntries(['codex'], enhancedPath));
-    addCandidate('codex');
-    return Array.from(candidates);
-  }
-
-  /**
-   * Candidates for a CLI that Nimbalyst does not install: the enhanced PATH
-   * first, then the vendor's known install locations, then the bare command as
-   * a last resort (shell resolution may still find it).
-   */
-  private getScriptInstalledExecutableCandidates(
-    tool: CLITool,
-    enhancedPath: string
-  ): string[] {
-    const command = CLI_COMMANDS[tool];
-    const candidates = new Set<string>();
-
-    const fromPath = process.platform === 'win32'
-      ? findExecutableInWindowsPath([`${command}.cmd`, `${command}.exe`], enhancedPath) || undefined
+  /** The enhanced PATH first, then the known install locations. */
+  private findExecutables(tool: CLITool, enhancedPath: string): string[] {
+    const { command, locations } = cliAgent(tool).cli;
+    const isWindows = process.platform === 'win32';
+    const fromPath = isWindows
+      ? findExecutableInWindowsPath([`${command}.cmd`, `${command}.exe`], enhancedPath)
       : findExecutableInPathEntries([command], enhancedPath);
-    if (fromPath) candidates.add(fromPath);
-
-    for (const relativePath of CLI_EXTRA_INSTALL_LOCATIONS[tool] ?? []) {
-      const absolute = path.join(os.homedir(), ...relativePath.split('/'));
-      if (fsSync.existsSync(absolute)) candidates.add(absolute);
-    }
-
-    candidates.add(command);
-    return Array.from(candidates);
+    const known = locations
+      .map((relative) => path.join(os.homedir(), ...relative.split('/')))
+      .flatMap((file) => (isWindows && !path.extname(file) ? [`${file}.exe`, `${file}.cmd`] : [file]))
+      .filter((file) => fsSync.existsSync(file));
+    return [...new Set([...(fromPath ? [fromPath] : []), ...known])];
   }
 
-  private async checkVersionedExecutableInstallation(
-    tool: CLITool,
-    executableCandidates: string[],
-    enhancedPath: string
-  ): Promise<InstallationStatus> {
-    for (const executablePath of executableCandidates) {
-      try {
-        const status = await new Promise<InstallationStatus>((resolve) => {
-          const checkProcess = executablePath === CLI_COMMANDS[tool]
-            ? spawn(executablePath, ['--version'], {
-                shell: true,
-                env: { ...process.env, PATH: enhancedPath },
-                stdio: ['ignore', 'pipe', 'pipe'],
-              })
-            : spawn(executablePath, ['--version'], {
-                shell: false,
-                env: { ...process.env, PATH: enhancedPath },
-                stdio: ['ignore', 'pipe', 'pipe'],
-              });
-
-          let output = '';
-          let errorOutput = '';
-          let settled = false;
-          const finish = async (result: InstallationStatus) => {
-            if (settled) return;
-            settled = true;
-            resolve(result);
-          };
-
-          checkProcess.stdout?.on('data', (data) => {
-            output += data.toString();
-          });
-
-          checkProcess.stderr?.on('data', (data) => {
-            errorOutput += data.toString();
-          });
-
-          checkProcess.on('close', async (code) => {
-            const combinedOutput = `${output}\n${errorOutput}`.trim();
-            if (code === 0 && combinedOutput) {
-              const versionMatch = combinedOutput.match(/(\d+\.\d+\.\d+)/);
-              const currentVersion = versionMatch ? versionMatch[1] : 'unknown';
-              const latestVersion = await this.getLatestVersion(tool);
-              const updateAvailable = !!(
-                latestVersion &&
-                currentVersion !== 'unknown' &&
-                this.isNewerVersion(latestVersion, currentVersion)
-              );
-
-              await finish({
-                installed: true,
-                version: currentVersion,
-                updateAvailable,
-                path: executablePath,
-                latestVersion: updateAvailable ? latestVersion : undefined,
-              });
-              return;
-            }
-
-            await finish({ installed: false });
-          });
-
-          checkProcess.on('error', async () => {
-            await finish({ installed: false });
-          });
-
-          setTimeout(() => {
-            checkProcess.kill();
-            void finish({ installed: false });
-          }, 5000);
-        });
-
-        if (status.installed) {
-          return status;
-        }
-      } catch {
-        // Continue checking other candidates
-      }
-    }
-
-    return { installed: false };
+  /** The version a CLI reports, or undefined when it does not run. */
+  private readVersion(executablePath: string, enhancedPath: string): Promise<string | undefined> {
+    return new Promise((resolve) => {
+      // Windows runs a `.cmd` file only through a shell.
+      const shell = /\.(cmd|bat)$/i.test(executablePath);
+      const child = spawn(shell ? `"${executablePath}"` : executablePath, ['--version'], {
+        shell,
+        env: { ...process.env, PATH: enhancedPath },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let output = '';
+      const collect = (data: Buffer | string) => { output += data.toString(); };
+      child.stdout?.on('data', collect);
+      child.stderr?.on('data', collect);
+      const timer = setTimeout(() => {
+        child.kill();
+        resolve(undefined);
+      }, 5000);
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        resolve(code === 0 && output.trim() ? output.match(/\d+\.\d+\.\d+/)?.[0] ?? 'unknown' : undefined);
+      });
+      child.on('error', () => {
+        clearTimeout(timer);
+        resolve(undefined);
+      });
+    });
   }
 
-  async checkInstallation(tool: CLITool): Promise<InstallationStatus> {
-    const command = CLI_COMMANDS[tool];
-
-    // Special handling for claude - check common installation paths
-    if (tool === 'claude-code') {
-      // Get global npm root dynamically
-      let globalNpmRoot: string | null = null;
-      try {
-          globalNpmRoot = execSync('npm root -g', { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
-      } catch (error) {
-        // Ignore error, will use fallback paths
-      }
-
-      // Check ONLY global npm locations that we manage
-      // Don't check Claude Desktop's location - let user manage their own installation
-      const claudePackagePaths = [
-        // Dynamic global npm path (where we install it)
-        ...(globalNpmRoot ? [path.join(globalNpmRoot, '@anthropic-ai', 'claude-agent-sdk')] : []),
-        // Other common global locations
-        path.join(os.homedir(), '.npm-global', 'lib', 'node_modules', '@anthropic-ai', 'claude-agent-sdk'),
-        path.join(os.homedir(), '.config', 'yarn', 'global', 'node_modules', '@anthropic-ai', 'claude-agent-sdk')
-      ];
-
-      // Also check if Claude Desktop has it installed (for display purposes)
-      const claudeDesktopPath = path.join(os.homedir(), '.claude', 'local', 'node_modules', '@anthropic-ai', 'claude-agent-sdk');
-      let claudeDesktopVersion: string | null = null;
-      try {
-        const packageJsonPath = path.join(claudeDesktopPath, 'package.json');
-        await fs.access(packageJsonPath, fs.constants.R_OK);
-        const packageJson = JSON.parse(await fs.readFile(packageJsonPath, 'utf-8'));
-        claudeDesktopVersion = packageJson.version;
-      } catch (e) {
-        // Claude Desktop version not found
-      }
-
-      // Check our managed global installations
-      for (const claudePackagePath of claudePackagePaths) {
-        try {
-          // Check if the package exists by looking for package.json
-          const packageJsonPath = path.join(claudePackagePath, 'package.json');
-          await fs.access(packageJsonPath, fs.constants.R_OK);
-
-          // Read the package.json to get version
-          const packageJson = JSON.parse(await fs.readFile(packageJsonPath, 'utf-8'));
-          const currentVersion = packageJson.version || 'unknown';
-
-          // Check for latest version
-          const latestVersion = await this.getLatestVersion(tool);
-          const updateAvailable = !!(latestVersion && currentVersion !== 'unknown' &&
-                                this.isNewerVersion(latestVersion, currentVersion));
-
-          return {
-            installed: true,
-            version: currentVersion,
-            updateAvailable,
-            path: claudePackagePath,
-            latestVersion: updateAvailable ? latestVersion : undefined,
-            claudeDesktopVersion: claudeDesktopVersion ?? undefined // Include this for UI display
-          };
-        } catch (e) {
-          // Continue checking other paths
-        }
-      }
-
-      // If not found in global, return not installed (even if Claude Desktop has it)
-      return {
-        installed: false,
-        claudeDesktopVersion: claudeDesktopVersion ?? undefined // Include this for UI display
-      };
-    }
-
+  /** Finds a CLI that runs: the one at `customPath` if given, else the first one installed. */
+  async checkInstallation(tool: CLITool, customPath?: string): Promise<InstallationStatus> {
     // An external installer may just have changed PATH. Wait for the shared,
     // rate-limited registry read before probing executable locations.
     if (process.platform === 'win32') await refreshWindowsRegistryPath('cli-check');
 
-    // Special handling for openai-codex - check common installation paths
-    if (tool === 'openai-codex') {
-      return this.checkVersionedExecutableInstallation(
-        tool,
-        this.getCodexExecutableCandidates(this.getEnhancedPath()),
-        this.getEnhancedPath()
-      );
+    const enhancedPath = this.getEnhancedPath();
+    for (const executablePath of customPath ? [customPath] : this.findExecutables(tool, enhancedPath)) {
+      const version = await this.readVersion(executablePath, enhancedPath).catch(() => undefined);
+      if (version) return { installed: true, version, path: executablePath };
     }
-
-    // Script-installed tools: probe known locations directly, because a
-    // GUI-launched Electron often has no `~/.local/bin` on PATH.
-    if (CLI_INSTALL_STRATEGIES[tool].kind === 'script') {
-      return this.checkVersionedExecutableInstallation(
-        tool,
-        this.getScriptInstalledExecutableCandidates(tool, this.getEnhancedPath()),
-        this.getEnhancedPath()
-      );
-    }
-
-    // Default check for other tools
-    return new Promise((resolve) => {
-      const checkProcess = spawn(command, ['--version'], {
-        shell: true,
-        env: { ...process.env, PATH: this.getEnhancedPath() },
-        stdio: ['ignore', 'pipe', 'pipe']
-      });
-
-      let output = '';
-      let errorOutput = '';
-
-      checkProcess.stdout?.on('data', (data) => {
-        output += data.toString();
-      });
-
-      checkProcess.stderr?.on('data', (data) => {
-        errorOutput += data.toString();
-      });
-
-      checkProcess.on('close', (code) => {
-        if (code === 0 && output) {
-          // Extract version from output
-          const versionMatch = output.match(/(\d+\.\d+\.\d+)/);
-          resolve({
-            installed: true,
-            version: versionMatch ? versionMatch[1] : 'unknown',
-            updateAvailable: false,  // Would need to check npm registry
-            path: 'global'
-          });
-        } else {
-          resolve({ installed: false });
-        }
-      });
-
-      checkProcess.on('error', () => {
-        resolve({ installed: false });
-      });
-
-      // Timeout after 5 seconds
-      setTimeout(() => {
-        checkProcess.kill();
-        resolve({ installed: false });
-      }, 5000);
-    });
+    return { installed: false };
   }
 
-  async install(tool: CLITool, options: InstallOptions = {}): Promise<void> {
-    // First check if npm is available
+  async install(tool: CLITool): Promise<InstallationStatus> {
+    const { command, install } = cliAgent(tool).cli;
+    if (install.kind !== 'npm') {
+      throw new Error(`${tool} is not an npm package. Install it with: ${cliInstallCommand(tool)}`);
+    }
     const npmCheck = await this.checkNpmAvailable();
-    if (!npmCheck.available) {
-      throw new Error(npmCheck.error || 'npm is not available');
-    }
+    if (!npmCheck.available) throw new Error(npmCheck.error);
+    if (this.installingTools.has(tool)) throw new Error(`${tool} is already being installed`);
 
-    const packageName = npmPackageFor(tool);
-    const isLocal = options.localInstall;
-
-    // Check if already installing
-    if (this.installingTools.has(tool)) {
-      throw new Error(`${tool} is already being installed`);
-    }
-
-    // Check if we're using Homebrew's npm and need to configure prefix
+    this.installingTools.add(tool);
     try {
-      const npmPath = execSync('which npm', { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
-      const npmPrefix = execSync('npm config get prefix', { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
-
-      console.log('[CLIManager] npm path:', npmPath);
-      console.log('[CLIManager] npm prefix:', npmPrefix);
-
-      if (npmPath.includes('/opt/homebrew') || npmPrefix.includes('/opt/homebrew')) {
-        console.log('[CLIManager] Detected Homebrew npm, configuring user-local prefix...');
-
-        // Set up user-local npm prefix
-        const userNpmPrefix = path.join(os.homedir(), '.npm-global');
-
-        // Create the directory if it doesn't exist
-        try {
-          await fs.mkdir(userNpmPrefix, { recursive: true });
-          await fs.mkdir(path.join(userNpmPrefix, 'bin'), { recursive: true });
-        } catch (e) {
-          // Directory might already exist
-        }
-
-        // Configure npm to use this prefix
-        execSync(`npm config set prefix '${userNpmPrefix}'`, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
-        console.log('[CLIManager] Set npm prefix to:', userNpmPrefix);
-
-        this.sendProgressToRenderer(tool, {
-          percent: 5,
-          status: 'Configured npm for user-local installation',
-          log: `npm prefix set to ${userNpmPrefix}`
-        });
-
-        // Add to PATH reminder
-        this.sendProgressToRenderer(tool, {
-          percent: 8,
-          status: 'Important: Add to your PATH',
-          log: `Add this to your ~/.zshrc or ~/.bash_profile:\nexport PATH="${userNpmPrefix}/bin:$PATH"`
-        });
+      // Homebrew's global directory is not reliably writable, so its npm installs into the home directory.
+      if ((await this.npm('config get prefix')).includes('/opt/homebrew')) {
+        const userPrefix = path.join(os.homedir(), '.npm-global');
+        await fs.mkdir(path.join(userPrefix, 'bin'), { recursive: true });
+        await this.npm(`config set prefix "${userPrefix}"`);
       }
-    } catch (e) {
-      console.log('[CLIManager] Could not check npm configuration:', e);
+      await this.npm(`install -g ${install.package}`);
+    } finally {
+      this.installingTools.delete(tool);
     }
-
-    // Use execSync with a completely clean environment to avoid workspace detection
-    return new Promise((resolve, reject) => {
-      try {
-  
-        // Build the npm command - if we're using Homebrew npm with user prefix, it's still -g
-        const npmCommand = `npm install -g ${packageName}`;
-
-        // Send initial progress
-        this.sendProgressToRenderer(tool, {
-          percent: 10,
-          status: 'Starting installation...',
-          log: npmCommand
-        });
-
-        // Execute npm install from the user's home directory
-        this.sendProgressToRenderer(tool, {
-          percent: 30,
-          status: 'Installing package globally...',
-          log: 'This may take a few moments...'
-        });
-
-        const output = execSync(npmCommand, {
-          encoding: 'utf8',
-          cwd: os.homedir(), // Run from home directory
-          env: this.npmEnv(),
-          stdio: ['pipe', 'pipe', 'pipe'] // Capture all output
-        });
-
-        console.log('[CLIManager] Install output:', output);
-
-        this.sendProgressToRenderer(tool, {
-          percent: 70,
-          status: 'Installation successful',
-          log: output.trim()
-        });
-
-        // Verify installation
-        this.sendProgressToRenderer(tool, {
-          percent: 90,
-          status: 'Verifying installation...',
-          log: 'Checking installed version...'
-        });
-
-        this.checkInstallation(tool).then((status) => {
-          if (status.installed) {
-            this.sendProgressToRenderer(tool, {
-              percent: 100,
-              status: 'Installation complete!',
-              log: `${tool} v${status.version} installed successfully`
-            });
-            resolve();
-          } else {
-            reject(new Error('Installation verification failed'));
-          }
-        }).catch(reject);
-
-      } catch (error: any) {
-        console.error('[CLIManager] Install error:', error);
-        this.sendProgressToRenderer(tool, {
-          percent: 0,
-          status: 'Installation failed',
-          log: error.message || 'Unknown error occurred'
-        });
-        reject(error);
-      }
-    });
+    const status = await this.checkInstallation(tool);
+    if (!status.installed) {
+      throw new Error(`npm finished, but Nimbalyst cannot find "${command}" on this computer. If you know where it is, choose "Another executable".`);
+    }
+    return status;
   }
 
-  async uninstall(tool: CLITool): Promise<void> {
-    // First check if npm is available
-    const npmCheck = await this.checkNpmAvailable();
-    if (!npmCheck.available) {
-      throw new Error(npmCheck.error || 'npm is not available');
-    }
-
-    const packageName = npmPackageFor(tool);
-
-    return new Promise((resolve, reject) => {
-      try {
-  
-        // Build the npm command
-        const npmCommand = `npm uninstall -g ${packageName}`;
-
-        console.log(`[CLIManager] Uninstalling ${packageName}...`);
-        console.log(`[CLIManager] Working directory: ${os.homedir()}`);
-        console.log(`[CLIManager] Command: ${npmCommand}`);
-
-        // Execute npm uninstall from the user's home directory
-        // Use inherit for stderr to see errors immediately
-        const output = execSync(npmCommand, {
-          encoding: 'utf8',
-          cwd: os.homedir(), // Run from home directory
-          env: this.npmEnv(),
-          stdio: ['pipe', 'pipe', 'pipe']
-        });
-
-        console.log('[CLIManager] Uninstall output:', output || '(no output)');
-
-        // Check if package was actually removed
-        if (output.includes('removed') || output.includes('uninstalled')) {
-          console.log('[CLIManager] Package successfully uninstalled');
-        } else if (output.includes('up to date')) {
-          console.log('[CLIManager] Package was not installed or already removed');
-        }
-
-        resolve();
-
-      } catch (error: any) {
-        console.error('[CLIManager] Uninstall error:', error.message);
-        if (error.stdout) {
-          console.error('[CLIManager] Stdout:', error.stdout);
-        }
-        if (error.stderr) {
-          console.error('[CLIManager] Stderr:', error.stderr);
-        }
-        reject(error);
-      }
-    });
-  }
-
-  /** The app's environment without the variables npm sets itself, so npm does not act on a workspace. */
-  private npmEnv(): NodeJS.ProcessEnv {
+  /** Runs npm in the home directory. The variables npm sets itself are left out, so it does not act on a workspace. */
+  private npm(args: string): Promise<string> {
     const inherited = Object.entries(process.env).filter(([name]) => !/^npm_/i.test(name));
     const home = os.homedir();
-    return { ...Object.fromEntries(inherited), PATH: this.getEnhancedPath(), HOME: home, USERPROFILE: home };
+    const env = { ...Object.fromEntries(inherited), PATH: this.getEnhancedPath(), HOME: home, USERPROFILE: home };
+    return new Promise((resolve, reject) => {
+      exec(`npm ${args}`, { cwd: home, env }, (error, stdout) => (error ? reject(error) : resolve(stdout.trim())));
+    });
   }
 
   private sendProgressToRenderer(tool: CLITool, progress: any) {
     // Send to all windows
     BrowserWindow.getAllWindows().forEach(window => {
       window.webContents.send(`cli-install-progress-${tool}`, progress);
-    });
-  }
-
-  private async getLatestVersion(tool: CLITool): Promise<string | null> {
-    // Script-installed tools have their own updaters and no registry to query;
-    // "no known latest" is the honest answer rather than a thrown error in the
-    // middle of a detection pass.
-    if (CLI_INSTALL_STRATEGIES[tool].kind !== 'npm') return null;
-    const packageName = npmPackageFor(tool);
-
-    try {
-      const { stdout } = await execAsync(`npm view ${packageName} version`);
-      return stdout.trim();
-    } catch (error) {
-      console.error(`[CLIManager] Failed to get latest version for ${tool}:`, error);
-      return null;
-    }
-  }
-
-  private isNewerVersion(latest: string, current: string): boolean {
-    try {
-      const latestParts = latest.split('.').map(Number);
-      const currentParts = current.split('.').map(Number);
-
-      for (let i = 0; i < Math.max(latestParts.length, currentParts.length); i++) {
-        const latestPart = latestParts[i] || 0;
-        const currentPart = currentParts[i] || 0;
-
-        if (latestPart > currentPart) return true;
-        if (latestPart < currentPart) return false;
-      }
-
-      return false;
-    } catch (error) {
-      return false;
-    }
-  }
-
-  async upgrade(tool: CLITool): Promise<void> {
-    // First check if npm is available
-    const npmCheck = await this.checkNpmAvailable();
-    if (!npmCheck.available) {
-      throw new Error(npmCheck.error || 'npm is not available');
-    }
-
-    const packageName = npmPackageFor(tool);
-
-    return new Promise((resolve, reject) => {
-      try {
-  
-        // Build the npm command - use install with @latest to ensure we get the latest version
-        const npmCommand = `npm install -g ${packageName}@latest`;
-
-        // Send progress updates
-        this.sendProgressToRenderer(tool, {
-          percent: 10,
-          status: 'Checking for updates...',
-          log: npmCommand
-        });
-
-        this.sendProgressToRenderer(tool, {
-          percent: 30,
-          status: 'Updating package...',
-          log: 'This may take a few moments...'
-        });
-
-        // Execute npm install @latest from the user's home directory
-        const output = execSync(npmCommand, {
-          encoding: 'utf8',
-          cwd: os.homedir(), // Run from home directory
-          env: this.npmEnv(),
-          stdio: ['pipe', 'pipe', 'pipe']
-        });
-
-        console.log('[CLIManager] Update output:', output);
-
-        this.sendProgressToRenderer(tool, {
-          percent: 100,
-          status: 'Update complete!',
-          log: `Successfully updated ${tool}`
-        });
-
-        resolve();
-
-      } catch (error: any) {
-        console.error('[CLIManager] Update error:', error);
-        this.sendProgressToRenderer(tool, {
-          percent: 0,
-          status: 'Update failed',
-          log: error.message || 'Unknown error occurred'
-        });
-        reject(error);
-      }
     });
   }
 
@@ -1005,15 +428,6 @@ export class CLIManager {
 
   private getEnhancedPath(): string {
     return getEnhancedPath();
-  }
-
-  // Clean up on app quit
-  cleanup() {
-    this.installingTools.forEach((process, tool) => {
-      console.log(`[CLIManager] Killing installation process for ${tool}`);
-      process.kill();
-    });
-    this.installingTools.clear();
   }
 }
 

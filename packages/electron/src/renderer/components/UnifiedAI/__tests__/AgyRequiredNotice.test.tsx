@@ -1,24 +1,19 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Provider, createStore } from 'jotai';
+import { dialogRef } from '../../../contexts/DialogContext';
+import { DIALOG_IDS } from '../../../dialogs/registry';
 import { AgyRequiredNotice } from '../AgyRequiredNotice';
 import { agyActionRequiredAtom } from '../../../store/atoms/sessionTranscript';
 
-const revealTerminal = vi.hoisted(() => vi.fn(async () => {}));
-vi.mock('../../../store/listeners/terminalRevealListeners', () => ({ revealTerminal }));
-
-const INSTALL_COMMAND = 'curl -fsSL https://antigravity.google/cli/install.sh | bash';
 
 function setup(
   action: 'install' | 'login',
   loginResult = { success: true },
-  terminalResult: unknown = { success: true, terminalId: 'term-9' },
 ) {
   const invoke = vi.fn(async (channel: string) => {
-    if (channel === 'cli:getInstallStrategy') return { kind: 'script', command: INSTALL_COMMAND };
-    if (channel === 'terminal:create-with-pending-command') return terminalResult;
     if (channel === 'gemini-agy:login') return loginResult;
     return null;
   });
@@ -27,26 +22,21 @@ function setup(
   store.set(agyActionRequiredAtom('s1'), action);
   render(
     <Provider store={store}>
-      <AgyRequiredNotice sessionId="s1" workspacePath="/proj" />
+      <AgyRequiredNotice sessionId="s1" />
     </Provider>,
   );
   return { invoke, store };
 }
 
 describe('AgyRequiredNotice', () => {
-  beforeEach(() => revealTerminal.mockClear());
   afterEach(() => cleanup());
 
-  it('opens the install terminal in the session project', async () => {
-    const { invoke } = setup('install');
+  it('opens the install dialog for Gemini', () => {
+    const open = vi.fn();
+    dialogRef.current = { open } as never;
+    setup('install');
     fireEvent.click(screen.getByTestId('agy-required-install'));
-    await screen.findByTestId('agy-required-message');
-    expect(invoke).toHaveBeenCalledWith('terminal:create-with-pending-command', {
-      workspacePath: '/proj',
-      command: INSTALL_COMMAND,
-      title: 'Install Antigravity CLI',
-    });
-    expect(revealTerminal).toHaveBeenCalledWith({ workspacePath: '/proj', terminalId: 'term-9' });
+    expect(open).toHaveBeenCalledWith(DIALOG_IDS.INSTALL_AGENT, { agentId: 'antigravity-gemini-agent' });
   });
 
   it('runs agy login and clears itself when sign-in succeeds', async () => {
@@ -62,12 +52,5 @@ describe('AgyRequiredNotice', () => {
     fireEvent.click(screen.getByTestId('agy-required-sign-in'));
     await screen.findByText('agy login exited with code 1');
     expect(store.get(agyActionRequiredAtom('s1'))).toBe('login');
-  });
-  it('shows the failure, not the typed message, when the terminal could not take the command', async () => {
-    setup('install', { success: true }, { success: false, error: 'The terminal exited before its first prompt.' });
-    fireEvent.click(screen.getByTestId('agy-required-install'));
-    const message = await screen.findByTestId('agy-required-message');
-    expect(message.textContent).toBe('The terminal exited before its first prompt.');
-    expect(revealTerminal).not.toHaveBeenCalled();
   });
 });

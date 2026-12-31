@@ -10,8 +10,8 @@ const {
   simpleGitMock,
 } = vi.hoisted(() => ({
   execSyncMock: vi.fn(),
-  execMock: vi.fn((_command: string, callback: (error: Error | null, stdout: string, stderr: string) => void) => {
-    callback(new Error('offline'), '', '');
+  execMock: vi.fn((_command: string, _options: { env: NodeJS.ProcessEnv }, callback: (error: Error | null, stdout: string) => void) => {
+    callback(null, '');
   }),
   spawnMock: vi.fn(),
   safeHandleMock: vi.fn(),
@@ -49,12 +49,8 @@ vi.mock('simple-git', () => ({ simpleGit: simpleGitMock }));
 
 import * as os from 'os';
 import * as path from 'path';
+import { cliInstallCommand } from '../../../shared/cliAgents';
 import { CLIManager } from '../CLIManager';
-
-function installStrategyHandler() {
-  const call = safeHandleMock.mock.calls.find(([channel]) => channel === 'cli:getInstallStrategy');
-  return call?.[1] as (event: unknown, tool: string) => Promise<{ kind: string; command: string } | null>;
-}
 
 /** A spawn stub that answers `--version` with `output` and exit code 0. */
 function spawnVersion(output: string) {
@@ -108,8 +104,6 @@ describe('CLIManager script-installed tools', () => {
     expect(result.installed).toBe(true);
     expect(result.version).toBe('1.0.5');
     expect(result.path).toBe(grokPath);
-    // No npm registry to consult, so no phantom "update available" prompt.
-    expect(result.updateAvailable).toBe(false);
   });
 
   it('refuses to install a script-only CLI and names the vendor command', async () => {
@@ -119,20 +113,6 @@ describe('CLIManager script-installed tools', () => {
     await expect(manager.install('cursor-agent' as any)).rejects.toThrow(
       /not an npm package.*cursor\.com\/install/s
     );
-    await expect(manager.upgrade('grok-build' as any)).rejects.toThrow(
-      /not an npm package.*x\.ai\/cli\/install\.sh/s
-    );
-  });
-  it('offers the Antigravity CLI install command for the current platform', async () => {
-    new CLIManager();
-    const handler = installStrategyHandler();
-    const mac = await handler({}, 'antigravity-gemini-agent');
-    expect(mac?.command).toBe('curl -fsSL https://antigravity.google/cli/install.sh | bash');
-    expect(mac).not.toHaveProperty('windowsCommand');
-
-    Object.defineProperty(process, 'platform', { value: 'win32' });
-    const win = await handler({}, 'antigravity-gemini-agent');
-    expect(win?.command).toBe('irm https://antigravity.google/cli/install.ps1 | iex');
   });
 
   it('runs npm with the environment of the app, without the variables npm sets itself', async () => {
@@ -140,12 +120,17 @@ describe('CLIManager script-installed tools', () => {
     vi.stubEnv('npm_config_local_prefix', '/some/workspace');
     execSyncMock.mockReturnValue('11.0.0');
     // npm succeeds, but no CLI turns up afterwards.
-    await expect(new CLIManager().install('openai-codex')).rejects.toThrow(/verification failed/);
+    await expect(new CLIManager().install('openai-codex')).rejects.toThrow(/npm finished/);
     vi.unstubAllEnvs();
 
-    const [, { env }] = execSyncMock.mock.calls.find(([command]) => command === 'npm install -g @openai/codex')!;
+    const [, { env }] = execMock.mock.calls.find(([command]) => command === 'npm install -g @openai/codex')!;
     expect(env.DBUS_SESSION_BUS_ADDRESS).toBe('unix:path=/run/flatpak/bus');
     expect(env).not.toHaveProperty('npm_config_local_prefix');
+  });
+
+  it('offers the Antigravity CLI install command for each platform', () => {
+    expect(cliInstallCommand('antigravity-gemini-agent', 'darwin')).toBe('curl -fsSL https://antigravity.google/cli/install.sh | bash');
+    expect(cliInstallCommand('antigravity-gemini-agent', 'win32')).toBe('irm https://antigravity.google/cli/install.ps1 | iex');
   });
 
   it('finds agy in ~/.local/bin when PATH lacks it', async () => {
@@ -155,5 +140,16 @@ describe('CLIManager script-installed tools', () => {
     const result = await new CLIManager().checkInstallation('antigravity-gemini-agent' as any);
     expect(result.installed).toBe(true);
     expect(result.path).toBe(agyPath);
+  });
+
+  it('checks only the custom path when one is given', async () => {
+    existsSyncMock.mockReturnValue(true);
+    spawnMock.mockImplementation(() => spawnVersion('codex-cli 0.177.1\n'));
+    const manager = new CLIManager();
+    expect(await manager.checkInstallation('openai-codex', '/opt/my/codex')).toEqual({ installed: true, version: '0.177.1', path: '/opt/my/codex' });
+    expect(spawnMock.mock.calls.map(([command]) => command)).toEqual(['/opt/my/codex']);
+
+    spawnMock.mockImplementation(() => { throw new Error('EACCES'); });
+    expect(await manager.checkInstallation('openai-codex', '/opt/my/codex')).toEqual({ installed: false });
   });
 });

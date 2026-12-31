@@ -605,14 +605,7 @@ interface ElectronAPI {
 
   // CLI management
   cliCheckInstallation: (tool: string) => Promise<{ installed: boolean; version?: string; path?: string }>;
-  cliGetInstallStrategy: (tool: string) => Promise<
-    | { kind: 'npm'; package: string }
-    | { kind: 'script'; command: string; docsUrl: string }
-    | null
-  >;
-  cliInstall: (tool: string, options?: any) => Promise<{ success: boolean; error?: string }>;
-  cliUninstall: (tool: string) => Promise<{ success: boolean; error?: string }>;
-  cliUpgrade: (tool: string) => Promise<{ success: boolean; error?: string }>;
+  cliInstall: (tool: string) => Promise<{ installed: boolean; version?: string; path?: string }>;
   cliCheckNpmAvailable: () => Promise<{ available: boolean; version?: string }>;
   cliInstallNodeJs: () => Promise<{ success: boolean; error?: string }>;
 

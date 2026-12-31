@@ -9,6 +9,8 @@
  *
  * Titles only. Never put a value here, least of all for keys and tokens.
  */
+import type { CliAgentId } from '@nimbalyst/runtime/ai/server/customCliPath';
+import { CLI_AGENTS, CLI_AGENT_IDS } from '../../../shared/cliAgents';
 import { getAlphaFeatureDefinition } from '../../../shared/alphaFeatures';
 import type { RegisteredSettingsCategory } from './settingsRoutes';
 
@@ -27,6 +29,15 @@ export interface SettingsControl {
 
 const MODELS = { title: 'Available models', aliases: ['hide models', 'model picker', 'default effort'] } as const;
 const API_CONFIGURATION = { title: 'API Configuration', aliases: ['api key', 'token'] } as const;
+
+/** The controls every agent's page has. */
+const CLI_AGENT_CONTROLS = Object.fromEntries(CLI_AGENT_IDS.flatMap((id) => {
+  const { title, cli } = CLI_AGENTS[id];
+  return [
+    [`${id}.enabled`, { title: `Enable ${title}` }],
+    [`${id}.custom-path`, { title: 'Installation', aliases: [`install ${title}`, `${title} executable path`, `${cli.command} path`, 'custom CLI path', 'built-in agent'], requires: `${id}.enabled` }],
+  ];
+})) as Record<`${CliAgentId}.${'enabled' | 'custom-path'}`, SettingsControl>;
 
 const CONTROLS = {
   'mobile-app.projects': { title: 'Projects on your phone', aliases: ['mobile sync', 'sync projects'], needs: 'a paired phone' },
@@ -154,32 +165,24 @@ const CONTROLS = {
   'remote-hosts.add': { title: 'Add a host', aliases: ['ssh', 'remote machine'] },
   'remote-hosts.hosts': { title: 'Hosts', aliases: ['remote machines'] },
 
-  'claude-code.enabled': { title: 'Enable Claude Agent' },
-  'claude-code.usage-indicator': { title: 'Show Usage Indicator', aliases: ['claude usage limits'] },
-  'claude-code.custom-path': { title: 'Custom Claude Installation', aliases: ['claude executable path'] },
-  'claude-code.plan-tracking': { title: 'Plan Tracking', aliases: ['save plans'] },
-  'claude-code.agent-teams': { title: 'Agent Teams (Experimental)' },
+  ...CLI_AGENT_CONTROLS,
+  'claude-code.usage-indicator': { title: 'Show Usage Indicator', aliases: ['claude usage limits'], requires: 'claude-code.enabled' },
+  'claude-code.plan-tracking': { title: 'Plan Tracking', aliases: ['save plans'], requires: 'claude-code.enabled' },
+  'claude-code.agent-teams': { title: 'Agent Teams (Experimental)', requires: 'claude-code.enabled' },
   'claude-code.auth': { title: 'Authentication Method', aliases: ['claude login', 'subscription', 'anthropic api key'], requires: 'claude-code.enabled' },
-  'claude-code.models': { ...MODELS, requires: 'claude-code.enabled' },
+  'claude-code.models': { ...MODELS, aliases: [...MODELS.aliases, 'claude code cli models'], requires: 'claude-code.enabled' },
   'claude-code.env': { title: 'Environment Variables', aliases: ['env vars'], requires: 'claude-code.enabled' },
   'claude-code.cli': { title: 'Enable Claude Code CLI', aliases: ['terminal claude'] },
-  'claude-code.cli-models': { ...MODELS, aliases: ['claude code cli models'], requires: 'claude-code.cli' },
 
-  'openai-codex.enabled': { title: 'Enable OpenAI Codex' },
-  'openai-codex.usage-indicator': { title: 'Show Usage Indicator', aliases: ['codex usage limits'] },
+  'openai-codex.usage-indicator': { title: 'Show Usage Indicator', aliases: ['codex usage limits'], requires: 'openai-codex.enabled' },
   'openai-codex.sandbox': { title: 'Windows sandbox', only: 'win32', requires: 'openai-codex.enabled' },
   'openai-codex.models': { ...MODELS, requires: 'openai-codex.enabled' },
   'openai-codex.sign-in': { title: 'Sign In', aliases: ['codex login', 'chatgpt', 'openai api key'], requires: 'openai-codex.enabled' },
 
-  'opencode.enabled': { title: 'Enable OpenCode' },
   'opencode.models': { title: 'Models', aliases: ['opencode models'], requires: 'opencode.enabled' },
   'opencode.lm-studio': { title: 'LM Studio integration', aliases: ['local models'], requires: 'opencode.enabled' },
   'opencode.auto-update': { title: 'Disable OpenCode auto-update', requires: 'opencode.enabled' },
   'opencode.api': { ...API_CONFIGURATION, requires: 'opencode.enabled' },
-  'copilot-cli.enabled': { title: 'Enable GitHub Copilot' },
-  'grok-build.enabled': { title: 'Enable Grok Build' },
-  'cursor-agent.enabled': { title: 'Enable Cursor Agent' },
-  'antigravity-gemini-agent.enabled': { title: 'Enable Gemini' },
   'antigravity-gemini-agent.models': { ...MODELS, requires: 'antigravity-gemini-agent.enabled' },
 
   'claude.enabled': { title: 'Enable Claude' },

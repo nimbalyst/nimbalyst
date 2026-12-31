@@ -1,3 +1,5 @@
+import { getCustomCliPath, setCustomCliPathLoader } from '@nimbalyst/runtime/ai/server/customCliPath';
+import { CLI_AGENTS } from '../../../shared/cliAgents';
 import { reservePromptAnswer } from './PromptAnswerReservation';
 import { authorizedPendingProjectPrompts } from '../projectAsk/projectPromptPermission';
 import { sessionInbox } from './sessionInboxService';
@@ -25,6 +27,9 @@ import {
   OpenCodeProvider,
 } from '@nimbalyst/runtime/ai/server';
 import { CLAUDE_CODE_SAFE_FALLBACK_MODEL } from '@nimbalyst/runtime/ai/modelConstants';
+import { CopilotCLIProvider } from '@nimbalyst/runtime/ai/server/providers/CopilotCLIProvider';
+import { CursorAgentProvider } from '@nimbalyst/runtime/ai/server/providers/CursorAgentProvider';
+import { GrokBuildProvider } from '@nimbalyst/runtime/ai/server/providers/GrokBuildProvider';
 import { GeminiCodingAgentProvider } from '@nimbalyst/runtime/ai/server/providers/GeminiCodingAgentProvider';
 import { reconcileClaudeCodeModels } from './claudeCodeModelReconcile';
 import { onClaudeAgentModelCatalogChanged, refreshClaudeAgentModelCatalog } from './claudeAgentModelCatalogLoader';
@@ -279,6 +284,11 @@ export class AIService {
       }
       return (this.getSettingsStore().get('customClaudeCodePath', '') as string) || '';
     });
+
+    setCustomCliPathLoader((agent) => getSettingsService().get(CLI_AGENTS[agent].pathSetting));
+    CopilotCLIProvider.setCopilotPathLoader(() => getCustomCliPath('copilot-cli') ?? null);
+    GrokBuildProvider.setGrokPathLoader(() => getCustomCliPath('grok-build') ?? null);
+    CursorAgentProvider.setCursorPathLoader(() => getCustomCliPath('cursor-agent') ?? null);
 
     // Read fresh each query so the Agent Features toggle applies on the next turn.
     ClaudeCodeProvider.setPromptSuggestionsEnabledLoader(

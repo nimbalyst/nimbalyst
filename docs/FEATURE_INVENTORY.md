@@ -73,7 +73,7 @@ Thirteen built-in provider lanes, plus any agent an extension contributes. Every
 - GitHub Copilot CLI (ACP)
 - Grok Build (ACP)
 - Cursor Agent
-- Gemini via the Antigravity CLI (`agy`): Settings > Gemini and the transcript offer "Install Antigravity CLI", which opens a terminal with Google's install command typed for the user to run (PowerShell on Windows); sign-in status and a Sign in button use `agy login`; the usage meter shows each quota group's weekly and 5-hour remaining limits from `agy usage`, read on demand at most once a minute, with the same pace marker and weekly history as the Claude and Codex meters
+- Gemini via the Antigravity CLI (`agy`): Settings > Gemini and the transcript open the install dialog, which opens a terminal with Google's install command typed for the user to run (PowerShell on Windows); sign-in status and a Sign in button use `agy login`; the usage meter shows each quota group's weekly and 5-hour remaining limits from `agy usage`, read on demand at most once a minute, with the same pace marker and weekly history as the Claude and Codex meters
 - Gemini coding sessions run only on the Antigravity CLI over ACP, with streamed text and tools, per-action approvals, on-demand discovery and invocation of enabled Nimbalyst, extension, and developer tools, sibling-session spawning and messaging, coordinator sessions and read- or write-scoped child sessions, inline metadata and tracker results, interactive forms and commit proposals, image and document attachments, and conversation resume. Sessions saved or spawned with a former desktop language-server model id run on the CLI at the matching model and effort.
 - Gemini command and skill autocomplete for explicit workspace and extension workflows; native Antigravity CLI commands are discovered from the running session.
 - OpenCode (CLI 1.x and 2.x), with slash commands, Compact, agent roles, and a model picker populated from the user's connected accounts
@@ -573,7 +573,8 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Project: sharing/organization attachment, project access, AI provider overrides, agent permissions, tracker config, GitHub, and extensions
 - Tools & Token Cost panel: per-tool-group estimated context-token cost and load policy (eager / on-demand / conditional) across built-in, extension, and user MCP servers; trackers toggle inline; reachable from the AI panel's token meter ("Manage tools")
 - Claude instructions in Tools & Token Cost: inspect the built-in text, save a replacement per agent, disable it, or restore defaults for new Claude Agent and Claude Code CLI sessions. Core tools and session naming stay on.
-- Claude Code: custom executable path, environment variables, effort slider, plan mode, auto-commit, extended context
+- Claude Code: custom CLI path per project, environment variables, effort slider, plan mode, auto-commit, extended context
+- Agent CLIs: the settings page of every enabled agent shows what runs it; one dialog, also offered in a Gemini session without its CLI, switches between the built-in agent (Claude Agent, OpenAI Codex), the CLI and any other executable, and installs the CLI
 - Multi-account support (add/remove/reconnect accounts, per-project binding, explicit share/team account defaults)
 - Release channel selection (stable / beta / alpha)
 - Document history retention

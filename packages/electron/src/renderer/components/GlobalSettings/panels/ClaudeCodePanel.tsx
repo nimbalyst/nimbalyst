@@ -1,14 +1,17 @@
-import { ClaudeRuntimeStatus } from './ClaudeRuntimeStatus';
+import { AgentInstallation } from './agentCli/AgentInstallation';
+import { AgentPanel } from './agentCli/AgentPanel';
+import { InlineCode, PanelSection, PanelText } from './agentCli/PanelSection';
+import { AuthMethodPicker, SignedInBox } from './agentCli/SignIn';
+import { UsageIndicatorToggle } from './agentCli/UsageIndicatorToggle';
 import React, { useState, useEffect, useCallback } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useAtomValue } from 'jotai';
+import { agentReadinessByIdAtom } from '../../../store/atoms/agentReadiness';
 import { activeWorkspacePathAtom } from '../../../store/atoms/openProjects';
 import { ProviderConfig, Model } from '../../Settings/SettingsView';
-import { hiddenGutterItemsAtom, toggleGutterItemHiddenAtom } from '../../../store/atoms/appSettings';
-import { SettingsToggle, ToggleSwitch } from '../SettingsToggle';
+import { SettingsToggle } from '../SettingsToggle';
 import { AlphaBadge, SETTINGS_ALPHA_TOOLTIP } from '../../common/AlphaBadge';
 import { errorNotificationService } from '../../../services/ErrorNotificationService';
 import { AvailableModelsSection, type ModelEffortDefaultsProps } from './AvailableModelsSection';
-import { settingAnchor } from '../../Settings/settingsControls';
 
 /** Props for the sibling Claude Code CLI subsection. */
 interface ClaudeCliBundle {
@@ -83,7 +86,6 @@ export function ClaudeCodePanel({
   const [selectedAuthMethod, setSelectedAuthMethod] = useState<AuthMethod>(
     config.authMethod as AuthMethod || 'login'
   );
-  const [runtimeRevision, setRuntimeRevision] = useState(0);
 
   // Environment variables state
   const [envVars, setEnvVars] = useState<Record<string, string>>({});
@@ -92,15 +94,6 @@ export function ClaudeCodePanel({
   const [newEnvValue, setNewEnvValue] = useState('');
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [editingValue, setEditingValue] = useState('');
-
-  // Usage indicator visibility (rail gutter is the single source of truth --
-  // see NavigationGutter's "Show Claude Usage" / "Customize Gutter…" restore
-  // affordances, which read the same hiddenGutterItems set this toggle does).
-  const hiddenGutterItems = useAtomValue(hiddenGutterItemsAtom);
-  const toggleGutterItemHidden = useSetAtom(toggleGutterItemHiddenAtom);
-  const usageIndicatorEnabled = !hiddenGutterItems.includes('claude-usage');
-  const setUsageIndicatorEnabled = (checked: boolean) =>
-    toggleGutterItemHidden({ id: 'claude-usage', hidden: !checked });
 
   // Custom Claude executable path. In project scope, `customClaudeCodePath` reflects the
   // workspace override (empty string when no override is set, inheriting the global value);
@@ -165,8 +158,12 @@ export function ClaudeCodePanel({
     }
   }, [envVars]);
 
+  const installed = useAtomValue(agentReadinessByIdAtom)['claude-code']?.installed;
   useEffect(() => {
-    checkLoginStatus();
+    if (installed) void checkLoginStatus();
+  }, [installed]);
+
+  useEffect(() => {
     loadEnvVars();
 
     loadSettings();
@@ -249,7 +246,6 @@ export function ClaudeCodePanel({
         await window.electronAPI.settingsSet('ai.customClaudeCodePath', newPath);
         setGlobalCustomClaudeCodePath(newPath);
       }
-      setRuntimeRevision(revision => revision + 1);
       void checkLoginStatus();
     } catch (error) {
       console.error('[ClaudeCodePanel] Failed to save custom Claude Code path:', error);
@@ -267,21 +263,6 @@ export function ClaudeCodePanel({
     } catch (error) {
       console.error('[ClaudeCodePanel] Failed to save plan tracking setting:', error);
       setPlanTrackingEnabledState(!enabled);
-    }
-  };
-
-  // Browse for custom Claude Code executable
-  const handleBrowseCustomClaudeCodePath = async () => {
-    try {
-      const result = await window.electronAPI.openFileDialog({
-        title: 'Select Claude Code Executable',
-        buttonLabel: 'Select',
-      });
-      if (result && !result.canceled && result.filePaths?.length > 0) {
-        handleSaveCustomClaudeCodePath(result.filePaths[0]);
-      }
-    } catch (error) {
-      console.error('[ClaudeCodePanel] Failed to open file dialog:', error);
     }
   };
 
@@ -318,82 +299,20 @@ export function ClaudeCodePanel({
     }
   };
 
-  return (
-    <div className="provider-panel flex flex-col">
-      <div className="provider-panel-header mb-6 pb-4 border-b border-[var(--nim-border)]">
-        <h3 className="provider-panel-title text-xl font-semibold leading-tight mb-2 text-[var(--nim-text)]">Claude Agent</h3>
-        <p className="provider-panel-description text-sm leading-relaxed text-[var(--nim-text-muted)]">
-          Agent mode uses the Claude Code SDK with a few extensions for added functionality in Nimbalyst.
-          Has full MCP support with file system access, multi-file operations, and session persistence.
-        </p>
-      </div>
-
-      <SettingsToggle
-        variant="enable"
-        settingId="claude-code.enabled"
-        checked={config.enabled || false}
-        onChange={(checked) => {
-          // console.log('[ClaudeCodePanel] Toggle changed to:', checked);
-          onToggle(checked);
-        }}
-      />
-
-      {/* Usage Indicator Toggle */}
-      <SettingsToggle
-        variant="enable"
-        settingId="claude-code.usage-indicator"
+  // Used by both the agent and the Claude Code CLI below, which has no built-in version.
+  const withInstallation = (settings: React.ReactNode) => (
+    <AgentInstallation
+      agentId="claude-code"
+      customPath={[customClaudeCodePath, handleSaveCustomClaudeCodePath]}
+      inheritedPath={scope === 'project' ? globalCustomClaudeCodePath : undefined}
+      builtIn={!!config.enabled}
+    >
+      <UsageIndicatorToggle
+        agentId="claude-code"
+        gutterItem="claude-usage"
         description="Display API usage limits in the navigation gutter"
-        checked={usageIndicatorEnabled}
-        onChange={setUsageIndicatorEnabled}
         testId="claude-agent-usage-indicator-toggle"
       />
-
-      {/* Custom Claude Installation */}
-      <div {...settingAnchor('claude-code.custom-path')} className="provider-enable flex flex-col gap-2 py-4 mb-4 border-b border-[var(--nim-border)]">
-        <div>
-          <span className="provider-enable-label text-sm font-medium text-[var(--nim-text)]">Custom Claude Installation</span>
-          <p className="text-xs text-[var(--nim-text-muted)] mt-1">
-            {scope === 'project'
-              ? 'Override the Claude executable path for this project only. Leave empty to inherit the global setting.'
-              : 'Override the default Claude executable path. Use this to point to a custom Claude CLI wrapper (e.g., for corporate SSO authentication).'}
-          </p>
-        </div>
-        <div className="flex items-center gap-2 mt-1">
-          <input
-            type="text"
-            value={customClaudeCodePath}
-            onChange={(e) => setCustomClaudeCodePathState(e.target.value)}
-            onBlur={(e) => handleSaveCustomClaudeCodePath(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                handleSaveCustomClaudeCodePath((e.target as HTMLInputElement).value);
-                (e.target as HTMLInputElement).blur();
-              }
-            }}
-            placeholder={scope === 'project' && globalCustomClaudeCodePath
-              ? `Inheriting: ${globalCustomClaudeCodePath}`
-              : '/usr/local/bin/claude'}
-            className="flex-1 py-1.5 px-2 rounded text-sm bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] font-mono focus:border-[var(--nim-primary)] outline-none"
-          />
-          <button
-            onClick={handleBrowseCustomClaudeCodePath}
-            className="py-1.5 px-3 rounded text-xs font-medium bg-[var(--nim-bg-tertiary)] border border-[var(--nim-border)] text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] transition-colors whitespace-nowrap"
-          >
-            Browse
-          </button>
-        </div>
-        <p className="text-[11px] text-[var(--nim-text-faint)] leading-relaxed">
-          {scope === 'project'
-            ? hasProjectPathOverride
-              ? 'Project-specific path active. Clear the field to remove the override and inherit the global value.'
-              : globalCustomClaudeCodePath
-                ? `Inheriting global path: ${globalCustomClaudeCodePath}. Type a value to override for this project only.`
-                : 'No global path set. Type a value to use a custom executable for this project only.'
-            : 'Leave empty to use the built-in SDK. Changes take effect on the next agent session.'}
-        </p>
-      </div>
-
-      {/* Plan Tracking Toggle */}
       <SettingsToggle
         variant="enable"
         settingId="claude-code.plan-tracking"
@@ -401,8 +320,6 @@ export function ClaudeCodePanel({
         checked={planTrackingEnabled}
         onChange={handleSetPlanTrackingEnabled}
       />
-
-      {/* Agent Teams Toggle (Experimental) */}
       <SettingsToggle
         variant="enable"
         settingId="claude-code.agent-teams"
@@ -410,313 +327,275 @@ export function ClaudeCodePanel({
         checked={agentTeamsEnabled}
         onChange={handleToggleAgentTeams}
       />
+      {settings}
+    </AgentInstallation>
+  );
 
-      <ClaudeRuntimeStatus scope={scope} workspacePath={workspacePath} revision={runtimeRevision} />
-      {loginStatus?.error && (
-        <p className="claude-runtime-error text-sm text-[var(--nim-error)] select-text" role="alert">{loginStatus.error}</p>
-      )}
+  // Each agent keeps its own list. The page shows the one that belongs to the installation above it.
+  const list = config.enabled ? { config, availableModels, loading, onModelVisibilityToggle, onSetAllVisible, effort } : cli;
+  const modelList = (
+    <AvailableModelsSection
+      settingId="claude-code.models"
+      models={list.availableModels}
+      hiddenModels={list.config.hiddenModels || []}
+      loading={list.loading}
+      onVisibilityToggle={list.onModelVisibilityToggle}
+      onSetAllVisible={list.onSetAllVisible}
+      effort={list.effort}
+    />
+  );
 
-      {config.enabled && (
-        <>
-          <div {...settingAnchor('claude-code.auth')} className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
-            <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">Authentication</h4>
-            <div className="api-key-section mt-4">
-              {/* Authentication Method Selector */}
-              <div className="auth-method-selector mb-4">
-                <label className="auth-method-label block text-[13px] font-semibold mb-2 text-[var(--nim-text)]">Authentication Method</label>
-                <div className="auth-method-buttons flex gap-2">
-                  <button
-                    className={`auth-method-button flex-1 py-2.5 px-4 rounded-md text-[13px] font-medium cursor-pointer transition-all border ${
-                      selectedAuthMethod === 'login'
-                        ? 'border-2 border-[var(--nim-primary)] bg-[rgba(59,130,246,0.1)] text-[var(--nim-primary)]'
-                        : 'border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] hover:border-[var(--nim-border-focus)]'
-                    }`}
-                    onClick={() => {
-                      setSelectedAuthMethod('login');
-                      onConfigChange({ authMethod: 'login' });
-                    }}
-                  >
-                    Claude Plan (Recommended)
-                  </button>
-                  <button
-                    className={`auth-method-button flex-1 py-2.5 px-4 rounded-md text-[13px] font-medium cursor-pointer transition-all border ${
-                      selectedAuthMethod === 'api-key'
-                        ? 'border-2 border-[var(--nim-primary)] bg-[rgba(59,130,246,0.1)] text-[var(--nim-primary)]'
-                        : 'border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] hover:border-[var(--nim-border-focus)]'
-                    }`}
-                    onClick={() => {
-                      setSelectedAuthMethod('api-key');
-                      onConfigChange({ authMethod: 'api-key' });
-                    }}
-                  >
-                    API Key
-                  </button>
-                </div>
-              </div>
-
-              {/* Claude Plan Authentication */}
-              {selectedAuthMethod === 'login' && (
-                <>
-                  {loginStatus?.isLoggedIn ? (
-                    <>
-                      {/* Logged In State */}
-                      <div className="status-box-success mb-4 py-3.5 px-4 rounded-lg text-[13px] flex items-center gap-3 justify-between bg-[rgba(16,185,129,0.08)] border border-[rgba(16,185,129,0.2)]">
-                        <div className="flex items-center gap-3 flex-1">
-                          <span className="status-box-icon text-xl leading-none shrink-0 text-[var(--nim-success)]">✓</span>
-                          <div className="status-box-content flex flex-col gap-1 flex-1">
-                            <span className="status-box-title font-semibold text-sm text-[var(--nim-text)]">Authenticated with Claude Plan</span>
-                            {loginStatus.email && (
-                              <span className="status-box-subtitle text-xs text-[var(--nim-text-muted)]">
-                                {loginStatus.email}
-                                {loginStatus.organization && ` • ${loginStatus.organization}`}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                        <div className="status-box-actions flex gap-2 shrink-0">
-                          <button className="btn-small py-1.5 px-3 rounded text-xs font-medium cursor-pointer transition-all bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)]" onClick={checkLoginStatus}>
-                            Refresh
-                          </button>
-                          <button className="btn-small py-1.5 px-3 rounded text-xs font-medium cursor-pointer transition-all bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)]" onClick={handleLogout}>
-                            Logout
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Switch Account Info */}
-                      <p className="text-xs leading-relaxed text-[var(--nim-text-muted)] mb-4">
-                        Need to use a different Claude account? Logout above and login again.
-                      </p>
-                    </>
-                  ) : (
-                    <>
-                      {/* Not Logged In State */}
-                      <div className="mb-4 p-4 bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] rounded-lg">
-                        <p className="text-xs leading-relaxed text-[var(--nim-text-muted)] mb-3">
-                          Authenticate with your Claude Pro or Team subscription. No API credits needed.
-                        </p>
-                        <div className="flex gap-2">
-                          <button
-                            className="nim-btn-primary flex-1"
-                            onClick={handleLogin}
-                            disabled={isLoggingIn}
-                          >
-                            {isLoggingIn ? 'Opening Login...' : 'Login with Claude Plan'}
-                          </button>
-                          <button className="nim-btn-secondary" onClick={checkLoginStatus}>
-                            Refresh
-                          </button>
-                        </div>
-                        <p className="text-[11px] leading-relaxed text-[var(--nim-text-faint)] mt-2">
-                          Opens Terminal for OAuth authentication. You may have to type /login to complete the process.
-                        </p>
-                      </div>
-                    </>
-                  )}
-                </>
-              )}
-
-              {/* API Key Authentication */}
-              {selectedAuthMethod === 'api-key' && (
-                <>
-                  <p className="text-xs leading-relaxed text-[var(--nim-text-muted)] mb-3">
-                    Use an Anthropic API key. Pay-per-use with API credits from your Anthropic account.
-                  </p>
-                  <div className="api-key-row flex gap-2 items-center">
-                    <input
-                      type="password"
-                      value={apiKeys['claude-code'] || ''}
-                      onChange={(e) => onApiKeyChange('claude-code', e.target.value)}
-                      onFocus={(e) => e.target.select()}
-                      placeholder="sk-ant-..."
-                      className="api-key-input flex-1 py-2 px-3 rounded-md bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] outline-none font-mono focus:border-[var(--nim-primary)]"
-                    />
-                    {apiKeys['claude-code'] ? (
-                      <button
-                        className={`test-button inline-flex items-center justify-center py-2 px-4 rounded-md text-sm font-medium whitespace-nowrap cursor-pointer transition-all bg-[var(--nim-bg-tertiary)] text-[var(--nim-text)] border border-[var(--nim-border)] hover:bg-[var(--nim-bg-hover)] hover:border-[var(--nim-primary)] ${
-                          config.testStatus === 'testing' ? 'opacity-60 cursor-wait' : ''
-                        } ${config.testStatus === 'success' ? 'text-[var(--nim-success)] border-[var(--nim-success)]' : ''} ${
-                          config.testStatus === 'error' ? 'text-[var(--nim-error)] border-[var(--nim-error)]' : ''
-                        }`}
-                        onClick={onTestConnection}
-                        disabled={config.testStatus === 'testing'}
-                      >
-                        {config.testStatus === 'testing' ? 'Testing...' :
-                         config.testStatus === 'success' ? '✓ Connected' :
-                         config.testStatus === 'error' ? '✗ Failed' : 'Test'}
-                      </button>
-                    ) : null}
-                  </div>
-                  {config.testMessage && config.testStatus === 'error' && (
-                    <div className="test-error text-xs mt-2 text-[var(--nim-error)]">{config.testMessage}</div>
-                  )}
-                </>
-              )}
-            </div>
-          </div>
-
-          <AvailableModelsSection
-            settingId="claude-code.models"
-            models={availableModels}
-            hiddenModels={config.hiddenModels || []}
-            loading={loading}
-            onVisibilityToggle={onModelVisibilityToggle}
-            onSetAllVisible={onSetAllVisible}
-            effort={effort}
+  return (
+    <>
+    <AgentPanel agentId="claude-code" enabled={config.enabled} onToggle={onToggle}>
+      {withInstallation(<>
+      <PanelSection title="Authentication Method" settingId="claude-code.auth">
+        {loginStatus?.error && (
+          <p className="mb-3 select-text text-sm text-[var(--nim-error)]" role="alert">{loginStatus.error}</p>
+        )}
+        <div className="api-key-section">
+          <AuthMethodPicker
+            methods={[{ id: 'login', label: 'Claude Plan (Recommended)' }, { id: 'api-key', label: 'API Key' }]}
+            selected={selectedAuthMethod}
+            onSelect={(authMethod) => {
+              setSelectedAuthMethod(authMethod);
+              onConfigChange({ authMethod });
+            }}
           />
 
-          <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
-            <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">Tool Permissions</h4>
-            <p className="text-xs leading-relaxed text-[var(--nim-text-muted)] mb-2">
-              Tool permissions are now managed per-project. When Claude Agent attempts to use a tool,
-              you'll be prompted to allow or deny the action.
-            </p>
-            <p className="text-xs leading-relaxed text-[var(--nim-text-muted)]">
-              To view or modify allowed tools for a project, go to{' '}
-              <strong className="font-medium text-[var(--nim-text)]">Project Settings &gt; Permissions</strong>.
-            </p>
-          </div>
+          {/* Claude Plan Authentication */}
+          {selectedAuthMethod === 'login' && (
+            <>
+              {loginStatus?.isLoggedIn ? (
+                <>
+                  <SignedInBox
+                    title="Authenticated with Claude Plan"
+                    account={[loginStatus.email, loginStatus.organization].filter(Boolean).join(' • ')}
+                    signOutLabel="Logout"
+                    onRefresh={checkLoginStatus}
+                    onSignOut={handleLogout}
+                  />
 
-          {/* Environment Variables are user-level only (~/.claude/settings.json applies
-              to every workspace). Hiding this section in the Project tab prevents users
-              from believing they're setting a per-project value when they're really
-              changing global state. See issue #185. */}
-          {scope === 'user' && (
-          <div {...settingAnchor('claude-code.env')} className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
-            <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">Environment Variables</h4>
-            <p className="text-xs leading-relaxed text-[var(--nim-text-muted)] mb-3">
-              Configure environment variables that will be set for all Claude Code sessions.
-              These are stored in <code className="text-xs bg-[var(--nim-bg-tertiary)] px-1 py-0.5 rounded">~/.claude/settings.json</code> and apply to every project.
-            </p>
-
-            {isLoadingEnv ? (
-              <div className="text-sm text-[var(--nim-text-muted)]">Loading...</div>
-            ) : (
-              <>
-                {/* Existing env vars list */}
-                {Object.keys(envVars).length > 0 && (
-                  <div className="env-vars-list space-y-2 mb-4">
-                    {Object.entries(envVars).map(([key, value]) => (
-                      <div key={key} className="env-var-row flex items-center gap-2">
-                        {editingKey === key ? (
-                          <>
-                            <input
-                              type="text"
-                              value={key}
-                              disabled
-                              className="flex-1 py-1.5 px-2 rounded text-sm bg-[var(--nim-bg-tertiary)] border border-[var(--nim-border)] text-[var(--nim-text-muted)] font-mono"
-                            />
-                            <span className="text-[var(--nim-text-muted)]">=</span>
-                            <input
-                              type="text"
-                              value={editingValue}
-                              onChange={(e) => setEditingValue(e.target.value)}
-                              className="flex-[2] py-1.5 px-2 rounded text-sm bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] font-mono focus:border-[var(--nim-primary)] outline-none"
-                              autoFocus
-                            />
-                            <button
-                              onClick={() => {
-                                const newEnvVars = { ...envVars, [key]: editingValue };
-                                saveEnvVars(newEnvVars);
-                                setEditingKey(null);
-                                setEditingValue('');
-                              }}
-                              className="py-1.5 px-3 rounded text-xs font-medium bg-[var(--nim-primary)] text-white hover:bg-[var(--nim-primary-hover)] transition-colors"
-                            >
-                              Save
-                            </button>
-                            <button
-                              onClick={() => {
-                                setEditingKey(null);
-                                setEditingValue('');
-                              }}
-                              className="py-1.5 px-3 rounded text-xs font-medium bg-[var(--nim-bg-tertiary)] border border-[var(--nim-border)] text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] transition-colors"
-                            >
-                              Cancel
-                            </button>
-                          </>
-                        ) : (
-                          <>
-                            <span className="flex-1 py-1.5 px-2 rounded text-sm bg-[var(--nim-bg-tertiary)] text-[var(--nim-text)] font-mono truncate">{key}</span>
-                            <span className="text-[var(--nim-text-muted)]">=</span>
-                            <span className="flex-[2] py-1.5 px-2 rounded text-sm bg-[var(--nim-bg-tertiary)] text-[var(--nim-text)] font-mono truncate">{value}</span>
-                            <button
-                              onClick={() => {
-                                setEditingKey(key);
-                                setEditingValue(value);
-                              }}
-                              className="py-1.5 px-3 rounded text-xs font-medium bg-[var(--nim-bg-tertiary)] border border-[var(--nim-border)] text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] transition-colors"
-                            >
-                              Edit
-                            </button>
-                            <button
-                              onClick={() => {
-                                const newEnvVars = { ...envVars };
-                                delete newEnvVars[key];
-                                saveEnvVars(newEnvVars);
-                              }}
-                              className="py-1.5 px-3 rounded text-xs font-medium bg-[var(--nim-bg-tertiary)] border border-[var(--nim-border)] text-[var(--nim-error)] hover:bg-[rgba(239,68,68,0.1)] transition-colors"
-                            >
-                              Delete
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    ))}
+                  {/* Switch Account Info */}
+                  <p className="text-xs leading-relaxed text-[var(--nim-text-muted)] mb-4">
+                    Need to use a different Claude account? Logout above and login again.
+                  </p>
+                </>
+              ) : (
+                <>
+                  {/* Not Logged In State */}
+                  <div className="mb-4 p-4 bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] rounded-lg">
+                    <p className="text-xs leading-relaxed text-[var(--nim-text-muted)] mb-3">
+                      Authenticate with your Claude Pro or Team subscription. No API credits needed.
+                    </p>
+                    <div className="flex gap-2">
+                      <button
+                        className="nim-btn-primary flex-1"
+                        onClick={handleLogin}
+                        disabled={isLoggingIn}
+                      >
+                        {isLoggingIn ? 'Opening Login...' : 'Login with Claude Plan'}
+                      </button>
+                      <button className="nim-btn-secondary" onClick={checkLoginStatus}>
+                        Refresh
+                      </button>
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-[var(--nim-text-faint)] mt-2">
+                      Opens Terminal for OAuth authentication. You may have to type /login to complete the process.
+                    </p>
                   </div>
-                )}
-
-                {/* Add new env var form */}
-                <div className="add-env-var flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={newEnvKey}
-                    onChange={(e) => setNewEnvKey(e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, ''))}
-                    placeholder="VARIABLE_NAME"
-                    className="flex-1 py-1.5 px-2 rounded text-sm bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] font-mono focus:border-[var(--nim-primary)] outline-none"
-                  />
-                  <span className="text-[var(--nim-text-muted)]">=</span>
-                  <input
-                    type="text"
-                    value={newEnvValue}
-                    onChange={(e) => setNewEnvValue(e.target.value)}
-                    placeholder="value"
-                    className="flex-[2] py-1.5 px-2 rounded text-sm bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] font-mono focus:border-[var(--nim-primary)] outline-none"
-                  />
-                  <button
-                    onClick={() => {
-                      if (newEnvKey && newEnvKey.trim()) {
-                        const newEnvVars = { ...envVars, [newEnvKey.trim()]: newEnvValue };
-                        saveEnvVars(newEnvVars);
-                        setNewEnvKey('');
-                        setNewEnvValue('');
-                      }
-                    }}
-                    disabled={!newEnvKey.trim()}
-                    className="py-1.5 px-3 rounded text-xs font-medium bg-[var(--nim-primary)] text-white hover:bg-[var(--nim-primary-hover)] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    Add
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
+                </>
+              )}
+            </>
           )}
-        </>
+
+          {/* API Key Authentication */}
+          {selectedAuthMethod === 'api-key' && (
+            <>
+              <p className="text-xs leading-relaxed text-[var(--nim-text-muted)] mb-3">
+                Use an Anthropic API key. Pay-per-use with API credits from your Anthropic account.
+              </p>
+              <div className="api-key-row flex gap-2 items-center">
+                <input
+                  type="password"
+                  value={apiKeys['claude-code'] || ''}
+                  onChange={(e) => onApiKeyChange('claude-code', e.target.value)}
+                  onFocus={(e) => e.target.select()}
+                  placeholder="sk-ant-..."
+                  className="api-key-input flex-1 py-2 px-3 rounded-md bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] outline-none font-mono focus:border-[var(--nim-primary)]"
+                />
+                {apiKeys['claude-code'] ? (
+                  <button
+                    className={`test-button inline-flex items-center justify-center py-2 px-4 rounded-md text-sm font-medium whitespace-nowrap cursor-pointer transition-all bg-[var(--nim-bg-tertiary)] text-[var(--nim-text)] border border-[var(--nim-border)] hover:bg-[var(--nim-bg-hover)] hover:border-[var(--nim-primary)] ${
+                      config.testStatus === 'testing' ? 'opacity-60 cursor-wait' : ''
+                    } ${config.testStatus === 'success' ? 'text-[var(--nim-success)] border-[var(--nim-success)]' : ''} ${
+                      config.testStatus === 'error' ? 'text-[var(--nim-error)] border-[var(--nim-error)]' : ''
+                    }`}
+                    onClick={onTestConnection}
+                    disabled={config.testStatus === 'testing'}
+                  >
+                    {config.testStatus === 'testing' ? 'Testing...' :
+                     config.testStatus === 'success' ? '✓ Connected' :
+                     config.testStatus === 'error' ? '✗ Failed' : 'Test'}
+                  </button>
+                ) : null}
+              </div>
+              {config.testMessage && config.testStatus === 'error' && (
+                <div className="test-error text-xs mt-2 text-[var(--nim-error)]">{config.testMessage}</div>
+              )}
+            </>
+          )}
+        </div>
+      </PanelSection>
+
+      {modelList}
+
+      <PanelSection title="Tool Permissions">
+        <PanelText>
+          Tool permissions are now managed per-project. When Claude Agent attempts to use a tool,
+          you'll be prompted to allow or deny the action.
+        </PanelText>
+        <PanelText>
+          To view or modify allowed tools for a project, go to{' '}
+          <strong className="font-medium text-[var(--nim-text)]">Project Settings &gt; Permissions</strong>.
+        </PanelText>
+      </PanelSection>
+
+      {/* Environment Variables are user-level only (~/.claude/settings.json applies
+          to every workspace). Hiding this section in the Project tab prevents users
+          from believing they're setting a per-project value when they're really
+          changing global state. See issue #185. */}
+      {scope === 'user' && (
+      <PanelSection title="Environment Variables" settingId="claude-code.env">
+        <PanelText>
+          Configure environment variables that will be set for all Claude Code sessions.
+          These are stored in <InlineCode>~/.claude/settings.json</InlineCode> and apply to every project.
+        </PanelText>
+
+        {isLoadingEnv ? (
+          <div className="text-sm text-[var(--nim-text-muted)]">Loading...</div>
+        ) : (
+          <>
+            {/* Existing env vars list */}
+            {Object.keys(envVars).length > 0 && (
+              <div className="env-vars-list space-y-2 mb-4">
+                {Object.entries(envVars).map(([key, value]) => (
+                  <div key={key} className="env-var-row flex items-center gap-2">
+                    {editingKey === key ? (
+                      <>
+                        <input
+                          type="text"
+                          value={key}
+                          disabled
+                          className="flex-1 py-1.5 px-2 rounded text-sm bg-[var(--nim-bg-tertiary)] border border-[var(--nim-border)] text-[var(--nim-text-muted)] font-mono"
+                        />
+                        <span className="text-[var(--nim-text-muted)]">=</span>
+                        <input
+                          type="text"
+                          value={editingValue}
+                          onChange={(e) => setEditingValue(e.target.value)}
+                          className="flex-[2] py-1.5 px-2 rounded text-sm bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] font-mono focus:border-[var(--nim-primary)] outline-none"
+                          autoFocus
+                        />
+                        <button
+                          onClick={() => {
+                            const newEnvVars = { ...envVars, [key]: editingValue };
+                            saveEnvVars(newEnvVars);
+                            setEditingKey(null);
+                            setEditingValue('');
+                          }}
+                          className="py-1.5 px-3 rounded text-xs font-medium bg-[var(--nim-primary)] text-white hover:bg-[var(--nim-primary-hover)] transition-colors"
+                        >
+                          Save
+                        </button>
+                        <button
+                          onClick={() => {
+                            setEditingKey(null);
+                            setEditingValue('');
+                          }}
+                          className="py-1.5 px-3 rounded text-xs font-medium bg-[var(--nim-bg-tertiary)] border border-[var(--nim-border)] text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] transition-colors"
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="flex-1 py-1.5 px-2 rounded text-sm bg-[var(--nim-bg-tertiary)] text-[var(--nim-text)] font-mono truncate">{key}</span>
+                        <span className="text-[var(--nim-text-muted)]">=</span>
+                        <span className="flex-[2] py-1.5 px-2 rounded text-sm bg-[var(--nim-bg-tertiary)] text-[var(--nim-text)] font-mono truncate">{value}</span>
+                        <button
+                          onClick={() => {
+                            setEditingKey(key);
+                            setEditingValue(value);
+                          }}
+                          className="py-1.5 px-3 rounded text-xs font-medium bg-[var(--nim-bg-tertiary)] border border-[var(--nim-border)] text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] transition-colors"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          onClick={() => {
+                            const newEnvVars = { ...envVars };
+                            delete newEnvVars[key];
+                            saveEnvVars(newEnvVars);
+                          }}
+                          className="py-1.5 px-3 rounded text-xs font-medium bg-[var(--nim-bg-tertiary)] border border-[var(--nim-border)] text-[var(--nim-error)] hover:bg-[rgba(239,68,68,0.1)] transition-colors"
+                        >
+                          Delete
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Add new env var form */}
+            <div className="add-env-var flex items-center gap-2">
+              <input
+                type="text"
+                value={newEnvKey}
+                onChange={(e) => setNewEnvKey(e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, ''))}
+                placeholder="VARIABLE_NAME"
+                className="flex-1 py-1.5 px-2 rounded text-sm bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] font-mono focus:border-[var(--nim-primary)] outline-none"
+              />
+              <span className="text-[var(--nim-text-muted)]">=</span>
+              <input
+                type="text"
+                value={newEnvValue}
+                onChange={(e) => setNewEnvValue(e.target.value)}
+                placeholder="value"
+                className="flex-[2] py-1.5 px-2 rounded text-sm bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] font-mono focus:border-[var(--nim-primary)] outline-none"
+              />
+              <button
+                onClick={() => {
+                  if (newEnvKey && newEnvKey.trim()) {
+                    const newEnvVars = { ...envVars, [newEnvKey.trim()]: newEnvValue };
+                    saveEnvVars(newEnvVars);
+                    setNewEnvKey('');
+                    setNewEnvValue('');
+                  }
+                }}
+                disabled={!newEnvKey.trim()}
+                className="py-1.5 px-3 rounded text-xs font-medium bg-[var(--nim-primary)] text-white hover:bg-[var(--nim-primary-hover)] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                Add
+              </button>
+            </div>
+          </>
+        )}
+      </PanelSection>
       )}
+      </>)}
+    </AgentPanel>
 
       {/* Claude Code CLI — a separate provider (`claude-code-cli`) that runs the
           genuine `claude` binary in a terminal. Off by default: it's a workflow
           preference, not a prerequisite for using a Claude subscription. Enabled
           and trimmed independently of the SDK above. */}
-      <div className="provider-panel-section py-4 mb-4 mt-2 border-t border-[var(--nim-border)] last:mb-0 last:pb-0">
-        <h4 className="provider-panel-section-title text-base font-semibold mb-1 text-[var(--nim-text)] flex items-center gap-2">
-          Claude Code CLI
-          <AlphaBadge size="sm" tooltip={SETTINGS_ALPHA_TOOLTIP} />
-        </h4>
-        <p className="text-xs leading-relaxed text-[var(--nim-text-muted)] mb-3">
-          For people who prefer working in the <code className="text-xs bg-[var(--nim-bg-tertiary)] px-1 py-0.5 rounded">claude</code> command-line tool itself. It runs the genuine CLI in a terminal instead of the agent above. You don&rsquo;t need this to use your Claude subscription: Claude Agent already runs on your subscription once you sign in with your Claude plan. Enable or disable this set independently of the SDK.
-        </p>
+      <PanelSection title={<>Claude Code CLI <AlphaBadge size="sm" tooltip={SETTINGS_ALPHA_TOOLTIP} /></>}>
+        <PanelText>
+          For people who prefer working in the <InlineCode>claude</InlineCode> command-line tool itself. It runs the genuine CLI in a terminal instead of the agent above. You don&rsquo;t need this to use your Claude subscription: Claude Agent already runs on your subscription once you sign in with your Claude plan. Enable or disable this set independently of the SDK.
+        </PanelText>
 
         <SettingsToggle
           variant="enable"
@@ -725,18 +604,8 @@ export function ClaudeCodePanel({
           onChange={(checked) => cli.onToggle(checked)}
         />
 
-        {(cli.config.enabled ?? false) && (
-          <AvailableModelsSection
-            settingId="claude-code.cli-models"
-            models={cli.availableModels}
-            hiddenModels={cli.config.hiddenModels || []}
-            loading={cli.loading}
-            onVisibilityToggle={cli.onModelVisibilityToggle}
-            onSetAllVisible={cli.onSetAllVisible}
-            effort={cli.effort}
-          />
-        )}
-      </div>
-    </div>
+        {cli.config.enabled && !config.enabled && withInstallation(modelList)}
+      </PanelSection>
+    </>
   );
 }

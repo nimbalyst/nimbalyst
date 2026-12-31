@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { getCustomCliPath } from '../../customCliPath';
 
 type SupportedPlatform = NodeJS.Platform;
 
@@ -84,13 +85,16 @@ function getResourcesRoots(resourcesPath: string): string[] {
 }
 
 /**
- * Resolve a packaged-app-safe Codex binary path.
+ * Resolve the custom Codex path if set, else a packaged-app-safe binary path.
  * In Electron packaged apps, SDK module resolution may point inside app.asar,
  * but child_process.spawn cannot execute binaries from asar virtual paths.
  */
 export function resolvePackagedCodexBinaryPath(
   options: CodexBinaryPathResolutionOptions = {}
 ): string | undefined {
+  const customPath = getCustomCliPath('openai-codex');
+  if (customPath) return customPath;
+
   // Read locally rather than through a global `NodeJS.Process` augmentation.
   // Electron declares `readonly resourcesPath: string`; redeclaring it globally
   // as optional collides (TS2687/TS2717) and is only survivable because every

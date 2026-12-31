@@ -258,6 +258,12 @@ export class AgentReadinessService {
     return this.probeRun;
   }
 
+  /** An agent's binary changed: show the file checks at once, then the process probes. */
+  recheck(): void {
+    void this.refresh({ force: true });
+    this.publish();
+  }
+
   /** Re-send the snapshot after a settings change (enabled flags), without probing. */
   republish(): void {
     this.publish();
@@ -309,14 +315,14 @@ export class AgentReadinessService {
     };
 
     // OpenCode and Copilot: presence only; sign-in is never asked.
-    const opencode = findCliExecutable('opencode', ['.opencode/bin/opencode'], enhancedPath, {
+    const opencode = findCliExecutable('opencode', enhancedPath, {
       platform: this.deps.platform, home: this.deps.home(), exists: this.deps.exists,
     });
-    next.opencode = { installed: !!opencode, signedIn: 'unknown', detail: opencode ? 'Found on your PATH' : '', settled: true };
-    const copilot = findCliExecutable('copilot', ['.local/bin/copilot', '.npm-global/bin/copilot'], enhancedPath, {
+    next.opencode = { installed: !!opencode, signedIn: 'unknown', detail: opencode ? 'Installed' : '', settled: true };
+    const copilot = findCliExecutable('copilot-cli', enhancedPath, {
       platform: this.deps.platform, home: this.deps.home(), exists: this.deps.exists,
     });
-    next['copilot-cli'] = { installed: !!copilot, signedIn: 'unknown', detail: copilot ? 'Found on your PATH' : '', settled: true };
+    next['copilot-cli'] = { installed: !!copilot, signedIn: 'unknown', detail: copilot ? 'Installed' : '', settled: true };
 
     // Grok, Cursor, Gemini: presence from the file system now; sign-in from
     // the headless probe once process probes are allowed.
@@ -335,7 +341,7 @@ export class AgentReadinessService {
       next[agent] = {
         installed: true,
         signedIn: state,
-        detail: state === true ? 'Signed in' : state === false ? 'Not signed in' : 'Found on your PATH',
+        detail: state === true ? 'Signed in' : state === false ? 'Not signed in' : 'Installed',
         settled: !!probed,
       };
     }
