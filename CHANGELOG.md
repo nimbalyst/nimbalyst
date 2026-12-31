@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 <!-- Bug fixes go here -->
 - The project an agent session acts for is settled when the session starts. If its folder, or a link its connection was opened under, is later pointed at another project, its session tools and permission mode keep acting for the original project. A tool call from a linked directory that leads outside the project is checked under the project's own permission mode.
+- The tracker chat panel keeps the current session when you move to an item without one, instead of showing "Failed to load chat session", and a session opened from an item is no longer replaced by the most recent one (#2346).
 
 ### Removed
 <!-- Removed features go here -->
