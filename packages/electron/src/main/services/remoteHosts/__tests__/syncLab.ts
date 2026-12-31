@@ -9,6 +9,7 @@
 
 import { createHash } from 'node:crypto';
 import { RELAY_TOKEN_LIFETIME_MS, type HostDeviceRequest, type HostRelayIdentity, type RelayEnrolledHost } from '@nimbalyst/collab-protocol';
+import { asPersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 import { systemClock, type RelayClock } from '@nimbalyst/runtime/sync/hostSession/relay/clock';
 import type { RelaySocketFactory } from '@nimbalyst/runtime/sync/hostSession/relay/link';
 import { createHostRelay, type HostRelay } from '../../../../../../node/src/serve/relay/hostRelay';
@@ -16,7 +17,7 @@ import { createForwarder } from '../../../../../../runtime/src/sync/hostSession/
 import type { FakeClock } from '../../../../../../runtime/src/sync/hostSession/relay/__tests__/fakeClock';
 
 export const SYNC_ORIGIN = 'https://sync.example.test';
-export const ACCOUNT = { orgId: 'o', userId: 'u' };
+export const ACCOUNT = { orgId: 'o', userId: asPersonalMemberId('u') };
 export const ROOM_PATH = '/sync/org:o:user:u:relay';
 
 export interface ServiceRequest { name: string; bearer: string | null; body: Record<string, unknown> | null }

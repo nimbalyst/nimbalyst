@@ -39,6 +39,7 @@ import {
   type HostRelayIdentity,
   type HostRemoveDeviceResult,
   type HostResolveJoinResult,
+  type PersonalMemberId,
   type RelayEnrolledHost,
 } from '@nimbalyst/collab-protocol';
 import { HostConnectionLostError, HostRequestError } from '@nimbalyst/runtime/sync/hostSession/hostClient';
@@ -66,7 +67,7 @@ export const SOCKET_LINGER_MS = 30_000;
 /** After a host was turned on, when it is asked how that went. */
 export const TURNED_ON_LOOKS_MS: readonly number[] = [500, 1_500, 4_000, 10_000];
 
-export interface SyncAccount { orgId: string; userId: string }
+export interface SyncAccount { orgId: string; userId: PersonalMemberId }
 
 export interface HostSyncDeps {
   /** Who is signed in for sync. Null: nobody. Undefined: not known yet. */

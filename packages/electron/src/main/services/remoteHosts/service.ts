@@ -12,7 +12,6 @@ import * as path from 'node:path';
 import { createSshConnect, DEFAULT_SSH_POLICY, validateSshAlias, type SshPolicy } from '@nimbalyst/runtime/sync/hostSession/sshTransport';
 import { createWsRelaySocketFactory, type WsConstructor } from '@nimbalyst/runtime/sync/hostSession/relay/nodeSocket';
 import WebSocket from 'ws';
-import { asPersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 import { logger } from '../../utils/logger';
 import { createHostConnections, type HostConnections } from './HostConnections';
 import { hostNotReachableHere, type HostListProblem } from '../../../shared/remoteHostSentences';
@@ -98,7 +97,7 @@ function makeHostSync(): HostSync {
     token: syncToken,
     origin: syncOrigin,
     key: createDeviceKeyFile(app.getPath('userData'), { secure: hasKeychain, encrypt: (text) => safeStorage.encryptString(text), decrypt: (data) => safeStorage.decryptString(data) }),
-    deviceId: ({ userId }) => directoryDeviceId(app.getPath('userData'), asPersonalMemberId(userId)),
+    deviceId: ({ userId }) => directoryDeviceId(app.getPath('userData'), userId),
     deviceName: () => os.hostname(),
     fetch: ((url: string, init?: RequestInit) => net.fetch(url, init)) as typeof fetch,
     socket: createWsRelaySocketFactory(WebSocket as unknown as WsConstructor),

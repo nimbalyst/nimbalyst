@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RELAY_CODE_TOKEN_BYTES, type HostListDevicesResult, type HostRelayIdentity } from '@nimbalyst/collab-protocol';
+import { asPersonalMemberId } from '@nimbalyst/runtime/auth/jwtScopes';
 import { HostRouteError } from '@nimbalyst/runtime/sync/hostSession/pipe';
 import { encodeRelayCode } from '@nimbalyst/runtime/sync/hostSession/relay/code';
 import { hostClientHello } from '@nimbalyst/runtime/sync/hostSession/hostClient';
@@ -825,7 +826,7 @@ describe('what the card says when something is in the way', () => {
     expect(second.view().status).toMatchObject({ lastFailure: { message: 'Sign in to reach devbox.' } });
 
     // Another account is not the one it was linked with.
-    second.d.signedInAs({ orgId: 'o2', userId: 'u2' });
+    second.d.signedInAs({ orgId: 'o2', userId: asPersonalMemberId('u2') });
     expect(second.line()).toMatchObject({ state: 'otherAccount', on: null });
     await s.pass(60_000);
     expect(users(s)).toBe(0);
