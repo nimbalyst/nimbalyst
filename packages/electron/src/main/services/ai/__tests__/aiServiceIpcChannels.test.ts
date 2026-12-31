@@ -188,6 +188,7 @@ const EXPECTED_CHANNELS: Record<string, string[]> = {
   registerSettingsHandlers: [
     'agent-readiness:get',
     'agent-readiness:refresh',
+    'agent-readiness:install',
     'agent-readiness:claude-sign-in-start',
     'agent-readiness:claude-sign-in-submit-code',
     'agent-readiness:claude-sign-in-cancel',
@@ -275,12 +276,12 @@ describe('AIService IPC registrars', () => {
     });
   }
 
-  it('registers all 74 channels across the modules, with no duplicates', () => {
+  it('registers all 75 channels across the modules, with no duplicates', () => {
     for (const register of Object.values(REGISTRARS)) {
       register(stubContext);
     }
-    expect(registered).toHaveLength(74);
-    expect(new Set(registered).size).toBe(74);
+    expect(registered).toHaveLength(75);
+    expect(new Set(registered).size).toBe(75);
   });
 });
 

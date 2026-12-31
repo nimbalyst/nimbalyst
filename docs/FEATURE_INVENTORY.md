@@ -636,6 +636,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - First-run setup on the start page: Developer or Standard mode (Developer preselected, with what it adds) and an optional "How did you hear about Nimbalyst?"; nothing has to be answered before opening a project
 - Agent readiness: Nimbalyst detects which coding agents are installed and signed in and shows them on the start page ("Your agents"), in the composer when the selected agent is signed out, and in the model picker; detected OpenCode and Copilot get an Enable button
 - One-click Claude sign-in from the start page, the composer and the login prompt in a transcript, with the terminal sign-in kept as "More sign-in options"
+- Install Claude and Codex on demand in packages that ship without their binaries: the start page and the composer offer an Install button that downloads the pinned npm package and checks its checksum
 - A first session starts on Codex, with a line saying so, when Claude Agent is signed out and Codex is ready
 - Agent mode in a project with no sessions opens a new session, so the first screen is the ordinary session view; a new install's first project opens in Agent mode
 - Trust notice at the top right of a project window instead of a blocking prompt: a folder with no trust choice, no `.mcp.json` and no `.claude` settings file gets Agent-verified by default when the agent is Claude Agent or Codex; any other case holds the first message until one click in the notice

@@ -11,8 +11,11 @@ import {
 } from '../../store/atoms/agentReadiness';
 import { firstSessionAgentSwitchAtom } from '../../store/atoms/appSettings';
 import { track } from '../../analytics/track';
+import { AgentInstallButton } from './AgentInstallButton';
 import { ClaudeSignInDialogHost } from './ClaudeSignInDialog';
 import { useAgentSignIn, useRefreshReadinessOnFocus } from './agentReadinessActions';
+
+const PRIMARY_BUTTON = 'cursor-pointer rounded-md border border-[var(--nim-warning)] bg-transparent px-2.5 py-1 text-[12px] font-medium text-nim-warning disabled:cursor-not-allowed disabled:opacity-60';
 
 interface AgentReadinessStripProps {
   /** The model selected for the composer (provider-qualified id). */
@@ -27,8 +30,8 @@ interface AgentReadinessStripProps {
 }
 
 /**
- * Strip above the composer, shown only when the selected agent is known to be
- * signed out: the reason, Sign in, and "Use Codex instead" when another
+ * Strip above the composer, shown only when the selected agent still has to be
+ * downloaded or is known to be signed out: the reason, Install or Sign in, and "Use Codex instead" when another
  * enabled agent is known Ready. Hidden when sign-in is unknown. Also carries
  * the first-session line when a new user's session was started on another
  * agent because Claude is signed out.
@@ -43,7 +46,8 @@ export function AgentReadinessStrip({ model, surface, onSwitchModel }: AgentRead
   const agentId = readinessIdForProvider(providerOfModel(model));
   const agent = agentId ? readiness[agentId] : undefined;
   const signedOut = isAgentKnownSignedOut(agent) && agent?.enabled !== false;
-  const showFirstSessionLine = !signedOut && !!firstSessionSwitch && model === firstSessionSwitch.model;
+  const blocked = signedOut || !!agent?.install;
+  const showFirstSessionLine = !blocked && !!firstSessionSwitch && model === firstSessionSwitch.model;
 
   useEffect(() => {
     if (!signedOut) setWaiting(false);
@@ -73,7 +77,7 @@ export function AgentReadinessStrip({ model, surface, onSwitchModel }: AgentRead
     );
   }
 
-  if (!signedOut || !agent || !agentId) return <ClaudeSignInDialogHost surface={surface} />;
+  if (!blocked || !agent || !agentId) return <ClaudeSignInDialogHost surface={surface} />;
 
   const alternative = onSwitchModel
     ? otherReadyAgents(readiness, agentId).find((candidate) => FIRST_SESSION_FALLBACK_MODELS[candidate.id])
@@ -89,18 +93,22 @@ export function AgentReadinessStrip({ model, surface, onSwitchModel }: AgentRead
     >
       <span className="agent-readiness-strip-info flex min-w-0 items-center gap-2">
         <MaterialSymbol icon="warning" size={16} className="shrink-0 text-nim-warning" />
-        <span className="min-w-0">{agent.label} is not signed in.</span>
+        <span className="min-w-0">{agent.install ? agent.install.error ?? `${agent.label} is not installed.` : `${agent.label} is not signed in.`}</span>
       </span>
       <span className="agent-readiness-strip-actions flex shrink-0 items-center gap-2">
-        <button
-          type="button"
-          className="cursor-pointer rounded-md border border-[var(--nim-warning)] bg-transparent px-2.5 py-1 text-[12px] font-medium text-nim-warning disabled:cursor-not-allowed disabled:opacity-60"
-          onClick={async () => { if (await signIn(agentId)) setWaiting(true); }}
-          disabled={waiting}
-          data-testid="agent-readiness-strip-sign-in"
-        >
-          {waiting ? 'Waiting...' : 'Sign in'}
-        </button>
+        {agent.install ? (
+          <AgentInstallButton agent={agent} className={PRIMARY_BUTTON} />
+        ) : (
+          <button
+            type="button"
+            className={PRIMARY_BUTTON}
+            onClick={async () => { if (await signIn(agentId)) setWaiting(true); }}
+            disabled={waiting}
+            data-testid="agent-readiness-strip-sign-in"
+          >
+            {waiting ? 'Waiting...' : 'Sign in'}
+          </button>
+        )}
         {alternative && alternativeModel && onSwitchModel && (
           <button
             type="button"

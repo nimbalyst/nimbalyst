@@ -25,6 +25,7 @@ import * as path from 'path';
 import {
   AGENT_READINESS_CHANNELS,
   AGENT_READINESS_LABELS,
+  type AgentInstallState,
   type AgentReadiness,
   type AgentReadinessId,
   type AgentReadinessSnapshot,
@@ -165,6 +166,8 @@ export interface AgentReadinessDeps {
   hasClaudeApiKey: () => boolean;
   resolveClaudeBinary: () => string | undefined;
   resolveCodexBinary: () => string | undefined;
+  /** Undefined for agents this build bundles or cannot download. */
+  getInstallState: (id: AgentReadinessId) => AgentInstallState | undefined;
   runClaudeAuthStatus: (binary: string, env: NodeJS.ProcessEnv) => Promise<ClaudeAuthStatusRun>;
   /** File contents, or null when the file does not exist. Throws on other errors. */
   readFile: (filePath: string) => string | null;
@@ -224,6 +227,7 @@ export class AgentReadinessService {
         id,
         label: AGENT_READINESS_LABELS[id],
         installed: facts.installed,
+        install: facts.installed ? undefined : this.deps.getInstallState(id),
         signedIn: facts.signedIn,
         enabled: resolveProviderEnabled(id, providerSettings[id]),
         detail: facts.detail,
@@ -258,6 +262,12 @@ export class AgentReadinessService {
     return this.probeRun;
   }
 
+  /** An agent's binary changed: show the file checks at once, then the process probes. */
+  recheck(): void {
+    void this.refresh({ force: true });
+    this.publish();
+  }
+
   /** Re-send the snapshot after a settings change (enabled flags), without probing. */
   republish(): void {
     this.publish();
@@ -282,7 +292,7 @@ export class AgentReadinessService {
     const claudeBinary = this.safe(() => this.deps.resolveClaudeBinary());
     const previousClaude = this.facts['claude-code'];
     if (!claudeBinary) {
-      next['claude-code'] = { installed: false, signedIn: 'unknown', detail: 'The bundled Claude runtime is missing', settled: true };
+      next['claude-code'] = { installed: false, signedIn: 'unknown', detail: this.missingDetail('claude-code', 'The bundled Claude runtime is missing'), settled: true };
     } else if (this.safe(() => this.deps.hasClaudeApiKey())) {
       next['claude-code'] = { installed: true, signedIn: true, detail: 'Uses your Anthropic API key', settled: true };
     } else if (previousClaude?.installed && previousClaude.settled && previousClaude.detail !== 'Uses your Anthropic API key') {
@@ -299,7 +309,7 @@ export class AgentReadinessService {
       installed: !!codexBinary,
       signedIn: codexBinary ? codexState : 'unknown',
       detail: !codexBinary
-        ? 'The bundled Codex runtime is missing'
+        ? this.missingDetail('openai-codex', 'The bundled Codex runtime is missing')
         : codexState === true
           ? 'Signed in'
           : codexState === false
@@ -341,6 +351,10 @@ export class AgentReadinessService {
     }
 
     this.facts = next;
+  }
+
+  private missingDetail(id: AgentReadinessId, bundledDetail: string): string {
+    return this.deps.getInstallState(id) ? 'Not installed' : bundledDetail;
   }
 
   private readCodexAuth(): AgentSignedInState {

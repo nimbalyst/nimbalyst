@@ -6,7 +6,7 @@
 
 import { spawn } from 'child_process';
 import * as fs from 'fs';
-import { app, BrowserWindow, shell } from 'electron';
+import { app, BrowserWindow, net, shell } from 'electron';
 import { resolveClaudeCodeExecutablePath } from '@nimbalyst/runtime/electron/claudeCodeEnvironment';
 import { resolveCodexBinaryPath } from '@nimbalyst/runtime/ai/server/protocols/codexAppServer/codexAppServerBinary';
 import { resolvePackagedCodexBinaryPath } from '@nimbalyst/runtime/ai/server/providers/codex/codexBinaryPath';
@@ -28,6 +28,10 @@ import {
   runClaudeAuthStatusProcess,
 } from './agentReadiness';
 import { buildLayeredClaudeCliEnvironment } from './claudeCliEnvironment';
+import { refreshClaudeAgentModelCatalog } from './claudeAgentModelCatalogLoader';
+import { AgentInstaller } from './onDemandAgents/AgentInstaller';
+import { installAgentPackage } from './onDemandAgents/installAgentPackage';
+import { getOnDemandAgent, onDemandAgentDir } from './onDemandAgents/onDemandAgents';
 import { ClaudeSignInController } from './claudeSignIn';
 import { resolveProviderApiKey } from './resolveProviderApiKey';
 import type { AIServiceContext } from './ipc/AIServiceContext';
@@ -58,6 +62,21 @@ export function getAgentReadinessService(): AgentReadinessService | null {
 export function registerAgentReadinessHandlers(ctx: AIServiceContext): void {
   const gate = createFirstWindowShownGate({ app, BrowserWindow });
   connectHeadlessProbes(gate, () => getEnhancedPath());
+
+  const installer = new AgentInstaller({
+    isOnDemand: (id) => !!getOnDemandAgent(id),
+    install: (id, onProgress) => installAgentPackage(getOnDemandAgent(id)!, onDemandAgentDir(id)!, {
+      // Electron's fetch follows the system proxy settings.
+      fetch: (input, init) => net.fetch(input as string, init),
+      onProgress,
+    }),
+    onChange: () => service?.republish(),
+    onInstalled: (id) => {
+      service?.recheck();
+      if (id === 'claude-code') void refreshClaudeAgentModelCatalog({ force: true });
+    },
+    log: (message, error) => logger.ai.error(message, error),
+  });
 
   service = new AgentReadinessService({
     platform: process.platform,
@@ -98,6 +117,7 @@ export function registerAgentReadinessHandlers(ctx: AIServiceContext): void {
         return undefined;
       }
     },
+    getInstallState: (id) => installer.getState(id),
     runClaudeAuthStatus: runClaudeAuthStatusProcess,
     readFile: defaultReadFile,
     exists: (candidate) => fs.existsSync(candidate),
@@ -137,6 +157,7 @@ export function registerAgentReadinessHandlers(ctx: AIServiceContext): void {
     await readiness.refresh();
     return readiness.getSnapshot();
   });
+  safeHandle(AGENT_READINESS_CHANNELS.install, (_event, id: unknown) => installer.install(String(id)));
   safeHandle(AGENT_READINESS_CHANNELS.claudeSignInStart, async (_event, params?: { surface?: unknown }) => {
     const surface = typeof params?.surface === 'string' && params.surface ? params.surface : 'unknown';
     return controller.start(surface);

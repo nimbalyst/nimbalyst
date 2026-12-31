@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { getHostEnvironment } from '../../../../host/hostEnvironment';
 
 type SupportedPlatform = NodeJS.Platform;
 
@@ -141,6 +142,12 @@ export function resolvePackagedCodexBinaryPath(
       for (const binaryRelativePath of binaryRelativePaths) {
         candidatesSet.add(path.join(root, packageRelativeRoot, binaryRelativePath));
       }
+    }
+  }
+  const installedDir = getHostEnvironment().installedAgentDir?.('openai-codex');
+  if (installedDir) {
+    for (const binaryRelativePath of binaryRelativePaths) {
+      candidatesSet.add(path.join(installedDir, binaryRelativePath));
     }
   }
   const candidates = Array.from(candidatesSet);

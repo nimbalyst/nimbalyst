@@ -1,7 +1,8 @@
 import path from 'path';
 import { describe, expect, it } from 'vitest';
 import { getCodexTargetTriple, resolvePackagedCodexBinaryPath } from '../codexBinaryPath';
-import { getCodexVendorPathEntries } from '../../../protocols/codexAppServer/codexAppServerBinary';
+import { getCodexVendorPathEntries, resolveCodexBinaryPath } from '../../../protocols/codexAppServer/codexAppServerBinary';
+import { nodeHostEnvironment, setHostEnvironment } from '../../../../../host/hostEnvironment';
 
 describe('codexBinaryPath', () => {
   it('maps supported platform/arch combinations to codex target triples', () => {
@@ -237,5 +238,27 @@ describe('codexBinaryPath', () => {
         'codex-path'
       ),
     ]);
+  });
+
+  it('finds a downloaded Codex when the build does not bundle it', () => {
+    setHostEnvironment({ ...nodeHostEnvironment, installedAgentDir: (agent) => `/data/agents/${agent}/1.0.0` });
+    try {
+      const expected = path.join('/data/agents/openai-codex/1.0.0', 'vendor', 'aarch64-unknown-linux-musl', 'bin', 'codex');
+      expect(resolvePackagedCodexBinaryPath({
+        resourcesPath: '/app/resources', platform: 'linux', arch: 'arm64', existsSync: (candidate) => candidate === expected,
+      })).toBe(expected);
+    } finally {
+      setHostEnvironment(null);
+    }
+  });
+
+  // app.asar still lists the binary that was removed from the package, so module resolution finds a path that cannot run.
+  it('reports Codex as not installed instead of resolving the packaged module when the build downloads it', () => {
+    setHostEnvironment({ ...nodeHostEnvironment, installedAgentDir: () => '/data/agents/openai-codex/1.0.0' });
+    try {
+      expect(() => resolveCodexBinaryPath(() => undefined)).toThrow(/not installed/);
+    } finally {
+      setHostEnvironment(null);
+    }
   });
 });

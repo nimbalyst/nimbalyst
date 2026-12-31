@@ -10,6 +10,7 @@ const path = require('path');
 const fs = require('fs');
 const { spawnSync } = require('child_process');
 const { relocateClaudeRuntime } = require('./claude-runtime.js');
+const { unbundleAgents } = require('./on-demand-agents.js');
 const { validatePackagedTutorialProject } = require('./validate-extra-resources.js');
 const { findUnresolvedDependencies } = require('./packaged-dependency-check.js');
 const { UTILITY_PROCESS_ENTRIES, findMissingUtilityEntries } = require('./packaged-utility-entries.js');
@@ -183,6 +184,12 @@ exports.default = async function(context) {
   validateBundledExtensions(resourcesDir);
   validatePackagedTutorialProject(resourcesDir);
   validatePackagedRipgrep(resourcesDir, platformName, arch);
+
+  // Last, because the checks above expect the agent binaries.
+  if (process.env.NIMBALYST_ON_DEMAND_AGENTS === '1') {
+    unbundleAgents(resourcesDir, platformName, arch);
+    console.log('AfterPack: removed the Claude and Codex binaries; the app downloads them on demand');
+  }
 
   console.log('AfterPack: Complete');
 };
