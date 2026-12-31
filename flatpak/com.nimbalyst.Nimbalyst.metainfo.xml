@@ -23,6 +23,6 @@
     <binary>nimbalyst</binary>
   </provides>
   <releases>
-    <release version="0.84.4" date="2026-11-25"/>
+    <release version="0.88.1" date="2026-12-30"/>
   </releases>
 </component>
