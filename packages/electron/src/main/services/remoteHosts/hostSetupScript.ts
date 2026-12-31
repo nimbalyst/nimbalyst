@@ -40,7 +40,7 @@ export type HostSetupRemoteAction = (typeof HOST_SETUP_REMOTE_ACTIONS)[number];
 
 /** What the remote machine's npm installs. A test holds the version to `packages/node/package.json`. */
 export const HOST_PACKAGE_NAME = '@nimbalyst/agent-host';
-export const HOST_PACKAGE_VERSION = '0.1.0';
+export const HOST_PACKAGE_VERSION = '0.1.1';
 /** The package's `engines.node`, which `supported` in the script implements. A test compares the two. */
 export const HOST_NODE_RANGE = '^22.14.0 || >=23.6.0';
 
