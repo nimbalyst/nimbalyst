@@ -250,6 +250,7 @@ export function ClaudeCodePanel({
         setGlobalCustomClaudeCodePath(newPath);
       }
       setRuntimeRevision(revision => revision + 1);
+      void checkLoginStatus();
     } catch (error) {
       console.error('[ClaudeCodePanel] Failed to save custom Claude Code path:', error);
       setCustomClaudeCodePathState(previousPath);
