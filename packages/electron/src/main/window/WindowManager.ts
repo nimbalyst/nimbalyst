@@ -31,6 +31,7 @@ import { registerProjectAttachmentAssetRoots } from '../protocols/nimAssetAttach
 import { addNimPreviewWorkspaceRoot } from '../protocols/nimPreviewProtocol';
 import { scheduleAttachmentStagingCleanup } from '../services/attachments/attachmentStagingCleanup';
 import { windows, windowStates, resolveDocumentServicePath, getWindowIdForWindow, notifyWorkspaceBoundToWindow, requestSessionStateSave, runWorkspaceBackgroundInit, isInstallingUpdate, shouldPromptOnClose } from './windowState';
+import { applyUiScale } from '../services/UiScale';
 import {
     matchWorkspaceWindow,
     type WorkspaceWindowCandidate,
@@ -163,13 +164,13 @@ export function incrementFocusOrderCounter(): number {
 // Track whether the app is in the process of quitting so we don't block window close
 let isQuitting = false;
 app.on('before-quit', () => {
-  isQuitting = true;
+    isQuitting = true;
 });
 
 /** True once `before-quit` has fired. Callers that create windows lazily
  *  (e.g. auto-opening a project to deliver a queued prompt) must check this. */
 export function isAppQuitting(): boolean {
-  return isQuitting;
+    return isQuitting;
 }
 
 // Get focused window or create new one
@@ -307,6 +308,7 @@ export function createWindow(
 
         // Store window and initial state
         windows.set(windowId, window);
+        window.webContents.once('did-finish-load', () => applyUiScale(window));
         windowStates.set(windowId, {
             mode: isEmptyWindow ? 'empty' : isWorkspaceMode ? 'workspace' : 'document',
             filePath: null,
