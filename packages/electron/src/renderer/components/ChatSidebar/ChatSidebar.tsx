@@ -96,6 +96,9 @@ export const ChatSidebar = forwardRef<ChatSidebarRef, ChatSidebarProps>(({
   const [internalSessionId, setInternalSessionId] = useState<string | null>(null);
   const isSessionControlled = controlledSessionId !== undefined;
   const sessionId = isSessionControlled ? controlledSessionId : internalSessionId;
+  // Read by auto-init after its awaits, when the host may have supplied a session.
+  const controlledSessionIdRef = useRef(controlledSessionId);
+  controlledSessionIdRef.current = controlledSessionId;
   const [isLoading, setIsLoading] = useState(autoInitializeSession);
 
   const selectSession = useCallback((nextSessionId: string | null) => {
@@ -251,6 +254,12 @@ export const ChatSidebar = forwardRef<ChatSidebarRef, ChatSidebarProps>(({
         const sessions = await window.electronAPI.invoke('sessions:list', workspacePath, {
           includeArchived: false,
         });
+
+        // The host already shows a session of its own; selecting the most
+        // recent one would replace that choice.
+        if (controlledSessionIdRef.current) {
+          return;
+        }
 
         if (sessions.success && Array.isArray(sessions.sessions)) {
           // Same eligibility as sessionListChatAtom (the dropdown): no meta

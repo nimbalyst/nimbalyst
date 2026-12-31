@@ -8,7 +8,7 @@
  * entirely with the standard sidebar.
  */
 
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { trackerItemByIdAtom } from '@nimbalyst/runtime/plugins/TrackerPlugin/trackerDataAtoms';
 import { ChatSidebar } from '../ChatSidebar/ChatSidebar';
@@ -45,13 +45,28 @@ export const TrackerItemChatPanel: React.FC<TrackerItemChatPanelProps> = ({
     [itemId, item],
   );
 
-  const sessionId = useMemo(() => resolveTrackerChatSessionId({
+  const ownSessionId = useMemo(() => resolveTrackerChatSessionId({
     pairedSessionId: modeLayout.documentChatSessions[itemId],
     sessionRegistry,
   }), [itemId, modeLayout.documentChatSessions, sessionRegistry]);
 
+  // The panel stays mounted while the user moves between items. An item with no
+  // session of its own keeps the one already on screen, without being paired to
+  // it: the sidebar picks a session only once, so null here would leave it on
+  // its load error (#2346).
+  const [lastSessionId, setLastSessionId] = useState<string | null>(null);
+  useEffect(() => {
+    if (ownSessionId) setLastSessionId(ownSessionId);
+  }, [ownSessionId]);
+  const sessionId = ownSessionId ?? resolveTrackerChatSessionId({
+    pairedSessionId: lastSessionId,
+    sessionRegistry,
+  });
+
   const handleSessionIdChange = useCallback((nextSessionId: string | null) => {
     setChatSession({ itemId, sessionId: nextSessionId });
+    // The sidebar's first pick can arrive after the user has moved to another item.
+    setLastSessionId(nextSessionId);
   }, [itemId, setChatSession]);
 
   return (
