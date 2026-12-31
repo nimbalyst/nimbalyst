@@ -135,6 +135,19 @@ describe('CLIManager script-installed tools', () => {
     expect(win?.command).toBe('irm https://antigravity.google/cli/install.ps1 | iex');
   });
 
+  it('runs npm with the environment of the app, without the variables npm sets itself', async () => {
+    vi.stubEnv('DBUS_SESSION_BUS_ADDRESS', 'unix:path=/run/flatpak/bus');
+    vi.stubEnv('npm_config_local_prefix', '/some/workspace');
+    execSyncMock.mockReturnValue('11.0.0');
+    // npm succeeds, but no CLI turns up afterwards.
+    await expect(new CLIManager().install('openai-codex')).rejects.toThrow(/verification failed/);
+    vi.unstubAllEnvs();
+
+    const [, { env }] = execSyncMock.mock.calls.find(([command]) => command === 'npm install -g @openai/codex')!;
+    expect(env.DBUS_SESSION_BUS_ADDRESS).toBe('unix:path=/run/flatpak/bus');
+    expect(env).not.toHaveProperty('npm_config_local_prefix');
+  });
+
   it('finds agy in ~/.local/bin when PATH lacks it', async () => {
     const agyPath = path.join(os.homedir(), '.local', 'bin', 'agy');
     existsSyncMock.mockImplementation((p: string) => p === agyPath);

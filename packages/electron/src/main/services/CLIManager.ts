@@ -670,21 +670,7 @@ export class CLIManager {
           log: npmCommand
         });
 
-        // Create a minimal environment that excludes npm workspace variables
-        // Use os.homedir() instead of process.env.HOME for packaged builds on Intel Macs
-        // where HOME may not be set correctly
-        const homedir = os.homedir();
-        const cleanEnv = {
-          PATH: this.getEnhancedPath(),
-          HOME: homedir,
-          USERPROFILE: homedir, // Windows compatibility
-          USER: process.env.USER || os.userInfo().username,
-          SHELL: process.env.SHELL,
-          TERM: process.env.TERM,
-          // Explicitly exclude npm workspace-related environment variables
-        };
-
-        // Execute npm install with clean environment from user's home directory
+        // Execute npm install from the user's home directory
         this.sendProgressToRenderer(tool, {
           percent: 30,
           status: 'Installing package globally...',
@@ -694,7 +680,7 @@ export class CLIManager {
         const output = execSync(npmCommand, {
           encoding: 'utf8',
           cwd: os.homedir(), // Run from home directory
-          env: cleanEnv, // Use minimal clean environment
+          env: this.npmEnv(),
           stdio: ['pipe', 'pipe', 'pipe'] // Capture all output
         });
 
@@ -753,28 +739,16 @@ export class CLIManager {
         // Build the npm command
         const npmCommand = `npm uninstall -g ${packageName}`;
 
-        // Create a minimal environment that excludes npm workspace variables
-        // Use os.homedir() instead of process.env.HOME for packaged builds on Intel Macs
-        const homedir = os.homedir();
-        const cleanEnv = {
-          PATH: this.getEnhancedPath(),
-          HOME: homedir,
-          USERPROFILE: homedir, // Windows compatibility
-          USER: process.env.USER || os.userInfo().username,
-          SHELL: process.env.SHELL,
-          TERM: process.env.TERM,
-        };
-
         console.log(`[CLIManager] Uninstalling ${packageName}...`);
         console.log(`[CLIManager] Working directory: ${os.homedir()}`);
         console.log(`[CLIManager] Command: ${npmCommand}`);
 
-        // Execute npm uninstall with clean environment from user's home directory
+        // Execute npm uninstall from the user's home directory
         // Use inherit for stderr to see errors immediately
         const output = execSync(npmCommand, {
           encoding: 'utf8',
           cwd: os.homedir(), // Run from home directory
-          env: cleanEnv, // Use minimal clean environment
+          env: this.npmEnv(),
           stdio: ['pipe', 'pipe', 'pipe']
         });
 
@@ -800,6 +774,13 @@ export class CLIManager {
         reject(error);
       }
     });
+  }
+
+  /** The app's environment without the variables npm sets itself, so npm does not act on a workspace. */
+  private npmEnv(): NodeJS.ProcessEnv {
+    const inherited = Object.entries(process.env).filter(([name]) => !/^npm_/i.test(name));
+    const home = os.homedir();
+    return { ...Object.fromEntries(inherited), PATH: this.getEnhancedPath(), HOME: home, USERPROFILE: home };
   }
 
   private sendProgressToRenderer(tool: CLITool, progress: any) {
@@ -866,29 +847,17 @@ export class CLIManager {
           log: npmCommand
         });
 
-        // Create a minimal environment that excludes npm workspace variables
-        // Use os.homedir() instead of process.env.HOME for packaged builds on Intel Macs
-        const homedir = os.homedir();
-        const cleanEnv = {
-          PATH: this.getEnhancedPath(),
-          HOME: homedir,
-          USERPROFILE: homedir, // Windows compatibility
-          USER: process.env.USER || os.userInfo().username,
-          SHELL: process.env.SHELL,
-          TERM: process.env.TERM,
-        };
-
         this.sendProgressToRenderer(tool, {
           percent: 30,
           status: 'Updating package...',
           log: 'This may take a few moments...'
         });
 
-        // Execute npm install @latest with clean environment from user's home directory
+        // Execute npm install @latest from the user's home directory
         const output = execSync(npmCommand, {
           encoding: 'utf8',
           cwd: os.homedir(), // Run from home directory
-          env: cleanEnv, // Use minimal clean environment
+          env: this.npmEnv(),
           stdio: ['pipe', 'pipe', 'pipe']
         });
 
