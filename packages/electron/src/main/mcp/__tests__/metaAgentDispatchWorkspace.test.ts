@@ -4,7 +4,16 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+
+import { createSharedMcpServer } from '../httpServer';
 import { dispatchMetaAgentTool, setMetaAgentToolFns } from '../metaAgentServer';
+import * as editorTools from '../tools/editorToolHandlers';
+import * as interactiveTools from '../tools/interactiveToolHandlers';
+import * as trackerTools from '../tools/trackerToolHandlers';
+import { getTrackerSchemaScopeWorkspace } from '../../services/tracker/trackerSchemaScope';
+import { documentServices } from '../../window/WindowManager';
 import { clearWorktreeIdentityCache } from '../../utils/workspaceDetection';
 
 /**
@@ -89,5 +98,113 @@ describe('dispatchMetaAgentTool workspace resolution (#1551)', () => {
     await dispatchMetaAgentTool('spawn_session', 'caller', fixture.aliasProject, { prompt: 'go' });
 
     expect(seen[0].workspaceId).toBe(fixture.aliasProject);
+  });
+});
+
+/**
+ * Tracker rows are keyed by the project, so a worktree session has to reach its
+ * parent project's items (https://github.com/nimbalyst/nimbalyst/issues/2310).
+ */
+describe('tracker tools workspace resolution (#2310)', () => {
+  let fixture: ReturnType<typeof createFixture>;
+
+  beforeEach(() => {
+    clearWorktreeIdentityCache();
+    fixture = createFixture();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    documentServices.clear();
+    clearWorktreeIdentityCache();
+    fs.rmSync(fixture.tmpRoot, { recursive: true, force: true });
+  });
+
+  async function callTool(workspacePath: string, name: string, args: Record<string, unknown> = {}) {
+    const server = createSharedMcpServer(workspacePath, 'session-1');
+    const client = new Client({ name: 'worktree-test', version: '1' });
+    const [clientWire, serverWire] = InMemoryTransport.createLinkedPair();
+    try {
+      await server.connect(serverWire);
+      await client.connect(clientWire);
+      return await client.callTool({ name, arguments: args });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }
+
+  it('lists the parent project items from a worktree session', async () => {
+    documentServices.set(fixture.aliasProject, {
+      listTrackerItems: async () => [{
+        id: 'tsk_1',
+        type: 'task',
+        typeTags: ['task'],
+        title: 'Created in the project',
+        status: 'to-do',
+        workspace: fixture.aliasProject,
+      }],
+    } as any);
+
+    const result = await callTool(fixture.worktree, 'tracker_list');
+
+    const payload = JSON.parse((result.content as Array<{ text: string }>)[0].text);
+    expect(payload.structured.count).toBe(1);
+    expect(payload.structured.items[0].id).toBe('tsk_1');
+  });
+
+  // The position of the workspace argument differs between the handlers.
+  it.each([
+    ['tracker_list', 'handleTrackerList', 1],
+    ['tracker_ready', 'handleTrackerReady', 1],
+    ['work_radar', 'handleWorkRadar', 1],
+    ['tracker_get', 'handleTrackerGet', 1],
+    ['tracker_list_types', 'handleTrackerListTypes', 1],
+    ['tracker_define_type', 'handleTrackerDefineType', 1],
+    ['tracker_delete_type', 'handleTrackerDeleteType', 1],
+    ['tracker_create', 'handleTrackerCreate', 1],
+    ['tracker_update', 'handleTrackerUpdate', 1],
+    ['tracker_link_session', 'handleTrackerLinkSession', 2],
+    ['tracker_unlink_session', 'handleTrackerUnlinkSession', 2],
+    ['tracker_link_file', 'handleTrackerLinkFile', 2],
+    ['tracker_add_comment', 'handleTrackerAddComment', 1],
+    ['tracker_importer_list', 'handleTrackerImporterList', 1],
+    ['tracker_importer_search', 'handleTrackerImporterSearch', 1],
+    ['tracker_import', 'handleTrackerImport', 1],
+    ['tracker_resnapshot', 'handleTrackerResnapshot', 1],
+    ['tracker_get_by_urn', 'handleTrackerGetByUrn', 1],
+  ] as const)('runs %s, and its schema lookups, against the parent project', async (tool, handler, position) => {
+    let schemaScope: string | undefined;
+    const spy = vi.spyOn(trackerTools, handler).mockImplementation((async () => {
+      schemaScope = getTrackerSchemaScopeWorkspace();
+      return { content: [{ type: 'text', text: 'ok' }], isError: false };
+    }) as any);
+
+    await callTool(fixture.worktree, tool);
+
+    expect((spy.mock.calls[0] as unknown[])[position]).toBe(fixture.aliasProject);
+    expect(schemaScope).toBe(fixture.aliasProject);
+  });
+
+  it('leaves a plain project session on its own spelling', async () => {
+    const spy = vi.spyOn(trackerTools, 'handleTrackerList')
+      .mockResolvedValue({ content: [{ type: 'text', text: 'ok' }], isError: false });
+
+    await callTool(fixture.aliasProject, 'tracker_list');
+    await callTool(`${fixture.aliasProject}/`, 'tracker_list');
+
+    expect(spy.mock.calls.map((call) => call[1])).toEqual([fixture.aliasProject, `${fixture.aliasProject}/`]);
+  });
+
+  it('keeps the worktree for tools that act on its files and git state', async () => {
+    const done = { content: [{ type: 'text', text: 'ok' }], isError: false };
+    const applyDiff = vi.spyOn(editorTools, 'handleApplyDiff').mockResolvedValue(done as any);
+    const commit = vi.spyOn(interactiveTools, 'handleGitCommitProposal').mockResolvedValue(done as any);
+
+    await callTool(fixture.worktree, 'applyDiff');
+    await callTool(fixture.worktree, 'developer_git_commit_proposal');
+
+    expect(applyDiff.mock.calls[0][2]).toBe(fixture.worktree);
+    expect(commit.mock.calls[0][2]).toBe(fixture.worktree);
   });
 });

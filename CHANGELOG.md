@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 <!-- Bug fixes go here -->
 - The project an agent session acts for is settled when the session starts. If its folder, or a link its connection was opened under, is later pointed at another project, its session tools and permission mode keep acting for the original project. A tool call from a linked directory that leads outside the project is checked under the project's own permission mode.
+- Agent sessions in a git worktree can list, read and update the tracker items of the parent project, and items they create appear there (#2310).
 
 ### Removed
 <!-- Removed features go here -->
