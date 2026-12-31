@@ -5,6 +5,7 @@ import { logger } from '../utils/logger';
 import { setupClaudeCodeEnvironment, resolveClaudeCodeExecutablePath, resolveNativeBinaryPath, findOrphanedClaudeUpdateFiles, describeMissingClaudeRuntime } from '@nimbalyst/runtime/electron/claudeCodeEnvironment';
 import { AnalyticsService } from "../services/analytics/AnalyticsService.ts";
 import { safeHandle } from '../utils/ipcRegistry';
+import { openLinuxTerminal } from '../services/linuxTerminal';
 import { buildLayeredClaudeCliEnvironment, terminalCommandEnvAssignments } from '../services/ai/claudeCliEnvironment';
 
 // Use IPC component logger for this file
@@ -16,12 +17,20 @@ const analytics = AnalyticsService.getInstance();
  * layered environment. Terminal.app and Linux terminal servers do not inherit
  * our environment, so only the allow-listed, never-secret variables are
  * written out (see terminalCommandEnvAssignments), and the API keys a turn
- * scrubs are unset. Escaped for a double-quoted AppleScript
- * or `bash -c "..."` string.
+ * scrubs are unset.
  */
 function buildTerminalLaunch(binaryPath: string, env: NodeJS.ProcessEnv): string {
-  const launch = ['env', '-u', 'ANTHROPIC_API_KEY', '-u', 'OPENAI_API_KEY', ...terminalCommandEnvAssignments(env), shellQuote(binaryPath)].join(' ');
-  return launch.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return ['env', '-u', 'ANTHROPIC_API_KEY', '-u', 'OPENAI_API_KEY', ...terminalCommandEnvAssignments(env), shellQuote(binaryPath)].join(' ');
+}
+
+/** Escape a command for a double-quoted AppleScript string. */
+function escapeAppleScript(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+/** The error for a Linux system without a terminal, with a command the user can run themselves. */
+function noTerminalError(binaryPath: string, slashCommand: string): Error {
+  return new Error(`No terminal emulator found. Run this in a terminal and type ${slashCommand}: ${shellQuote(binaryPath)}`);
 }
 
 /** Wrap a path for safe inclusion in a POSIX shell command (handles spaces and quotes). */
@@ -168,14 +177,14 @@ export function registerClaudeCodeHandlers() {
       // Open the login terminal in the current project folder so the CLI's
       // /login lands in the same directory the user is working in.
       const cwd = resolveLoginCwd(workspacePath);
-      const escapedLaunch = buildTerminalLaunch(binaryPath, env);
+      const launch = buildTerminalLaunch(binaryPath, env);
 
       if (platform === 'darwin') {
         const cdPrefix = cwd ? `cd ${shellQuote(cwd)} && ` : '';
         const script = `
 tell application "Terminal"
   activate
-  do script "${cdPrefix}clear && echo 'Claude Code Authentication' && echo '' && echo 'Type /login and press Enter to authenticate.' && echo 'Complete the OAuth flow in your browser when prompted.' && echo 'When finished, type /quit to exit and close this window.' && echo '' && ${escapedLaunch}"
+  do script "${cdPrefix}clear && echo 'Claude Code Authentication' && echo '' && echo 'Type /login and press Enter to authenticate.' && echo 'Complete the OAuth flow in your browser when prompted.' && echo 'When finished, type /quit to exit and close this window.' && echo '' && ${escapeAppleScript(launch)}"
 end tell`;
 
         spawn('osascript', ['-e', script], {
@@ -193,27 +202,8 @@ end tell`;
         }).unref();
       } else {
         const cdPrefix = cwd ? `cd ${shellQuote(cwd)}; ` : '';
-        const terminals = ['gnome-terminal', 'konsole', 'xterm', 'x-terminal-emulator'];
-        let terminalOpened = false;
-
-        for (const terminal of terminals) {
-          try {
-            spawn(terminal, ['-e', `bash -c "${cdPrefix}clear; echo 'Claude Code Authentication'; echo ''; echo 'Type /login and press Enter to authenticate.'; echo 'Complete the OAuth flow in your browser when prompted.'; echo 'When finished, type /quit to exit.'; echo ''; ${escapedLaunch}"`], {
-              env,
-              detached: true,
-              stdio: 'ignore',
-              ...(cwd ? { cwd } : {})
-            }).unref();
-            terminalOpened = true;
-            break;
-          } catch (error) {
-            // Terminal not available, try next one
-          }
-        }
-
-        if (!terminalOpened) {
-          throw new Error('No terminal emulator found. Please run "' + binaryPath + '" manually and type /login to authenticate.');
-        }
+        const script = `${cdPrefix}clear; echo 'Claude Code Authentication'; echo ''; echo 'Type /login and press Enter to authenticate.'; echo 'Complete the OAuth flow in your browser when prompted.'; echo 'When finished, type /quit to exit.'; echo ''; ${launch}`;
+        if (!await openLinuxTerminal(script, { env, cwd })) throw noTerminalError(binaryPath, '/login');
       }
 
       return {
@@ -240,13 +230,13 @@ end tell`;
         const expectedPkg = `@anthropic-ai/claude-agent-sdk-${platform}-${process.arch}`;
         throw new Error(`Claude Agent SDK native binary not found (looking for ${expectedPkg}, arch=${process.arch}). Check main.log for details.`);
       }
-      const escapedLaunch = buildTerminalLaunch(binaryPath, env);
+      const launch = buildTerminalLaunch(binaryPath, env);
 
       if (platform === 'darwin') {
         const script = `
 tell application "Terminal"
   activate
-  do script "clear && echo 'Claude Code Logout' && echo '' && echo 'Type /logout and press Enter to logout:' && echo '' && ${escapedLaunch}"
+  do script "clear && echo 'Claude Code Logout' && echo '' && echo 'Type /logout and press Enter to logout:' && echo '' && ${escapeAppleScript(launch)}"
 end tell`;
 
         spawn('osascript', ['-e', script], {
@@ -262,26 +252,8 @@ end tell`;
           shell: true
         }).unref();
       } else {
-        const terminals = ['gnome-terminal', 'konsole', 'xterm', 'x-terminal-emulator'];
-        let terminalOpened = false;
-
-        for (const terminal of terminals) {
-          try {
-            spawn(terminal, ['-e', `bash -c "clear; echo 'Claude Code Logout'; echo ''; echo 'Type /logout and press Enter to logout:'; echo ''; ${escapedLaunch}"`], {
-              env,
-              detached: true,
-              stdio: 'ignore'
-            }).unref();
-            terminalOpened = true;
-            break;
-          } catch (error) {
-            // Terminal not available, try next one
-          }
-        }
-
-        if (!terminalOpened) {
-          throw new Error('No terminal emulator found. Please run "' + binaryPath + '" manually and type /logout in your terminal.');
-        }
+        const script = `clear; echo 'Claude Code Logout'; echo ''; echo 'Type /logout and press Enter to logout:'; echo ''; ${launch}`;
+        if (!await openLinuxTerminal(script, { env })) throw noTerminalError(binaryPath, '/logout');
       }
 
       return {

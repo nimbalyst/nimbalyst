@@ -2501,9 +2501,12 @@ export const openInExternalEditorAtom = atom(
 
     if (typeof window !== 'undefined' && window.electronAPI) {
       try {
-        await window.electronAPI.openInExternalEditor(filePath);
+        const result = await window.electronAPI.openInExternalEditor(filePath);
+        if (!result.success) throw new Error(result.error);
       } catch (error) {
         console.error('[appSettings] Failed to open in external editor:', error);
+        const { errorNotificationService } = await import('../../services/ErrorNotificationService');
+        errorNotificationService.showError('Could not open external editor', error instanceof Error ? error.message : String(error));
       }
     }
   }
