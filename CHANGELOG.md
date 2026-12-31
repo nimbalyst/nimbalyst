@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- Bug fixes go here -->
 - The project an agent session acts for is settled when the session starts. If its folder, or a link its connection was opened under, is later pointed at another project, its session tools and permission mode keep acting for the original project. A tool call from a linked directory that leads outside the project is checked under the project's own permission mode.
 - Login status, sign-in and the model list now use your Custom Claude Installation instead of always running the bundled one.
+- "Install in terminal" shows the terminal right away, and terminals started as `sh` load your bash settings where `sh` is bash.
 
 ### Removed
 <!-- Removed features go here -->
