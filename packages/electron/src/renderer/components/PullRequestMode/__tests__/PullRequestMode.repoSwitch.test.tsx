@@ -72,7 +72,6 @@ vi.mock('../../../../main/file/GitRefWatcher', () => ({ gitRefWatcher: { start: 
 vi.mock('../../../../main/services/WorktreeStore', () => ({
   createWorktreeStore: () => ({
     findByPullRequest: async () => null,
-    getAllPaths: async () => new Set(m.worktrees.map((row) => row.path)),
     create: async (row: any) => { m.worktrees.push({ ...row }); },
     linkPullRequest: async (id: string, link: any) => { Object.assign(m.worktrees.find((row) => row.id === id), link); },
     get: async (id: string) => m.worktrees.find((row) => row.id === id) ?? null,
