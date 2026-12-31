@@ -10,6 +10,9 @@ vi.mock('../../../services/BrowserSessionService', () => ({
 vi.mock('@nimbalyst/runtime/storage/repositories/AISessionsRepository', () => ({
   AISessionsRepository: { get: vi.fn(async () => null) },
 }));
+// The default rail lookup imports WindowManager on first use, and the real
+// module graph takes seconds to load, inside the first test that reaches it.
+vi.mock('../../../window/WindowManager', () => ({ findWorkspaceWindowMatch: () => null }));
 
 import {
   __resetAgentBrowserTabsForTests,
