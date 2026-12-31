@@ -504,8 +504,10 @@ describe('extension widget turn liveness', () => {
     try {
       render(transcript(cards.messages, true));
       await waitFor(() => expect(cards.seen).toHaveBeenLastCalledWith(true));
+      // `seen` fires while rendering and `mounts` in an effect after the commit,
+      // so the render being seen does not mean the cards have mounted yet.
+      await waitFor(() => expect(cards.mounts).toHaveBeenCalledTimes(3));
       const initialOwnershipRequests = cards.ownsExtensionToolWindow.mock.calls.length;
-      expect(cards.mounts).toHaveBeenCalledTimes(3);
       catalog.notify('catalog');
       await waitFor(() => expect(catalog.fetch).toHaveBeenCalledTimes(2));
       let finishOlderRequest: (names: string[]) => void = () => {};
