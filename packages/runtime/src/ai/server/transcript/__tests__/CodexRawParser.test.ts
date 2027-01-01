@@ -447,4 +447,114 @@ describe('CodexRawParser', () => {
       expect(completed.providerToolCallId).toBe(priorSyntheticId);
     });
   });
+
+  describe('terminal errors', () => {
+    it('surfaces an error nested in a task_complete event', async () => {
+      const parser = new CodexRawParser();
+      const msg = makeRawMessage({
+        content: JSON.stringify({
+          type: 'task_complete',
+          last_agent_message: null,
+          error: { message: 'Example provider failure' },
+        }),
+      });
+
+      const descriptors = await parser.parseMessage(msg, makeContext());
+
+      expect(descriptors).toEqual([
+        {
+          type: 'system_message',
+          text: 'Example provider failure',
+          systemType: 'error',
+          createdAt: msg.createdAt,
+        },
+      ]);
+    });
+
+    it('shows a terminal failure once when the stream also emitted an error event', async () => {
+      const parser = new CodexRawParser();
+      const ctx = makeContext();
+
+      const errorDescriptors = await parser.parseMessage(
+        makeRawMessage({
+          content: JSON.stringify({ type: 'error', message: 'Example provider failure' }),
+        }),
+        ctx,
+      );
+      const completeDescriptors = await parser.parseMessage(
+        makeRawMessage({
+          content: JSON.stringify({
+            type: 'task_complete',
+            last_agent_message: null,
+            error: { message: 'Example provider failure' },
+          }),
+        }),
+        ctx,
+      );
+
+      expect(errorDescriptors.filter(d => d.type === 'system_message')).toHaveLength(1);
+      expect(completeDescriptors.filter(d => d.type === 'system_message')).toHaveLength(0);
+    });
+
+    it('reports the same error again in a later turn after a new prompt', async () => {
+      const parser = new CodexRawParser();
+      const ctx = makeContext();
+
+      await parser.parseMessage(
+        makeRawMessage({
+          content: JSON.stringify({ type: 'error', message: 'Example provider failure' }),
+        }),
+        ctx,
+      );
+      await parser.parseMessage(
+        makeRawMessage({
+          direction: 'input',
+          content: JSON.stringify({ prompt: 'Try again' }),
+        }),
+        ctx,
+      );
+      const nextDescriptors = await parser.parseMessage(
+        makeRawMessage({
+          content: JSON.stringify({
+            type: 'task_complete',
+            last_agent_message: null,
+            error: { message: 'Example provider failure' },
+          }),
+        }),
+        ctx,
+      );
+
+      expect(nextDescriptors.filter(d => d.type === 'system_message')).toHaveLength(1);
+    });
+
+    it('reports the same error again after a turn.started event', async () => {
+      const parser = new CodexRawParser();
+      const ctx = makeContext();
+
+      await parser.parseMessage(
+        makeRawMessage({
+          content: JSON.stringify({ type: 'error', message: 'Example provider failure' }),
+        }),
+        ctx,
+      );
+      await parser.parseMessage(
+        makeRawMessage({
+          content: JSON.stringify({ type: 'turn.started' }),
+        }),
+        ctx,
+      );
+      const nextDescriptors = await parser.parseMessage(
+        makeRawMessage({
+          content: JSON.stringify({
+            type: 'task_complete',
+            last_agent_message: null,
+            error: { message: 'Example provider failure' },
+          }),
+        }),
+        ctx,
+      );
+
+      expect(nextDescriptors.filter(d => d.type === 'system_message')).toHaveLength(1);
+    });
+  });
 });

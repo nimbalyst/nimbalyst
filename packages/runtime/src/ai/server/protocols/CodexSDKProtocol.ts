@@ -195,6 +195,11 @@ export class CodexSDKProtocol implements AgentProtocol {
     let usage: { input_tokens: number; output_tokens: number; total_tokens: number } | undefined;
     let contextFillTokens: number | undefined;
     let contextWindow: number | undefined;
+    // Errors already surfaced in this turn. A stream can report the same
+    // terminal failure twice (a standalone `error` event followed by
+    // `task_complete` / `turn.failed` carrying it); surface it once. Local to
+    // this turn, so a later turn starts clean and can report its own error.
+    const surfacedErrors = new Set<string>();
 
     try {
       // Run the thread with streaming
@@ -230,11 +235,14 @@ export class CodexSDKProtocol implements AgentProtocol {
 
           // Error event
           if (parsedEvent.error) {
-            yield {
-              type: 'error',
-              error: parsedEvent.error,
-              metadata: { rawEvent: parsedEvent.rawEvent },
-            };
+            if (!surfacedErrors.has(parsedEvent.error)) {
+              surfacedErrors.add(parsedEvent.error);
+              yield {
+                type: 'error',
+                error: parsedEvent.error,
+                metadata: { rawEvent: parsedEvent.rawEvent },
+              };
+            }
             continue;
           }
 

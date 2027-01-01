@@ -139,3 +139,59 @@ describe('parseCodexEvent token_count parsing', () => {
     });
   });
 });
+
+describe('parseCodexEvent terminal errors', () => {
+  it('extracts an error nested in a task_complete event with no reply', () => {
+    const event = {
+      type: 'task_complete',
+      last_agent_message: null,
+      error: { message: 'Example provider failure' },
+    };
+
+    expect(parseCodexEvent(event)).toContainEqual({
+      error: 'Example provider failure',
+      rawEvent: event,
+    });
+  });
+
+  it('keeps a task_complete reply as text with no error', () => {
+    const parsed = parseCodexEvent({
+      type: 'task_complete',
+      last_agent_message: { text: 'Example reply' },
+    });
+
+    expect(parsed.some((event) => event.error)).toBe(false);
+    expect(parsed.some((event) => event.text === 'Example reply')).toBe(true);
+  });
+
+  it('treats a task_complete without a reply or error as a cancellation, not an error', () => {
+    expect(parseCodexEvent({ type: 'task_complete', last_agent_message: null })).toEqual([]);
+  });
+
+  it('extracts an error from a turn.failed event', () => {
+    const event = { type: 'turn.failed', error: { message: 'Example provider failure' } };
+
+    expect(parseCodexEvent(event)).toContainEqual({
+      error: 'Example provider failure',
+      rawEvent: event,
+    });
+  });
+
+  it('still surfaces a standalone error event', () => {
+    const event = { type: 'error', message: 'Example provider failure' };
+
+    expect(parseCodexEvent(event)).toContainEqual({
+      error: 'Example provider failure',
+      rawEvent: event,
+    });
+  });
+
+  it('extracts a plain-string error nested in a task_complete event', () => {
+    const event = { type: 'task_complete', last_agent_message: null, error: 'Example provider failure' };
+
+    expect(parseCodexEvent(event)).toContainEqual({
+      error: 'Example provider failure',
+      rawEvent: event,
+    });
+  });
+});

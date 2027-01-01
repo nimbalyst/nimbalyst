@@ -37,6 +37,14 @@ export class CodexRawParser implements IRawMessageParser {
    * ParseContext.findActiveToolCallByRawProviderId.
    */
   private inFlightSyntheticIds: Map<string, string> = new Map();
+  /**
+   * Last error text surfaced in the current turn. A Codex turn can report the
+   * same failure on a standalone `error` event and again on the completion
+   * event (`task_complete` / `turn.failed`); the transcript shows it once.
+   * Reset when a new turn starts (a user prompt or a turn-start event), so a
+   * later turn that fails with the same message is still shown.
+   */
+  private lastTurnErrorText: string | null = null;
 
   async parseMessage(
     msg: RawMessage,
@@ -60,6 +68,8 @@ export class CodexRawParser implements IRawMessageParser {
 
   private parseInputMessage(msg: RawMessage): CanonicalEventDescriptor[] {
     const descriptors: CanonicalEventDescriptor[] = [];
+    // A user prompt starts a new turn.
+    this.lastTurnErrorText = null;
 
     try {
       const parsed = JSON.parse(msg.content);
@@ -136,6 +146,15 @@ export class CodexRawParser implements IRawMessageParser {
     try {
       const parsed = JSON.parse(msg.content);
 
+      // A turn-start event begins a new turn: let the same error text surface
+      // again if this turn fails the same way.
+      const rawEventType = parsed && typeof parsed === 'object'
+        ? (parsed as Record<string, unknown>).type
+        : undefined;
+      if (rawEventType === 'turn.started' || rawEventType === 'task_started') {
+        this.lastTurnErrorText = null;
+      }
+
       // Handle todo_list items directly from raw JSON (not in ParsedCodexEvent)
       const item = parsed.item;
       if (item && typeof item === 'object' && !Array.isArray(item)) {
@@ -169,12 +188,15 @@ export class CodexRawParser implements IRawMessageParser {
 
       for (const ce of codexEvents) {
         if (ce.error) {
-          descriptors.push({
-            type: 'system_message',
-            text: ce.error,
-            systemType: 'error',
-            createdAt: msg.createdAt,
-          });
+          if (ce.error !== this.lastTurnErrorText) {
+            this.lastTurnErrorText = ce.error;
+            descriptors.push({
+              type: 'system_message',
+              text: ce.error,
+              systemType: 'error',
+              createdAt: msg.createdAt,
+            });
+          }
         }
 
         if (ce.text) {
