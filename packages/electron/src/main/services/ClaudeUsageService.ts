@@ -373,8 +373,9 @@ class ClaudeUsageServiceImpl {
         }
 
         const data = await response.json();
-
-        return parseClaudeUsageResponse(data, Date.now());
+        return parseClaudeUsageResponse(data, Date.now(), (skipped) => {
+          logger.main.warn(`[ClaudeUsageService] ${skipped} scoped usage limit(s) had no model name or no usable percent and are not shown`);
+        });
       } catch (error) {
         lastError = error instanceof Error ? error : new Error(String(error));
 

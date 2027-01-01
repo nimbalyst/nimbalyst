@@ -38,13 +38,14 @@ describe('gutter elapsed markers', () => {
       screen.getByTestId('claude-usage-indicator').querySelectorAll('circle'),
       circle => Number(circle.getAttribute('r')),
     ));
-    expect(Number(marker.getAttribute('y1'))).toBeCloseTo(16 + outerRadius() - 1.5);
-    expect(Number(marker.getAttribute('y2'))).toBeCloseTo(16 + outerRadius() + 1.5);
-    expect(marker.closest('svg')?.querySelectorAll('circle')).toHaveLength(2);
+    expect(Number(marker.getAttribute('y1'))).toBeCloseTo(16 + outerRadius() - 1.25);
+    expect(Number(marker.getAttribute('y2'))).toBeCloseTo(16 + outerRadius() + 1.25);
+    // Claude nests its weekly ring inside the session ring: a track and a band for each.
+    expect(marker.closest('svg')?.querySelectorAll('circle')).toHaveLength(4);
     cleanup();
     showClaude(reset(7 * 24 * hour * .75), undefined, false);
     marker = screen.getByTestId('claude-usage-time-marker');
-    expect(Number(marker.getAttribute('y1'))).toBeCloseTo(16 + outerRadius() - 1.5);
+    expect(Number(marker.getAttribute('y1'))).toBeCloseTo(16 + outerRadius() - 1.25);
   });
   it('places Codex at the selected window angle and adds no ring', () => {
     showCodex(reset(5 * hour * .75), 300);
@@ -69,7 +70,7 @@ describe('gutter elapsed markers', () => {
   it('advances while mounted and disappears after the reset', () => {
     showClaude(reset(30_000));
     // 30 seconds before the session resets the tick sits just short of twelve o'clock.
-    expect(Number(screen.getByTestId('claude-usage-time-marker').getAttribute('x1'))).toBeCloseTo(26.5, 1);
+    expect(Number(screen.getByTestId('claude-usage-time-marker').getAttribute('x1'))).toBeCloseTo(28.75, 1);
     expect(Number(screen.getByTestId('claude-usage-time-marker').getAttribute('y1'))).toBeLessThan(16);
     act(() => vi.advanceTimersByTime(30_000));
     expect(screen.queryByTestId('claude-usage-time-marker')).toBeNull();
