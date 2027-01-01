@@ -62,6 +62,12 @@ const CONTROLS = {
     aliases: ['blocked notifications', 'permission notifications', 'waiting for input'],
   },
 
+  'fonts.interface': { title: 'Interface font', aliases: ['ui font', 'font family', 'typeface'] },
+  'fonts.zoom': { title: 'Interface zoom (%)', aliases: ['ui scale', 'text size', 'font size'] },
+  'fonts.code': { title: 'Code font', aliases: ['monospace font', 'editor font', 'terminal font'] },
+  'fonts.editor-size': { title: 'Code editor size (px)', aliases: ['editor font size'] },
+  'fonts.terminal-size': { title: 'Terminal size (px)', aliases: ['terminal font size'] },
+
   'dictation.enabled': { title: 'Dictation', aliases: ['speech to text', 'microphone', 'dictate'] },
   'dictation.engine': { title: 'Speech engine', aliases: ['dictation engine', 'on-device'], requires: 'dictation.enabled' },
   'dictation.language': { title: 'Language', aliases: ['dictation language'], requires: 'dictation.enabled' },

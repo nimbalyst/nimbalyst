@@ -6,12 +6,13 @@ import {
   DEFAULT_UI_FONT_STACK,
   toFontFamilyCss,
 } from '../../../utils/fontSettings';
+import { settingAnchor, SETTINGS_CONTROLS, type SettingId } from '../settingsControls';
 
 const INPUT_CLASS =
   'w-full py-2 px-3 rounded-md text-sm bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)]';
 
 interface FamilyFieldProps {
-  label: string;
+  setting: SettingId;
   description: string;
   value: string;
   fallback: string;
@@ -21,7 +22,7 @@ interface FamilyFieldProps {
 }
 
 const FamilyField: React.FC<FamilyFieldProps> = ({
-  label,
+  setting,
   description,
   value,
   fallback,
@@ -29,6 +30,7 @@ const FamilyField: React.FC<FamilyFieldProps> = ({
   onFocusLoad,
   onCommit,
 }) => {
+  const label = SETTINGS_CONTROLS[setting].title;
   const [draft, setDraft] = useState(value);
   const [open, setOpen] = useState(false);
   useEffect(() => setDraft(value), [value]);
@@ -50,7 +52,7 @@ const FamilyField: React.FC<FamilyFieldProps> = ({
   };
 
   return (
-    <div className="fonts-panel-field mb-4">
+    <div {...settingAnchor(setting)} className="fonts-panel-field mb-4">
       <span className="block text-sm font-medium text-[var(--nim-text)]">{label}</span>
       <span className="block text-xs text-[var(--nim-text-muted)] mb-2">{description}</span>
       <input
@@ -111,14 +113,14 @@ const FamilyField: React.FC<FamilyFieldProps> = ({
 };
 
 interface SizeFieldProps {
-  label: string;
+  setting: SettingId;
   value: number;
   min: number;
   max: number;
   onCommit: (value: number) => void;
 }
 
-const SizeField: React.FC<SizeFieldProps> = ({ label, value, min, max, onCommit }) => {
+const SizeField: React.FC<SizeFieldProps> = ({ setting, value, min, max, onCommit }) => {
   const [draft, setDraft] = useState(String(value));
   useEffect(() => setDraft(String(value)), [value]);
 
@@ -134,8 +136,8 @@ const SizeField: React.FC<SizeFieldProps> = ({ label, value, min, max, onCommit 
   };
 
   return (
-    <label className="fonts-panel-field block mb-4">
-      <span className="block text-sm font-medium text-[var(--nim-text)] mb-2">{label}</span>
+    <label {...settingAnchor(setting)} className="fonts-panel-field block mb-4">
+      <span className="block text-sm font-medium text-[var(--nim-text)] mb-2">{SETTINGS_CONTROLS[setting].title}</span>
       <input
         type="number"
         className={`${INPUT_CLASS} w-24`}
@@ -179,13 +181,13 @@ export const FontsPanel: React.FC = () => {
         fallback={DEFAULT_UI_FONT_STACK}
         families={families}
         onFocusLoad={load}
-        label="Interface font"
+        setting="fonts.interface"
         description="Menus, sidebars, chat and documents."
         value={uiFamily}
         onCommit={(value) => void setUiFamily(value)}
       />
       <SizeField
-        label="Interface zoom (%)"
+        setting="fonts.zoom"
         min={50}
         max={300}
         value={uiScale}
@@ -195,20 +197,20 @@ export const FontsPanel: React.FC = () => {
         fallback={DEFAULT_CODE_FONT_STACK}
         families={families}
         onFocusLoad={load}
-        label="Code font"
+        setting="fonts.code"
         description="Code editors, diffs and the terminal."
         value={codeFamily}
         onCommit={(value) => void setCodeFamily(value)}
       />
       <SizeField
-        label="Code editor size (px)"
+        setting="fonts.editor-size"
         min={8}
         max={32}
         value={editorSize}
         onCommit={(value) => void setEditorSize(value)}
       />
       <SizeField
-        label="Terminal size (px)"
+        setting="fonts.terminal-size"
         min={8}
         max={32}
         value={terminalSize}
