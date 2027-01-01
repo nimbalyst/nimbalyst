@@ -8,6 +8,7 @@ vi.mock('@nimbalyst/runtime/electron/claudeCodeEnvironment', () => ({
   setupClaudeCodeEnvironment: vi.fn(),
   resolveClaudeCodeExecutablePath: vi.fn(),
 }));
+vi.mock('../../SettingsService', () => ({ getSettingsService: vi.fn() }));
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: vi.fn() }));
 
 import {

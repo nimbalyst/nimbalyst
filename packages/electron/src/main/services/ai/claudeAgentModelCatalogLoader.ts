@@ -1,13 +1,11 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import {
-  resolveClaudeCodeExecutablePath,
-  setupClaudeCodeEnvironment,
-} from '@nimbalyst/runtime/electron/claudeCodeEnvironment';
+import { setupClaudeCodeEnvironment } from '@nimbalyst/runtime/electron/claudeCodeEnvironment';
 import {
   setClaudeAgentModelCatalog,
   type ClaudeSdkModelInfo,
 } from '@nimbalyst/runtime/ai/claudeAgentModelCatalog';
 import { logger } from '../../utils/logger';
+import { resolveClaudeExecutable } from './claudeExecutable';
 
 /**
  * Loads the Claude Agent model list from the bundled SDK
@@ -39,11 +37,8 @@ export function onClaudeAgentModelCatalogChanged(listener: () => void): () => vo
 
 async function listModelsFromSdk(): Promise<readonly ClaudeSdkModelInfo[]> {
   const env = setupClaudeCodeEnvironment();
-  // The same bundled binary a turn runs, so the list matches what can run.
-  const pathToClaudeCodeExecutable = resolveClaudeCodeExecutablePath({
-    pathValue: env.PATH,
-    allowSystemFallback: false,
-  });
+  // The same binary a turn runs, so the list matches what can run.
+  const pathToClaudeCodeExecutable = resolveClaudeExecutable();
   if (!pathToClaudeCodeExecutable) throw new Error('Bundled Claude runtime not found');
 
   const session = query({ prompt: '', options: { env, pathToClaudeCodeExecutable, persistSession: false } });
