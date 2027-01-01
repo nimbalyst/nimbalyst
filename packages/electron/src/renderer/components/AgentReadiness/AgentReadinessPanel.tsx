@@ -8,6 +8,7 @@ import { openAICodexAuthVersionAtom } from '../../store/atoms/openAICodexAuth';
 import { navigateToSettingsAtom } from '../../store/atoms/settingsNavigation';
 import { setWindowModeAtom } from '../../store/atoms/windowMode';
 import type { SettingsCategory } from '../Settings/SettingsSidebar';
+import { AgentInstallButton } from './AgentInstallButton';
 import { ClaudeSignInDialogHost } from './ClaudeSignInDialog';
 import { useAgentSignIn, useRefreshReadinessOnFocus } from './agentReadinessActions';
 
@@ -19,7 +20,8 @@ const ENABLE_OFFERED: ReadonlySet<string> = new Set(['opencode', 'copilot-cli'])
 /**
  * "Your agents": one row per installed agent with its readiness, a Sign in
  * button when it is known signed out, and an Enable button for a detected
- * OpenCode or Copilot that is off. Agents that are not installed sit behind
+ * OpenCode or Copilot that is off. An agent the app can download is listed with
+ * an Install button. Other agents that are not installed sit behind
  * "More agents" (Settings > AI). No props: the start page and the first
  * Agent-mode screen mount it as-is.
  */
@@ -35,7 +37,7 @@ export function AgentReadinessPanel(): React.ReactElement {
     setWindowMode('settings');
   };
 
-  const installed = (snapshot?.agents ?? []).filter((agent) => agent.installed);
+  const listed = (snapshot?.agents ?? []).filter((agent) => agent.installed || agent.install);
 
   return (
     <section className="agent-readiness-panel flex flex-col gap-1" aria-labelledby="agent-readiness-panel-title" data-testid="agent-readiness-panel">
@@ -46,7 +48,7 @@ export function AgentReadinessPanel(): React.ReactElement {
         <p className="agent-readiness-panel-loading m-0 text-[13px] text-nim-faint" role="status">Checking which agents are installed...</p>
       ) : (
         <ul className="agent-readiness-panel-list m-0 flex list-none flex-col gap-1 p-0">
-          {installed.map((agent) => (
+          {listed.map((agent) => (
             <AgentReadinessRow key={agent.id} agent={agent} />
           ))}
         </ul>
@@ -98,10 +100,15 @@ function AgentReadinessRow({ agent }: { agent: AgentReadiness }): React.ReactEle
       </span>
       <span className="agent-readiness-row-text flex min-w-0 flex-1 flex-col">
         <span className="agent-readiness-row-label text-[13px] font-medium text-nim">{agent.label}</span>
-        <span className="agent-readiness-row-detail truncate text-[12px] text-nim-faint">{agent.detail}</span>
+        <span className="agent-readiness-row-detail truncate text-[12px] text-nim-faint">{agent.install?.error ?? agent.detail}</span>
       </span>
       <span className="agent-readiness-row-status flex shrink-0 items-center gap-2 text-[12px]" aria-live="polite">
-        {showEnable ? (
+        {agent.install ? (
+          <AgentInstallButton
+            agent={agent}
+            className="agent-readiness-row-install cursor-pointer rounded-md border border-nim bg-nim-secondary px-2.5 py-1 text-[12px] font-medium text-nim hover:bg-nim-hover disabled:cursor-not-allowed disabled:opacity-60"
+          />
+        ) : showEnable ? (
           <>
             <span className="text-nim-faint">Off</span>
             <button

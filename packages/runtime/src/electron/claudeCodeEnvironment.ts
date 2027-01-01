@@ -141,6 +141,7 @@ export function findOrphanedClaudeUpdateFiles(): string[] {
 }
 
 export function describeMissingClaudeRuntime(): string {
+  if (getHostEnvironment().installedAgentDir?.('claude-code')) return 'Claude Agent is not installed. Install it on the start page.';
   const orphans = findOrphanedClaudeUpdateFiles();
   return MISSING_CLAUDE_RUNTIME_MESSAGE + (orphans.length
     ? ` (${orphans.length} preserved self-update file(s) could not be verified.)`
@@ -169,6 +170,12 @@ export function resolveNativeBinaryPath(): string | undefined {
     } catch {
       return undefined;
     }
+  }
+
+  const installedDir = getHostEnvironment().installedAgentDir?.('claude-code');
+  if (installedDir) {
+    const installedPath = path.join(installedDir, binaryName);
+    return fs.existsSync(installedPath) ? installedPath : undefined;
   }
 
   // Packaged mode: construct path to the asar-unpacked binary

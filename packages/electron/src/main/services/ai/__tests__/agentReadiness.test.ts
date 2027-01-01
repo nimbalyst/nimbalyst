@@ -48,6 +48,7 @@ function makeDeps(overrides: Partial<AgentReadinessDeps> = {}): AgentReadinessDe
     hasClaudeApiKey: () => false,
     resolveClaudeBinary: () => '/bundled/claude',
     resolveCodexBinary: () => '/bundled/codex',
+    getInstallState: () => undefined,
     runClaudeAuthStatus: vi.fn(async (): Promise<ClaudeAuthStatusRun> => ({ stdout: SIGNED_OUT_JSON, exitCode: 1, timedOut: false })),
     readFile: () => null,
     exists: () => false,
@@ -205,5 +206,36 @@ describe('AgentReadinessService', () => {
     auth = '{"OPENAI_API_KEY":"sk-x"}';
     await service.refresh();
     expect(deps.events).toContainEqual({ name: 'agent_sign_in_completed', props: { provider: 'openai-codex', surface: 'start_page' } });
+  });
+
+  it('offers a download only while the agent is not installed', () => {
+    let binary: string | undefined;
+    const service = new AgentReadinessService(makeDeps({
+      resolveClaudeBinary: () => binary,
+      getInstallState: () => ({ phase: 'available' }),
+    }));
+    service.start();
+    expect(claudeOf(service)).toMatchObject({ installed: false, install: { phase: 'available' }, detail: 'Not installed' });
+
+    binary = '/data/claude';
+    void service.refresh();
+    expect(claudeOf(service)).toMatchObject({ installed: true, install: undefined });
+  });
+
+  it('shows a changed binary at once, without waiting for the process probes', async () => {
+    let binary: string | undefined = '/custom/claude';
+    const deps = makeDeps({
+      resolveClaudeBinary: () => binary,
+      refreshHeadless: () => new Promise<void>(() => {}),
+    });
+    const service = new AgentReadinessService(deps);
+    service.start();
+    deps.openWindow();
+    await flush();
+
+    binary = undefined;
+    service.recheck();
+    const last = deps.broadcasts.at(-1) as ReturnType<AgentReadinessService['getSnapshot']>;
+    expect(last.agents.find((agent) => agent.id === 'claude-code')).toMatchObject({ installed: false });
   });
 });
