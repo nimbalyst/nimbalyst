@@ -526,5 +526,35 @@ describe('CodexRawParser', () => {
 
       expect(nextDescriptors.filter(d => d.type === 'system_message')).toHaveLength(1);
     });
+
+    it('reports the same error again after a turn.started event', async () => {
+      const parser = new CodexRawParser();
+      const ctx = makeContext();
+
+      await parser.parseMessage(
+        makeRawMessage({
+          content: JSON.stringify({ type: 'error', message: 'Example provider failure' }),
+        }),
+        ctx,
+      );
+      await parser.parseMessage(
+        makeRawMessage({
+          content: JSON.stringify({ type: 'turn.started' }),
+        }),
+        ctx,
+      );
+      const nextDescriptors = await parser.parseMessage(
+        makeRawMessage({
+          content: JSON.stringify({
+            type: 'task_complete',
+            last_agent_message: null,
+            error: { message: 'Example provider failure' },
+          }),
+        }),
+        ctx,
+      );
+
+      expect(nextDescriptors.filter(d => d.type === 'system_message')).toHaveLength(1);
+    });
   });
 });

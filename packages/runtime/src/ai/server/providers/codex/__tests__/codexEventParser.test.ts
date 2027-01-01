@@ -185,4 +185,13 @@ describe('parseCodexEvent terminal errors', () => {
       rawEvent: event,
     });
   });
+
+  it('extracts a plain-string error nested in a task_complete event', () => {
+    const event = { type: 'task_complete', last_agent_message: null, error: 'Example provider failure' };
+
+    expect(parseCodexEvent(event)).toContainEqual({
+      error: 'Example provider failure',
+      rawEvent: event,
+    });
+  });
 });
