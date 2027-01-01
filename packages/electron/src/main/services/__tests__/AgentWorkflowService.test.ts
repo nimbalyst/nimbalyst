@@ -336,6 +336,28 @@ Run whenever the model decides it applies.
     expect(entries.some(entry => entry.name === 'hidden-skill-test')).toBe(false);
   });
 
+  it('lists the host /btw command for Claude Agent and Codex sessions ahead of a same-named file, and not for Gemini', async () => {
+    const commandsDir = path.join(workspacePath, '.claude', 'commands');
+    fs.mkdirSync(commandsDir, { recursive: true });
+    fs.writeFileSync(path.join(commandsDir, 'btw.md'), 'A project command that /btw shadows.\n', 'utf-8');
+    const service = new AgentWorkflowService(workspacePath, {
+      userHomePath,
+      extensionDirectoriesLoader: async () => [],
+      nativeClaudePluginPathsLoader: async () => [],
+      releaseChannelLoader: () => 'stable',
+    });
+
+    const claude = (await service.listEntries({ provider: 'claude-code', nativeCommands: ['btw', 'compact'] }))
+      .filter(entry => entry.name === 'btw');
+    expect(claude).toEqual([expect.objectContaining({ id: 'host:command:btw', source: 'builtin', argumentHint: '<question>' })]);
+
+    const codex = await service.listEntries({ provider: 'openai-codex', nativeCommands: [] });
+    expect(codex.filter(entry => entry.name === 'btw')).toEqual([expect.objectContaining({ id: 'host:command:btw' })]);
+
+    const gemini = await service.listEntries({ provider: 'antigravity-gemini-agent', nativeCommands: ['btw'] });
+    expect(gemini.some(entry => entry.id === 'host:command:btw')).toBe(false);
+  });
+
   it('extracts a fallback description from Claude command bodies before exporting to Codex skills', async () => {
     const commandsDir = path.join(workspacePath, '.claude', 'commands');
     fs.mkdirSync(commandsDir, { recursive: true });
@@ -902,10 +924,10 @@ Inspect the target issue, patch the code, and explain the fix.
     });
 
     // Codex keeps its own builtin copy: its native list really is builtins.
-    const [codexReview] = await service.listEntries({
+    const codexReview = (await service.listEntries({
       provider: 'openai-codex',
       nativeCommands: ['review'],
-    });
+    })).find(entry => entry.name === 'review')!;
     expect(codexReview.source).toBe('builtin');
     expect(codexReview.description).toBe(CODEX_REVIEW_DESCRIPTION);
   });

@@ -21,6 +21,7 @@ import { beginSessionStop } from '../sessionStopGeneration';
 import { claudeCliTypingSettled } from '../claudeCliTurnTracker';
 import type { AIServiceContext } from './AIServiceContext';
 import { resetMcpAppMessages } from '../mcpAppMessageLimit';
+import { cancelSideQuestion, runSideQuestion } from '../sideQuestionService';
 
 /**
  * Stopping and compacting an in-flight turn.
@@ -81,6 +82,15 @@ export function registerTurnControlHandlers(ctx: AIServiceContext): void {
       return { delivered: false };
     }
   });
+
+  // `/btw`: a tool-free side question answered from the session's context.
+  // It never enters the transcript and never touches the running turn.
+  safeHandle('ai:askSideQuestion', (_event, sessionId: string, question: string, requestId: string) =>
+    runSideQuestion({ getApiKeyForProvider: (provider, path) => ctx.getApiKeyForProvider(provider, path) },
+      { sessionId, question, requestId })
+  );
+
+  safeHandle('ai:cancelSideQuestion', (_event, requestId: string) => cancelSideQuestion(requestId));
 
   // #1252: compact via the provider's real RPC. The renderer used to send
   // the literal string "/compact" as a user turn, which only ever worked for

@@ -59,6 +59,7 @@ function getCommandIcon(command: SlashCommandEntry): string {
 
   if (command.source === 'builtin') {
     const builtinIcons: Record<string, string> = {
+      'btw': 'forum',
       'compact': 'compress',
       'clear': 'delete_sweep',
       'context': 'info',

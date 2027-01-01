@@ -43,6 +43,7 @@ import {
   ToolResult,
 } from './ProtocolInterface';
 import { JsonRpcClient, JsonRpcError, JsonRpcNotSentError } from './codexAppServer/jsonRpcClient';
+import { runCodexSideQuestion } from './codexAppServer/codexSideQuestion';
 import type { SteerTurnResult } from '../AIProvider';
 import { observeCodexShellTracking, prepareCodexShellTracking, type CodexShellTrackingRegistration } from './codexAppServer/shellTracking';
 import {
@@ -493,6 +494,24 @@ export class CodexAppServerProtocol implements AgentProtocol {
       raw.steerTarget = undefined;
       raw.shellTracking?.endTurn();
     }
+  }
+
+  /**
+   * `/btw`: answer a side question from the thread's conversation in a
+   * temporary fork on its own app-server process (see codexSideQuestion.ts).
+   */
+  async askSideQuestion(threadId: string, question: string, options: {
+    workspacePath: string; env?: Record<string, string> | null; signal: AbortSignal;
+  }): Promise<string> {
+    const binary = resolveCodexBinaryPath(this.resolveCodexPathOverride);
+    const env = this.buildEnv({
+      workspacePath: options.workspacePath,
+      raw: options.env ? { codexEnv: options.env } : {},
+    } as SessionOptions, binary);
+    return runCodexSideQuestion({
+      binary, env, cwd: options.workspacePath, threadId, question, signal: options.signal,
+      clientInfo: this.clientInfo, terminate: this.terminateProcessTree,
+    });
   }
 
   async steerCurrentTurn(session: ProtocolSession, text: string): Promise<SteerTurnResult> {

@@ -63,6 +63,8 @@ export const SEND_BLOCKED_REASONS = [
   'mode_switch_failed',
   'slash_command_only',
   'slash_command_clear',
+  // `/btw`: answered as a side question, never sent as a turn.
+  'slash_command_btw',
   // The trust notice held the send for a click and the user dismissed it
   // instead; the draft stays in the composer.
   'trust_not_confirmed',

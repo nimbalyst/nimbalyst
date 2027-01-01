@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- Ask a quick side question with `/btw <question>` in Claude Agent and Codex sessions, even while the agent is working; the answer appears in a dismissible card and is never added to the conversation.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
