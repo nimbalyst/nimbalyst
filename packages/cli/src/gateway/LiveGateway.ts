@@ -106,7 +106,25 @@ export class LiveGateway implements TrackerGateway {
 
   async listTypes(workspace: string): Promise<TrackerTypeSummary[]> {
     const result = await this.client.callTool(workspace, 'tracker_list_types', {});
-    const types: any[] = result.structured?.types ?? result.structured?.items ?? [];
+    if (result.isError) throw connectionError(result.summary ?? 'Failed to list tracker types.');
+
+    const structured = result.structured;
+    const types: any[] = structured?.types ?? structured?.items;
+    // Keep the untagged types/items compatibility forms. A tagged native
+    // response must carry its count; supplied metadata must describe this list.
+    if (
+      !structured || typeof structured !== 'object' || Array.isArray(structured)
+      || !Array.isArray(types)
+      || (structured.action !== undefined && structured.action !== 'listed-types')
+      || (structured.action === 'listed-types' && structured.count === undefined)
+      || (structured.count !== undefined && structured.count !== types.length)
+      || types.some((t) => (
+        !t || typeof t !== 'object' || Array.isArray(t)
+        || typeof (t.type ?? t.name) !== 'string' || (t.type ?? t.name).length === 0
+      ))
+    ) {
+      throw connectionError('Invalid or incomplete tracker type list response.');
+    }
     return types.map((t) => ({
       type: t.type ?? t.name,
       displayName: t.displayName,

@@ -28,6 +28,26 @@ function validatePackagedTutorialProject(resourcesDir) {
 
 exports.validatePackagedTutorialProject = validatePackagedTutorialProject;
 
+function validateCliDist(dist) {
+  const cliBundle = path.join(dist, 'bin', 'cli-bundled.js');
+  const cliPackage = path.join(dist, 'package.json');
+  const stat = fs.statSync(cliBundle, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.size === 0) {
+    throw new Error(`[validate-extra-resources] nim CLI bundle is missing or empty: ${cliBundle}`);
+  }
+  try {
+    if (JSON.parse(fs.readFileSync(cliPackage, 'utf8')).type !== 'module') throw new Error('Expected ESM');
+  } catch (cause) {
+    throw new Error(`[validate-extra-resources] nim CLI ESM manifest is missing or invalid: ${cliPackage}`, { cause });
+  }
+}
+
+function validatePackagedCliBundle(resourcesDir) {
+  validateCliDist(path.join(resourcesDir, 'nim', 'dist'));
+}
+
+exports.validatePackagedCliBundle = validatePackagedCliBundle;
+
 function validateExtraResourceSources() {
   const packageDir = path.join(__dirname, '..');
   const packageJson = JSON.parse(
@@ -128,6 +148,8 @@ function validateExtraResourceSources() {
     );
     process.exit(1);
   }
+
+  validateCliDist(path.resolve(packageDir, '../cli/dist'));
 
   // Packages whose postinstall fetches an external binary, OR whose binary
   // is installed by a separate step (cross-arch claude-agent-sdk-*). The
