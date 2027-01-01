@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- The GitHub panel can point at any repository in a multi-repo project, chosen from a picker in its header and remembered per project; a PR opened as a worktree branches from that repository
 
 ### Changed
 <!-- Changes to existing functionality go here -->
@@ -67,6 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Claude Code sessions skip the Git snapshot before a Bash command made up only of simple reads such as `cat`, `grep` or `ls`; `git`, `rg` and others still take it.
 - In Codex and Gemini sessions, an answer to one form does not also answer another open form when its id identifies it; a desktop answer after the call ended is sent as a message.
 - A message sent while Claude background work is running can join the reply in progress once that reply has started.
+- Git repositories cloned inside a project and ignored by its `.gitignore` now get status badges and appear in the Git panel's repo picker and the title-bar branch menu.
 
 ## [0.88.0] - 2026-12-26
 

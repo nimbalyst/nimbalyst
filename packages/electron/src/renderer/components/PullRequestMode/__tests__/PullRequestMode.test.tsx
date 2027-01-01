@@ -271,7 +271,28 @@ describe('PullRequestMode review session action', () => {
     fireEvent.click(screen.getByTestId('open-worktree'));
 
     await waitFor(() => expect(store.get(windowModeAtom)).toBe('agent'));
-    expect(mocks.openWorktree).toHaveBeenCalledWith('/workspace', 'nimbalyst/nimbalyst', 1408, 'upstream');
+    expect(mocks.openWorktree).toHaveBeenCalledWith('/workspace', 'nimbalyst/nimbalyst', 1408, 'upstream', undefined);
+  });
+
+  it('asks for a worktree in the repository chosen in the panel, from the git remote read there', async () => {
+    store.set(prRemoteAtom, {
+      workspacePath: '/workspace',
+      repoPath: '/workspace/api',
+      remote: 'nimbalyst/nimbalyst',
+      host: 'github.com',
+      remoteName: 'upstream',
+    });
+    mocks.openWorktree.mockReset().mockResolvedValue({ id: 'wt-1' });
+    render(
+      <JotaiProvider store={store}>
+        <PullRequestMode workspacePath="/workspace" workspaceName="workspace" isActive />
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId('open-worktree'));
+
+    await waitFor(() => expect(store.get(windowModeAtom)).toBe('agent'));
+    expect(mocks.openWorktree).toHaveBeenCalledWith('/workspace', 'nimbalyst/nimbalyst', 1408, 'upstream', '/workspace/api');
   });
 
   it('still asks for a worktree when the remote name is unknown', async () => {
@@ -285,7 +306,7 @@ describe('PullRequestMode review session action', () => {
     fireEvent.click(screen.getByTestId('open-worktree'));
 
     await waitFor(() => expect(store.get(windowModeAtom)).toBe('agent'));
-    expect(mocks.openWorktree).toHaveBeenCalledWith('/workspace', 'nimbalyst/nimbalyst', 1408, undefined);
+    expect(mocks.openWorktree).toHaveBeenCalledWith('/workspace', 'nimbalyst/nimbalyst', 1408, undefined, undefined);
   });
 
   it('shows the reason when the worktree cannot be opened', async () => {

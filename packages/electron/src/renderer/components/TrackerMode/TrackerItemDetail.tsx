@@ -307,7 +307,7 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
   // jump. Reference-based (url-field match or explicit link), any item type.
   const prRemote = useAtomValue(prRemoteAtom);
   const prReference = useMemo(() => {
-    if (!item || !prRemote || prRemote.workspacePath !== workspacePath) return null;
+    if (!item || !prRemote?.remote || prRemote.workspacePath !== workspacePath) return null;
     const wanted = prRemote.remote.toLowerCase();
     return getRecordPrReferences(item).find((ref) => ref.remote === wanted) ?? null;
   }, [item, prRemote, workspacePath]);

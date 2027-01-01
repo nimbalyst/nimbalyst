@@ -20,8 +20,10 @@ import {
   ghCliStatusAtom,
   prRemoteAtom,
   prListUpdatedAtom,
+  prSelectedRepoAtom,
 } from '../atoms/pullRequests';
 import { activeWorkspacePathAtom } from '../atoms/openProjects';
+import { workspaceRepoPathsAtom } from '../atoms/workspaceRepos';
 import { getGhCliService } from '../../services/RendererGhCliService';
 import { getPullRequestService } from '../../services/RendererPullRequestService';
 
@@ -59,30 +61,86 @@ export function initPullRequestListeners(): () => void {
     }),
   );
 
+  // The repository the panel points at in this workspace, when one was chosen
+  const selectedRepoFor = (workspacePath: string): string | undefined => {
+    const selected = store.get(prSelectedRepoAtom);
+    return selected?.workspacePath === workspacePath ? selected.repoPath : undefined;
+  };
+
+  // Whether the panel's picker offers a repository with a GitHub remote besides `repoPath`
+  const anotherRepoHasRemote = async (workspacePath: string, repoPath: string): Promise<boolean> => {
+    for (const other of store.get(workspaceRepoPathsAtom)) {
+      if (other !== repoPath && await prService.detectRemote(workspacePath, other).catch(() => null)) return true;
+    }
+    return false;
+  };
+
   // Detect the GitHub remote for a workspace and publish it to prRemoteAtom.
+  let latestDetection = 0;
   const detectRemoteFor = async (workspacePath: string | null): Promise<void> => {
+    const detection = ++latestDetection;
     if (!workspacePath) {
       store.set(prRemoteAtom, null);
       return;
     }
+    const repoPath = selectedRepoFor(workspacePath);
     try {
-      const result = await prService.detectRemote(workspacePath);
-      if (disposed) return;
-      // Guard against a stale resolve after the user switched projects.
-      if (store.get(activeWorkspacePathAtom) !== workspacePath) return;
-      store.set(prRemoteAtom, result ? { workspacePath, ...result } : null);
+      const result = await prService.detectRemote(workspacePath, repoPath);
+      // A chosen repository without a GitHub remote must not close the way back to one that has it
+      const reachable = result !== null || (repoPath !== undefined && await anotherRepoHasRemote(workspacePath, repoPath));
+      if (disposed || detection !== latestDetection) return;
+      // Guard against a stale resolve after the user switched projects or repos.
+      if (store.get(activeWorkspacePathAtom) !== workspacePath || selectedRepoFor(workspacePath) !== repoPath) return;
+      store.set(prRemoteAtom, reachable
+        ? { workspacePath, repoPath: repoPath ?? workspacePath, remote: null, host: null, ...result }
+        : null);
     } catch {
-      if (!disposed) store.set(prRemoteAtom, null);
+      if (disposed || detection !== latestDetection) return;
+      if (repoPath && selectedRepoFor(workspacePath) === repoPath) {
+        // A remembered repository that is no longer one of the workspace's:
+        // fall back to the root, which re-detects through the subscription
+        store.set(prSelectedRepoAtom, null);
+        return;
+      }
+      store.set(prRemoteAtom, null);
     }
   };
 
-  // Initial detection + re-detect on project switch.
-  void detectRemoteFor(store.get(activeWorkspacePathAtom));
+  // The remembered repository, then detection. Detection runs either way, so
+  // a workspace without one detects its root at once.
+  const activate = async (workspacePath: string | null): Promise<void> => {
+    if (workspacePath && !selectedRepoFor(workspacePath)) {
+      try {
+        const state = await window.electronAPI?.invoke?.('workspace:get-state', workspacePath);
+        if (disposed || store.get(activeWorkspacePathAtom) !== workspacePath) return;
+        if (typeof state?.prRepoPath === 'string') {
+          store.set(prSelectedRepoAtom, { workspacePath, repoPath: state.prRepoPath });
+          return;
+        }
+      } catch {
+        // No remembered choice to read; detect the root
+      }
+    }
+    await detectRemoteFor(workspacePath);
+  };
+
+  // Initial detection + re-detect on project switch or a repository choice.
+  void activate(store.get(activeWorkspacePathAtom));
   const unsubscribeActivePath = store.sub(activeWorkspacePathAtom, () => {
     if (disposed) return;
-    void detectRemoteFor(store.get(activeWorkspacePathAtom));
+    void activate(store.get(activeWorkspacePathAtom));
   });
   cleanups.push(unsubscribeActivePath);
+  cleanups.push(store.sub(prSelectedRepoAtom, () => {
+    if (disposed) return;
+    void detectRemoteFor(store.get(activeWorkspacePathAtom));
+  }));
+  // The picker's repositories are listed after startup, and change with attached folders
+  cleanups.push(store.sub(workspaceRepoPathsAtom, () => {
+    const workspacePath = store.get(activeWorkspacePathAtom);
+    if (disposed || !workspacePath || !selectedRepoFor(workspacePath)) return;
+    void detectRemoteFor(workspacePath);
+  }));
 
   return () => {
     disposed = true;

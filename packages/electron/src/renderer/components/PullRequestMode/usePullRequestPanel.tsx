@@ -47,6 +47,8 @@ interface PullRequestPanelOptions {
   remote: string | null;
   /** The git remote it was read from, or null when that is not known. */
   remoteName: string | null;
+  /** The repository that remote belongs to; the workspace root when unset. */
+  repoPath?: string;
   /** Whether the GitHub panel itself is the active content mode. */
   isActive: boolean;
   /** Whether the PR list is the one currently showing in the panel. */
@@ -58,6 +60,7 @@ export function usePullRequestPanel({
   workspacePath,
   remote,
   remoteName,
+  repoPath,
   isActive,
   isVisible,
   chatRef,
@@ -238,6 +241,7 @@ export function usePullRequestPanel({
         remote,
         selectedPr.number,
         remoteName ?? undefined,
+        repoPath,
       );
     } catch (err) {
       console.error('[usePullRequestPanel] Failed to open PR worktree', err);
@@ -265,7 +269,7 @@ export function usePullRequestPanel({
         'The worktree is ready, but its session could not be opened. Check the logs for details.',
       );
     }
-  }, [selectedPr, remote, remoteName, workspacePath, setWindowMode, linkSessionsToPrTrackers]);
+  }, [selectedPr, remote, remoteName, repoPath, workspacePath, setWindowMode, linkSessionsToPrTrackers]);
 
   return {
     sidebar: (

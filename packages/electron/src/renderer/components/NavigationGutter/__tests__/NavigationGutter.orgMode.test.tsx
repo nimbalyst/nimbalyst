@@ -20,9 +20,14 @@ import { activeExtensionPanelAtom } from '../../../store/atoms/extensionPanels';
 import { windowModeAtom, setWindowModeAtom } from '../../../store/atoms/windowMode';
 import { activeWorkspacePathAtom, projectRailGlobalSlotAtom } from '../../../store/atoms/openProjects';
 
+const pullRequests = vi.hoisted(() => ({ detectRemote: vi.fn(), onListUpdated: () => () => {} }));
 const projectOrg = vi.hoisted(() => ({ current: null as { orgId: string; name: string } | null }));
 const extensionButtons = vi.hoisted(() => ({ current: [] as Array<{ id: string; label: string; icon: string; placement: 'sidebar'; isAlpha: boolean }> }));
 
+vi.mock('../../../services/RendererPullRequestService', () => ({ getPullRequestService: () => pullRequests }));
+vi.mock('../../../services/RendererGhCliService', () => ({
+  getGhCliService: () => ({ getStatus: async () => ({ installed: true, authed: true }), onStatusChanged: () => () => {} }),
+}));
 vi.mock('../../../hooks/useProjectOrg', () => ({
   useProjectOrg: () => ({ org: projectOrg.current, loading: false }),
 }));
@@ -46,6 +51,10 @@ vi.mock('../../ExtensionDevIndicator', () => ({ ExtensionDevIndicator: () => nul
 vi.mock('../../UsageIndicator', () => ({ UsageIndicator: () => null }));
 vi.mock('../../UnifiedAI/VoiceModeButton', () => ({ VoiceModeButton: () => null }));
 
+import { store as globalStore } from '@nimbalyst/runtime/store';
+import { developerFeatureSettingsAtom } from '../../../store/atoms/appSettings';
+import { workspaceRepoPathsAtom } from '../../../store/atoms/workspaceRepos';
+import { initPullRequestListeners } from '../../../store/listeners/pullRequestListeners';
 import { NavigationGutter, ORG_MODE_GUTTER_BUTTON_ENABLED } from '../NavigationGutter';
 
 afterEach(() => {
@@ -127,6 +136,25 @@ describe('Org mode gutter item', () => {
     fireEvent.click(screen.getByTestId('org-mode-button'));
     expect(onContentModeChange).toHaveBeenCalledWith('org');
     expect(store.get(selectedOrgIdAtom)).toBe('org-elsewhere');
+  });
+});
+
+describe('GitHub gutter item', () => {
+  it('opens the panel while its chosen repository has no GitHub remote but another one of the project has', async () => {
+    (window as any).electronAPI = { invoke: async (channel: string) => channel === 'workspace:get-state' ? { prRepoPath: '/workspace/api' } : undefined };
+    pullRequests.detectRemote.mockImplementation(async (_workspacePath: string, repoPath: string) =>
+      repoPath === '/workspace' ? { remote: 'acme/work', host: 'github.com', remoteName: 'origin' } : null);
+    globalStore.set(developerFeatureSettingsAtom, (settings) => ({ ...settings, developerMode: true }));
+    globalStore.set(workspaceRepoPathsAtom, ['/workspace', '/workspace/api']);
+    globalStore.set(activeWorkspacePathAtom, '/workspace');
+    const dispose = initPullRequestListeners();
+    try {
+      const onContentModeChange = renderGutter(globalStore);
+      fireEvent.click(await screen.findByTestId('pr-review-mode-button'));
+      expect(onContentModeChange).toHaveBeenCalledWith('pr-review');
+    } finally {
+      dispose();
+    }
   });
 });
 
