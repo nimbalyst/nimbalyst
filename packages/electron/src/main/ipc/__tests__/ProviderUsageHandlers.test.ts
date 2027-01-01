@@ -6,13 +6,15 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { handlers, claude, codex, gemini } = vi.hoisted(() => {
+const { handlers, claude, codex, gemini, activeProject, ollama } = vi.hoisted(() => {
   const service = () => ({ getCachedUsage: vi.fn(), refresh: vi.fn(), recordActivity: vi.fn() });
   return {
     handlers: new Map<string, (event: unknown, ...args: any[]) => any>(),
     claude: service(),
     codex: service(),
     gemini: service(),
+    activeProject: vi.fn(),
+    ollama: vi.fn(),
   };
 });
 
@@ -24,6 +26,11 @@ vi.mock('../../utils/logger', () => ({ logger: { main: { info: vi.fn(), warn: vi
 vi.mock('../../services/ClaudeUsageService', () => ({ claudeUsageService: claude }));
 vi.mock('../../services/CodexUsageService', () => ({ codexUsageService: codex }));
 vi.mock('../../services/GeminiUsageService', () => ({ geminiUsageService: gemini }));
+vi.mock('../OllamaUsageHandlers', () => ({
+  activeOllamaWorkspace: activeProject,
+  ollamaUsage: { get: ollama },
+  registerOllamaUsageSettingsHandlers: vi.fn(),
+}));
 
 import { registerProviderUsageHandlers } from '../ProviderUsageHandlers';
 
@@ -58,6 +65,20 @@ describe('provider-usage IPC', () => {
   });
 
   it('rejects an unknown provider', async () => {
-    await expect(invoke('provider-usage:refresh', 'ollama')).rejects.toThrow('Unknown usage provider: ollama');
+    await expect(invoke('provider-usage:refresh', 'unknown')).rejects.toThrow('Unknown usage provider: unknown');
+  });
+
+  it('reads Ollama only for the current project and discards a late result after a switch', async () => {
+    activeProject.mockReturnValue('/alpha');
+    expect(await invoke('provider-usage:get', 'ollama', '/beta')).toBeNull();
+    expect(ollama).not.toHaveBeenCalled();
+
+    const pending = Promise.withResolvers<unknown>();
+    ollama.mockReturnValueOnce(pending.promise);
+    const stale = invoke('provider-usage:get', 'ollama', '/alpha');
+    expect(ollama).toHaveBeenCalledWith('/alpha');
+    activeProject.mockReturnValue('/beta');
+    pending.resolve({ provider: 'ollama', meters: [] });
+    expect(await stale).toBeNull();
   });
 });

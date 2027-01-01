@@ -501,6 +501,10 @@ export const NavigationGutter: React.FC<NavigationGutterProps> = ({
       render: () => <UsageIndicator provider="gemini" />,
     },
     {
+      id: 'ollama-usage', section: 'indicators', icon: 'speed', label: 'Ollama Cloud Usage', hideable: true,
+      render: () => <UsageIndicator provider="ollama" />,
+    },
+    {
       id: 'extension-dev', section: 'indicators', icon: 'extension', label: 'Extension Dev', hideable: true, scope: 'app',
       render: () => <ExtensionDevIndicator onOpenSettings={onOpenSettings} />,
     },

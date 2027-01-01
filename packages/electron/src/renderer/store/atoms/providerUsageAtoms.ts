@@ -24,7 +24,10 @@ const snapshotAtoms: Record<UsageProviderId, PrimitiveAtom<ProviderUsageSnapshot
   claude: atom<ProviderUsageSnapshot | null>(null),
   codex: atom<ProviderUsageSnapshot | null>(null),
   gemini: atom<ProviderUsageSnapshot | null>(null),
+  ollama: atom<ProviderUsageSnapshot | null>(null),
 };
+
+export const ollamaUsageSettingsVersionAtom = atom(0);
 
 /** The latest usage snapshot for a provider; null until the first read arrives. */
 export function providerUsageAtom(provider: UsageProviderId): PrimitiveAtom<ProviderUsageSnapshot | null> {

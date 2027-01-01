@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 import { createOpenAICompatibleEndpointStore } from '../openAICompatibleEndpointStore';
+import { isOllamaCloudEndpoint } from '../../../../shared/ollamaAccountUsage';
 
 function createHarness() {
   let stored: unknown = undefined;
@@ -8,13 +9,14 @@ function createHarness() {
   const onChanged = vi.fn();
   let nextId = 0;
   const failures = { writeEndpoints: false };
+  const getKey = vi.fn((name: string) => keys.get(name));
   const store = createOpenAICompatibleEndpointStore({
     readEndpoints: () => stored,
     writeEndpoints: (endpoints) => {
       if (failures.writeEndpoints) throw new Error('settings write failed');
       stored = JSON.parse(JSON.stringify(endpoints));
     },
-    getKey: (name) => keys.get(name),
+    getKey,
     hasKey: (name) => keys.has(name),
     // Like ProviderCredentialVault.set: only strings are accepted.
     setKey: (name, value) => {
@@ -28,6 +30,7 @@ function createHarness() {
   return {
     store,
     keys,
+    getKey,
     onChanged,
     failures,
     stored: () => stored,
@@ -42,6 +45,18 @@ function outgoingKey(store: ReturnType<typeof createHarness>['store'], id: strin
 }
 
 describe('OpenAI-compatible endpoint store (#1568)', () => {
+  it('rejects non-Ollama Cloud endpoints before looking up their vault keys', () => {
+    const { store, getKey } = createHarness();
+    const local = store.save({ name: 'Local', baseUrl: 'http://localhost:11434/v1' });
+    const other = store.save({ name: 'Other host', baseUrl: 'https://ollama.com.example.test/v1' });
+    const cloud = store.save({ name: 'Ollama Cloud', baseUrl: 'https://ollama.com/v1' });
+    expect(store.resolve(local.id, endpoint => isOllamaCloudEndpoint(endpoint.baseUrl))).toBeNull();
+    expect(store.resolve(other.id, endpoint => isOllamaCloudEndpoint(endpoint.baseUrl))).toBeNull();
+    expect(getKey).not.toHaveBeenCalled();
+    expect(store.resolve(cloud.id, endpoint => isOllamaCloudEndpoint(endpoint.baseUrl))?.id).toBe(cloud.id);
+    expect(getKey).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the generated id and key slot when the endpoint is renamed or re-pointed', () => {
     const { store, keys } = createHarness();
     void keys;

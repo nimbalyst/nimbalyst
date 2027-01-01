@@ -209,7 +209,7 @@ export const UsagePopover: React.FC<UsagePopoverProps> = ({ provider, anchorRef,
               }}
               className="text-[11px] text-nim-muted hover:text-nim transition-colors"
             >
-              Disable
+              {ui.hideLabel ?? 'Disable'}
             </button>
           </div>
           {ui.statusPage && (
