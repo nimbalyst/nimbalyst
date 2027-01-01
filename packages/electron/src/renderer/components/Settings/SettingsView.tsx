@@ -32,8 +32,7 @@ import { OpenAICodexPanel } from '../GlobalSettings/panels/OpenAICodexPanel';
 import { OpenCodePanel } from '../GlobalSettings/panels/OpenCodePanel';
 import { CopilotCLIPanel } from '../GlobalSettings/panels/CopilotCLIPanel';
 
-import { GrokBuildPanel } from '../GlobalSettings/panels/GrokBuildPanel';
-import { CursorAgentPanel } from '../GlobalSettings/panels/CursorAgentPanel';
+import { HeadlessCliProviderPanel } from '../GlobalSettings/panels/HeadlessCliProviderPanel';
 import { GeminiPanel } from '../GlobalSettings/panels/GeminiPanel';
 import { LMStudioPanel } from '../GlobalSettings/panels/LMStudioPanel';
 import { OpenAICompatiblePanel } from '../GlobalSettings/panels/OpenAICompatiblePanel';
@@ -1010,13 +1009,13 @@ export function SettingsView({
         return wrapWithOverride(
           'grok-build',
           'Grok Build',
-          <GrokBuildPanel config={commonProps.config} onToggle={commonProps.onToggle} />,
+          <HeadlessCliProviderPanel agentId="grok-build" config={commonProps.config} onToggle={commonProps.onToggle} />,
         );
       case 'cursor-agent':
         return wrapWithOverride(
           'cursor-agent',
           'Cursor Agent',
-          <CursorAgentPanel config={commonProps.config} onToggle={commonProps.onToggle} />,
+          <HeadlessCliProviderPanel agentId="cursor-agent" config={commonProps.config} onToggle={commonProps.onToggle} />,
         );
       case 'antigravity-gemini-agent':
         return wrapWithOverride(

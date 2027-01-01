@@ -100,9 +100,9 @@ describe('CLIManager on Windows', () => {
     });
 
     spawnMock.mockImplementation((command: string, args: string[], options?: { shell?: boolean; env?: Record<string, string> }) => {
-      expect(command).toBe('C:\\Users\\test\\AppData\\Roaming\\npm\\codex.cmd');
+      expect(command).toBe('"C:\\Users\\test\\AppData\\Roaming\\npm\\codex.cmd"');
       expect(args).toEqual(['--version']);
-      expect(options?.shell).toBe(false);
+      expect(options?.shell).toBe(true);
       expect(options?.env?.PATH).toBe('C:\\Users\\test\\AppData\\Roaming\\npm;C:\\Program Files\\nodejs');
 
       let stdoutHandler: ((data: Buffer | string) => void) | undefined;
@@ -142,9 +142,7 @@ describe('CLIManager on Windows', () => {
     expect(result).toEqual({
       installed: true,
       version: '0.12.3',
-      updateAvailable: false,
       path: 'C:\\Users\\test\\AppData\\Roaming\\npm\\codex.cmd',
-      latestVersion: undefined,
     });
     expect(findExecutableInWindowsPathMock).toHaveBeenCalledWith(
       ['codex.cmd', 'codex.exe'],

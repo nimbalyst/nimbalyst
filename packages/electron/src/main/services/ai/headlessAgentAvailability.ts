@@ -30,17 +30,17 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { GeminiCodingAgentProvider } from '@nimbalyst/runtime/ai/server/providers/GeminiCodingAgentProvider';
+import { getCustomCliPath, type CliAgentId } from '@nimbalyst/runtime/ai/server/customCliPath';
+import { cliAgent } from '../../../shared/cliAgents';
 import { scrubProviderApiKeys } from '@nimbalyst/runtime/ai/server/providerApiKeyScrub';
 
-export type HeadlessAgentId = 'grok-build' | 'cursor-agent' | 'antigravity-gemini-agent';
+export type HeadlessAgentId = Extract<CliAgentId, 'grok-build' | 'cursor-agent' | 'antigravity-gemini-agent'>;
 
 /**
  * A CLI on the user's PATH whose sign-in state can be asked for directly.
  */
 interface CliProbeSpec {
   kind: 'cli';
-  executableName: string;
-  homeRelativeInstallPaths: readonly string[];
   /** Argv for a cheap command that fails, or says so, when signed out. */
   authArgs: readonly string[];
   /**
@@ -71,15 +71,11 @@ type AgentProbeSpec = CliProbeSpec | VendorAppProbeSpec;
 const PROBE_SPECS: Readonly<Record<HeadlessAgentId, AgentProbeSpec>> = Object.freeze({
   'grok-build': {
     kind: 'cli' as const,
-    executableName: 'grok',
-    homeRelativeInstallPaths: ['.grok/bin/grok', '.local/bin/grok'],
     authArgs: ['models'],
     looksSignedOut: /not authenticated|not logged in|please (?:sign|log) in/i,
   },
   'cursor-agent': {
     kind: 'cli' as const,
-    executableName: 'cursor-agent',
-    homeRelativeInstallPaths: ['.local/bin/cursor-agent'],
     authArgs: ['status'],
     looksSignedOut: /not logged in|unauthorized|please (?:sign|log) in/i,
   },
@@ -161,12 +157,11 @@ export function executableCandidateNames(name: string, platform: NodeJS.Platform
 }
 
 /**
- * File-only lookup of a CLI: home-relative install paths first, then PATH.
+ * File-only lookup of a CLI: the user's own path if set, else home-relative install paths, then PATH.
  * No process is started, so this is safe at startup.
  */
 export function findCliExecutable(
-  executableName: string,
-  homeRelativeInstallPaths: readonly string[],
+  agent: CliAgentId,
   pathValue: string | undefined,
   options: { platform?: NodeJS.Platform; home?: string; exists?: (candidate: string) => boolean } = {},
 ): string | undefined {
@@ -175,8 +170,11 @@ export function findCliExecutable(
   const delimiter = platform === 'win32' ? ';' : ':';
   const home = options.home ?? os.homedir();
   const exists = options.exists ?? ((candidate: string) => fs.existsSync(candidate));
+  const customPath = getCustomCliPath(agent);
+  if (customPath) return exists(customPath) ? customPath : undefined;
+  const { command, locations } = cliAgent(agent).cli;
   const candidates: string[] = [];
-  for (const relative of homeRelativeInstallPaths) {
+  for (const relative of locations) {
     const base = pathModule.join(home, ...relative.split('/'));
     if (platform === 'win32') {
       for (const name of executableCandidateNames(base, platform)) candidates.push(name);
@@ -187,7 +185,7 @@ export function findCliExecutable(
   for (const entry of (pathValue ?? '').split(delimiter)) {
     const trimmed = entry.trim().replace(/^"(.*)"$/, '$1');
     if (!trimmed) continue;
-    for (const name of executableCandidateNames(executableName, platform)) {
+    for (const name of executableCandidateNames(command, platform)) {
       candidates.push(pathModule.join(trimmed, name));
     }
   }
@@ -201,7 +199,8 @@ export function findCliExecutable(
   return undefined;
 }
 
-function findExecutable(spec: AgentProbeSpec, pathValue: string | undefined): string | undefined {
+function findExecutable(agent: HeadlessAgentId, pathValue: string | undefined): string | undefined {
+  const spec = PROBE_SPECS[agent];
   if (spec.kind === 'vendor-app') {
     try {
       const resolved = spec.resolvePath(pathValue);
@@ -210,7 +209,7 @@ function findExecutable(spec: AgentProbeSpec, pathValue: string | undefined): st
       return undefined;
     }
   }
-  return findCliExecutable(spec.executableName, spec.homeRelativeInstallPaths, pathValue);
+  return findCliExecutable(agent, pathValue);
 }
 
 /**
@@ -218,7 +217,7 @@ function findExecutable(spec: AgentProbeSpec, pathValue: string | undefined): st
  * probe is allowed to run.
  */
 export function detectHeadlessAgentInstalled(agent: HeadlessAgentId, enhancedPath?: string): string | undefined {
-  return findExecutable(PROBE_SPECS[agent], enhancedPath || process.env.PATH);
+  return findExecutable(agent, enhancedPath || process.env.PATH);
 }
 
 function runAuthProbe(
@@ -336,7 +335,7 @@ export function refreshHeadlessAgentAvailability(
 
     await Promise.all((Object.keys(PROBE_SPECS) as HeadlessAgentId[]).map(async (agent) => {
       const spec = PROBE_SPECS[agent];
-      const executablePath = findExecutable(spec, enhancedPath || process.env.PATH);
+      const executablePath = findExecutable(agent, enhancedPath || process.env.PATH);
       if (!executablePath) {
         next[agent] = decideAvailability(agent, {});
         return;

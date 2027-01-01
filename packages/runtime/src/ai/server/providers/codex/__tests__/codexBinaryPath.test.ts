@@ -1,7 +1,8 @@
 import path from 'path';
 import { describe, expect, it } from 'vitest';
 import { getCodexTargetTriple, resolvePackagedCodexBinaryPath } from '../codexBinaryPath';
-import { getCodexVendorPathEntries } from '../../../protocols/codexAppServer/codexAppServerBinary';
+import { setCustomCliPathLoader } from '../../../customCliPath';
+import { getCodexVendorPathEntries, resolveCodexBinaryPath } from '../../../protocols/codexAppServer/codexAppServerBinary';
 
 describe('codexBinaryPath', () => {
   it('maps supported platform/arch combinations to codex target triples', () => {
@@ -237,5 +238,17 @@ describe('codexBinaryPath', () => {
         'codex-path'
       ),
     ]);
+  });
+
+  it('prefers the custom Codex path until it is cleared', () => {
+    let custom = '/home/me/.local/bin/codex';
+    setCustomCliPathLoader((agent) => (agent === 'openai-codex' ? custom : ''));
+    try {
+      expect(resolveCodexBinaryPath(resolvePackagedCodexBinaryPath)).toBe(custom);
+      custom = '';
+      expect(resolvePackagedCodexBinaryPath({ resourcesPath: '/none', existsSync: () => false })).toBeUndefined();
+    } finally {
+      setCustomCliPathLoader(null);
+    }
   });
 });

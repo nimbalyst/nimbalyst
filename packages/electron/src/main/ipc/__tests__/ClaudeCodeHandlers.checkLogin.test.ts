@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => {
     accountInfo: vi.fn(),
     setupClaudeCodeEnvironment: vi.fn(() => ({ PATH: '/fake/path' })),
     resolveClaudeCodeExecutablePath: vi.fn(),
+    customPath: '',
     sendEvent: vi.fn(),
   };
 });
@@ -42,6 +43,8 @@ vi.mock('../../services/ai/claudeCliEnvironment', () => ({
   terminalCommandEnvAssignments: vi.fn(() => []),
 }));
 
+vi.mock('../../services/SettingsService', () => ({ getSettingsService: () => ({ get: () => mocks.customPath }) }));
+
 vi.mock('../../utils/logger', () => ({
   logger: { ipc: { error: vi.fn(), info: vi.fn() } },
 }));
@@ -61,6 +64,7 @@ async function invokeCheckLogin() {
 describe('claude-code:check-login honesty', () => {
   beforeEach(() => {
     mocks.handlers.clear();
+    mocks.customPath = '';
     mocks.query.mockReset();
     mocks.accountInfo.mockReset();
     mocks.resolveClaudeCodeExecutablePath.mockReset();
@@ -78,6 +82,16 @@ describe('claude-code:check-login honesty', () => {
     expect(mocks.resolveClaudeCodeExecutablePath).toHaveBeenCalledWith(
       expect.objectContaining({ allowSystemFallback: false })
     );
+  });
+
+  it('checks the custom Claude installation when one is set, like a turn does', async () => {
+    mocks.customPath = '/home/me/.local/bin/claude';
+    mocks.resolveClaudeCodeExecutablePath.mockReturnValue('/bundled/claude');
+    mocks.accountInfo.mockResolvedValue({ email: 'user@example.com' });
+
+    await invokeCheckLogin();
+
+    expect(mocks.query.mock.calls[0][0].options.pathToClaudeCodeExecutable).toBe('/home/me/.local/bin/claude');
   });
 
   it('reports NOT logged in (with an error) when the bundled binary is missing, without calling the SDK', async () => {

@@ -2,35 +2,28 @@
  * Notice at the top of a Gemini session's transcript when a turn could not
  * start because the Antigravity CLI is missing or signed out.
  *
- * Install opens a terminal in the session's project with Google's install
- * command typed in (the user presses Enter). Sign in runs `agy login`, which
- * opens the browser.
+ * Install opens the install dialog. Sign in runs `agy login`, which opens the
+ * browser.
  */
 import React, { useState } from 'react';
 import { useAtom } from 'jotai';
 import { agyActionRequiredAtom } from '../../store/atoms/sessionTranscript';
-import { describeAgyInstallOutcome, openAgyInstallTerminal, runAgyLogin } from '../../services/agyInstall';
+import { runAgyLogin } from '../../services/agyInstall';
+import { dialogRef } from '../../contexts/DialogContext';
+import { DIALOG_IDS } from '../../dialogs/registry';
 
 interface AgyRequiredNoticeProps {
   sessionId: string;
-  workspacePath: string | null | undefined;
 }
 
-export const AgyRequiredNotice: React.FC<AgyRequiredNoticeProps> = ({ sessionId, workspacePath }) => {
+export const AgyRequiredNotice: React.FC<AgyRequiredNoticeProps> = ({ sessionId }) => {
   const [action, setAction] = useAtom(agyActionRequiredAtom(sessionId));
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
   if (!action) return null;
 
-  const handleInstall = async () => {
-    setBusy(true);
-    try {
-      setMessage(describeAgyInstallOutcome(await openAgyInstallTerminal(workspacePath)));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const openInstallDialog = () => dialogRef.current?.open(DIALOG_IDS.INSTALL_AGENT, { agentId: 'antigravity-gemini-agent' });
 
   const handleSignIn = async () => {
     setBusy(true);
@@ -69,7 +62,7 @@ export const AgyRequiredNotice: React.FC<AgyRequiredNoticeProps> = ({ sessionId,
       </div>
       <p className="text-[13px] text-[var(--nim-text-muted)] leading-relaxed">
         {isInstall
-          ? 'Gemini sessions run on Google’s Antigravity CLI. The button opens a terminal with the install command typed in; press Enter to run it, then send your message again.'
+          ? 'Gemini sessions run on Google’s Antigravity CLI. Install it, then send your message again.'
           : 'Signing in runs agy login, which opens your browser for Google sign-in. Send your message again afterwards.'}
       </p>
       <div>
@@ -77,11 +70,11 @@ export const AgyRequiredNotice: React.FC<AgyRequiredNoticeProps> = ({ sessionId,
           type="button"
           className="nim-btn-primary"
           disabled={busy}
-          onClick={() => void (isInstall ? handleInstall() : handleSignIn())}
+          onClick={() => { if (isInstall) openInstallDialog(); else void handleSignIn(); }}
           data-testid={isInstall ? 'agy-required-install' : 'agy-required-sign-in'}
         >
           {isInstall
-            ? busy ? 'Opening terminal...' : 'Install Antigravity CLI'
+            ? 'Install Antigravity CLI'
             : busy ? 'Waiting for browser sign-in...' : 'Sign in'}
         </button>
       </div>

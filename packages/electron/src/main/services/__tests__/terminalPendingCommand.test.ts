@@ -117,6 +117,7 @@ describe('openTerminalWithPendingCommand', () => {
     return {
       term,
       createTerminal: vi.fn(async () => ({ success: true, terminalId: 't1', instance: { id: 't1' } })),
+      revealTerminal: vi.fn(),
       destroyTerminal: vi.fn(async () => {}),
       copyToClipboard: vi.fn(),
       terminal: term.deps,
@@ -140,6 +141,15 @@ describe('openTerminalWithPendingCommand', () => {
     const result = await pending;
     expect(result).toMatchObject({ success: false });
     expect(d.destroyTerminal).toHaveBeenCalledWith('/proj', 't1');
+  });
+
+  it('shows the terminal right away, before the first prompt', async () => {
+    const d = deps();
+    const pending = openTerminalWithPendingCommand(d, { workspacePath: '/proj', command: 'curl x | bash' });
+    await vi.waitFor(() => expect(d.revealTerminal).toHaveBeenCalledWith('/proj', 't1'));
+    expect(d.term.writes).toEqual([]);
+    d.term.firePrompt();
+    await expect(pending).resolves.toMatchObject({ success: true, terminalId: 't1' });
   });
 
   it('copies to the clipboard with no workspace', async () => {

@@ -52,6 +52,7 @@ vi.mock('../../services/ai/claudeCliEnvironment', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../services/ai/claudeCliEnvironment')>(),
   buildLayeredClaudeCliEnvironment: mocks.buildLayeredClaudeCliEnvironment,
 }));
+vi.mock('../../services/SettingsService', () => ({ getSettingsService: () => ({ get: () => '' }) }));
 vi.mock('../../services/ClaudeSettingsManager', () => ({ ClaudeSettingsManager: { getInstance: () => ({}) } }));
 vi.mock('../../services/shellEnvironment', () => ({ getEnhancedPath: () => '', getShellEnvironment: () => null }));
 

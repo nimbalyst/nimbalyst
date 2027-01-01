@@ -187,7 +187,7 @@ import {
   getExternalAttachmentStagingDirectory,
   resolveWorkspaceAttachmentStagingDirectory,
 } from './services/attachments/attachmentStagingRoot';
-import { cliManager } from './services/CLIManager';
+import './services/CLIManager'; // Registers the cli:* IPC handlers.
 import { initEnhancedPath, getEnhancedPath, getShellEnvironment } from './services/shellEnvironment';
 import { registerWorkspaceWindow, registerExtensionTools, shutdownHttpServer, startMcpHttpServer, updateDocumentState } from './mcp/httpServer';
 import { getActiveExtensionMcpServers } from './mcp/mcpWorkspaceResolver';
@@ -3754,13 +3754,6 @@ app.on('before-quit', ownerOnly('quit cleanup', async (event) => {
                 console.error('[QUIT] Error cleaning up MCP config service:', error);
             }
         }
-
-        // Clean up CLI manager
-        const t8 = Date.now();
-        console.log(`[QUIT] [${t8}] Cleaning up CLI manager`);
-        cliManager.cleanup();
-        const t9 = Date.now();
-        console.log(`[QUIT] [${t9}] CLI manager cleanup complete (${t9-t8}ms)`);
 
         if (canWriteLogs && debugLog) {
             try {

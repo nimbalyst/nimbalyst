@@ -1,15 +1,16 @@
 import { CodexWindowsSandboxSection } from './CodexWindowsSandboxSection';
+import { AgentInstallation } from './agentCli/AgentInstallation';
+import { AgentPanel } from './agentCli/AgentPanel';
+import { PanelSection } from './agentCli/PanelSection';
+import { AuthMethodPicker, SignedInBox } from './agentCli/SignIn';
+import { UsageIndicatorToggle } from './agentCli/UsageIndicatorToggle';
+import { useCustomCliPath } from './agentCli/useAgentCli';
 import React, { useCallback, useEffect, useState } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useAtomValue } from 'jotai';
 import { ProviderConfig, Model } from '../../Settings/SettingsView';
-import { SettingsToggle } from '../SettingsToggle';
-import {
-  hiddenGutterItemsAtom,
-  toggleGutterItemHiddenAtom,
-} from '../../../store/atoms/appSettings';
+import { agentReadinessByIdAtom } from '../../../store/atoms/agentReadiness';
 import { openAICodexAuthVersionAtom } from '../../../store/atoms/openAICodexAuth';
 import { AvailableModelsSection, type ModelEffortDefaultsProps } from './AvailableModelsSection';
-import { settingAnchor } from '../../Settings/settingsControls';
 
 interface OpenAICodexPanelProps {
   config: ProviderConfig;
@@ -50,15 +51,6 @@ export function OpenAICodexPanel({
   onSetAllVisible,
   effort,
 }: OpenAICodexPanelProps) {
-  // Usage indicator visibility (rail gutter is the single source of truth --
-  // see NavigationGutter's "Show Codex Usage" / "Customize Gutter…" restore
-  // affordances, which read the same hiddenGutterItems set this toggle does).
-  const hiddenGutterItems = useAtomValue(hiddenGutterItemsAtom);
-  const toggleGutterItemHidden = useSetAtom(toggleGutterItemHiddenAtom);
-  const usageIndicatorEnabled = !hiddenGutterItems.includes('codex-usage');
-  const setUsageIndicatorEnabled = (checked: boolean) =>
-    toggleGutterItemHidden({ id: 'codex-usage', hidden: !checked });
-
   const [authStatus, setAuthStatus] = useState<CodexAuthStatus | null>(null);
   const [authBusy, setAuthBusy] = useState<'checking' | 'chatgpt' | 'apikey' | 'logout' | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -85,10 +77,12 @@ export function OpenAICodexPanel({
   // (login/logout writes auth.json outside the app). Counter-atom pattern from
   // docs/IPC_LISTENERS.md -- this panel must not subscribe to IPC itself.
   const authVersion = useAtomValue(openAICodexAuthVersionAtom);
+  const [customPath] = useCustomCliPath('openai-codex');
+  const installed = useAtomValue(agentReadinessByIdAtom)['openai-codex']?.installed;
   useEffect(() => {
-    if (!config.enabled) return;
+    if (!config.enabled || !installed) return;
     checkStatus();
-  }, [config.enabled, checkStatus, authVersion]);
+  }, [config.enabled, installed, checkStatus, authVersion, customPath]);
 
   const handleChatGptLogin = async () => {
     setAuthBusy('chatgpt');
@@ -145,36 +139,15 @@ export function OpenAICodexPanel({
   };
 
   const isLoggedIn = !!authStatus?.isLoggedIn;
-  const planLabel = authStatus?.planType ? ` • ${authStatus.planType}` : '';
+  const account = [authStatus?.email, authStatus?.planType].filter(Boolean).join(' • ');
 
   return (
-    <div className="provider-panel flex flex-col">
-      <div className="provider-panel-header mb-6 pb-4 border-b border-[var(--nim-border)]">
-        <h3 className="provider-panel-title text-xl font-semibold leading-tight mb-2 text-[var(--nim-text)]">OpenAI Codex</h3>
-        <p className="provider-panel-description text-sm leading-relaxed text-[var(--nim-text-muted)]">
-          Advanced code generation and completion powered by OpenAI Codex models.
-          Provides intelligent code suggestions and automated programming assistance.
-        </p>
-      </div>
+    <AgentPanel agentId="openai-codex" enabled={config.enabled} onToggle={onToggle}>
+      <AgentInstallation agentId="openai-codex">
+        <UsageIndicatorToggle agentId="openai-codex" gutterItem="codex-usage" description="Display Codex usage limits in the navigation gutter" />
 
-      <SettingsToggle
-        variant="enable"
-        settingId="openai-codex.enabled"
-        checked={config.enabled || false}
-        onChange={onToggle}
-      />
+        {process.platform === 'win32' && <CodexWindowsSandboxSection />}
 
-      <SettingsToggle
-        variant="enable"
-        settingId="openai-codex.usage-indicator"
-        description="Display Codex usage limits in the navigation gutter"
-        checked={usageIndicatorEnabled}
-        onChange={setUsageIndicatorEnabled}
-      />
-
-      {config.enabled && process.platform === 'win32' && <CodexWindowsSandboxSection />}
-
-      {config.enabled && (
         <AvailableModelsSection
           settingId="openai-codex.models"
           models={availableModels}
@@ -184,71 +157,28 @@ export function OpenAICodexPanel({
           onSetAllVisible={onSetAllVisible}
           effort={effort}
         />
-      )}
 
-      {config.enabled && (
-        <div data-testid="codex-auth-section" {...settingAnchor('openai-codex.sign-in')} className="codex-auth-section provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
-          <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">Sign In</h4>
-
+        <PanelSection title="Sign In" settingId="openai-codex.sign-in" className="codex-auth-section" testId="codex-auth-section">
           {isLoggedIn ? (
-            <div className="status-box-success mb-4 py-3.5 px-4 rounded-lg text-[13px] flex items-center gap-3 justify-between bg-[rgba(16,185,129,0.08)] border border-[rgba(16,185,129,0.2)]">
-              <div className="flex items-center gap-3 flex-1">
-                <span className="status-box-icon text-xl leading-none shrink-0 text-[var(--nim-success)]">✓</span>
-                <div className="status-box-content flex flex-col gap-1 flex-1">
-                  <span className="status-box-title font-semibold text-sm text-[var(--nim-text)]">
-                    {authStatus?.authMode === 'chatgpt' ? 'Signed in with ChatGPT' : authStatus?.authMode === 'apikey' ? 'Signed in with API key' : 'Signed in'}
-                  </span>
-                  {(authStatus?.email || authStatus?.planType) && (
-                    <span className="status-box-subtitle text-xs text-[var(--nim-text-muted)]">
-                      {authStatus?.email ?? ''}{planLabel}
-                    </span>
-                  )}
-                </div>
-              </div>
-              <div className="status-box-actions flex gap-2 shrink-0">
-                <button
-                  className="btn-small py-1.5 px-3 rounded text-xs font-medium cursor-pointer transition-all bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)]"
-                  onClick={checkStatus}
-                  disabled={authBusy !== null}
-                >
-                  Refresh
-                </button>
-                <button
-                  className="btn-small py-1.5 px-3 rounded text-xs font-medium cursor-pointer transition-all bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)]"
-                  onClick={handleLogout}
-                  disabled={authBusy !== null}
-                  data-testid="codex-logout"
-                >
-                  {authBusy === 'logout' ? 'Signing out…' : 'Sign out'}
-                </button>
-              </div>
-            </div>
+            <SignedInBox
+              title={authStatus?.authMode === 'chatgpt' ? 'Signed in with ChatGPT' : authStatus?.authMode === 'apikey' ? 'Signed in with API key' : 'Signed in'}
+              account={account}
+              busy={authBusy !== null}
+              signOutLabel={authBusy === 'logout' ? 'Signing out…' : 'Sign out'}
+              signOutTestId="codex-logout"
+              onRefresh={checkStatus}
+              onSignOut={handleLogout}
+            />
           ) : (
             <>
-              <div className="auth-method-row flex gap-2 mb-4">
-                <button
-                  className={`auth-method-button flex-1 py-2.5 px-4 rounded-md text-[13px] font-medium cursor-pointer transition-all border ${
-                    selectedAuthMethod === 'chatgpt'
-                      ? 'border-2 border-[var(--nim-primary)] bg-[rgba(59,130,246,0.1)] text-[var(--nim-primary)]'
-                      : 'border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] hover:border-[var(--nim-border-focus)]'
-                  }`}
-                  onClick={() => setSelectedAuthMethod('chatgpt')}
-                  data-testid="codex-auth-method-chatgpt"
-                >
-                  ChatGPT (Recommended)
-                </button>
-                <button
-                  className={`auth-method-button flex-1 py-2.5 px-4 rounded-md text-[13px] font-medium cursor-pointer transition-all border ${
-                    selectedAuthMethod === 'api-key'
-                      ? 'border-2 border-[var(--nim-primary)] bg-[rgba(59,130,246,0.1)] text-[var(--nim-primary)]'
-                      : 'border-[var(--nim-border)] bg-[var(--nim-bg-secondary)] text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] hover:border-[var(--nim-border-focus)]'
-                  }`}
-                  onClick={() => setSelectedAuthMethod('api-key')}
-                  data-testid="codex-auth-method-apikey"
-                >
-                  API Key
-                </button>
-              </div>
+              <AuthMethodPicker
+                methods={[
+                  { id: 'chatgpt', label: 'ChatGPT (Recommended)', testId: 'codex-auth-method-chatgpt' },
+                  { id: 'api-key', label: 'API Key', testId: 'codex-auth-method-apikey' },
+                ]}
+                selected={selectedAuthMethod}
+                onSelect={setSelectedAuthMethod}
+              />
 
               {selectedAuthMethod === 'chatgpt' && (
                 <div className="mb-4 p-4 bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] rounded-lg">
@@ -313,8 +243,8 @@ export function OpenAICodexPanel({
           {authError && (
             <p className="text-xs text-[var(--nim-error)] mt-2" data-testid="codex-auth-error">{authError}</p>
           )}
-        </div>
-      )}
-    </div>
+        </PanelSection>
+      </AgentInstallation>
+    </AgentPanel>
   );
 }

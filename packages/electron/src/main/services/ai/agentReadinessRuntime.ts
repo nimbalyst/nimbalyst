@@ -7,14 +7,15 @@
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import { app, BrowserWindow, shell } from 'electron';
-import { resolveClaudeCodeExecutablePath } from '@nimbalyst/runtime/electron/claudeCodeEnvironment';
 import { resolveCodexBinaryPath } from '@nimbalyst/runtime/ai/server/protocols/codexAppServer/codexAppServerBinary';
 import { resolvePackagedCodexBinaryPath } from '@nimbalyst/runtime/ai/server/providers/codex/codexBinaryPath';
 import { AGENT_READINESS_CHANNELS, type ClaudeSignInState } from '../../../shared/agentReadiness';
+import { CLI_AGENTS } from '../../../shared/cliAgents';
 import { safeHandle } from '../../utils/ipcRegistry';
 import { logger } from '../../utils/logger';
 import { hasReportedAgentReadiness, markAgentReadinessReported } from '../../utils/store';
 import { AnalyticsService } from '../analytics/AnalyticsService';
+import { codexAuthService } from '../CodexAuthService';
 import { getProviderCredentials } from '../credentials/providerCredentials';
 import { getSettingsService } from '../SettingsService';
 import { getEnhancedPath, getShellEnvironment } from '../shellEnvironment';
@@ -28,10 +29,12 @@ import {
   runClaudeAuthStatusProcess,
 } from './agentReadiness';
 import { buildLayeredClaudeCliEnvironment } from './claudeCliEnvironment';
+import { resolveClaudeExecutable } from './claudeExecutable';
 import { ClaudeSignInController } from './claudeSignIn';
 import { resolveProviderApiKey } from './resolveProviderApiKey';
 import type { AIServiceContext } from './ipc/AIServiceContext';
 
+const CUSTOM_CLI_PATH_SETTINGS: ReadonlySet<string> = new Set(Object.values(CLI_AGENTS).map((agent) => agent.pathSetting));
 const STATIC_DEFAULT_PROVIDERS = ['claude-code', 'openai-codex', 'opencode', 'copilot-cli'] as const;
 
 let service: AgentReadinessService | null = null;
@@ -90,7 +93,7 @@ export function registerAgentReadinessHandlers(ctx: AIServiceContext): void {
       if (authMethod !== 'api-key') return false;
       return !!resolveProviderApiKey(getProviderCredentials(), 'claude-code', undefined, authMethod);
     },
-    resolveClaudeBinary: () => resolveClaudeCodeExecutablePath({ allowSystemFallback: false }),
+    resolveClaudeBinary: resolveClaudeExecutable,
     resolveCodexBinary: () => {
       try {
         return resolveCodexBinaryPath(() => resolvePackagedCodexBinaryPath());
@@ -115,7 +118,7 @@ export function registerAgentReadinessHandlers(ctx: AIServiceContext): void {
 
   signIn = new ClaudeSignInController({
     spawn: (command, args, options) => spawn(command, [...args], options),
-    resolveBinary: () => resolveClaudeCodeExecutablePath({ allowSystemFallback: false }),
+    resolveBinary: resolveClaudeExecutable,
     buildEnv: () => buildLayeredClaudeCliEnvironment(),
     openExternal: (url) => shell.openExternal(url),
     recheck: async () => {
@@ -168,6 +171,8 @@ export function registerAgentReadinessHandlers(ctx: AIServiceContext): void {
 
   getSettingsService().subscribe((key) => {
     if (typeof key === 'string' && key.startsWith('ai.provider.')) readiness.republish();
+    if (key === 'ai.customCodexPath') codexAuthService.shutdown(); // It still runs the previous binary.
+    if (CUSTOM_CLI_PATH_SETTINGS.has(key)) readiness.recheck();
   });
 
   readiness.start();

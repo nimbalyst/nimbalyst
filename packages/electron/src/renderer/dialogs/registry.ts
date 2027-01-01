@@ -23,6 +23,7 @@ export const DIALOG_IDS = {
 
   // Settings group
   API_KEY: 'api-key',
+  INSTALL_AGENT: 'install-agent',
 
   // Alert group
   CONFIRM: 'confirm-dialog',

@@ -31,6 +31,7 @@ const WORKSPACE = '/w/app';
 /** Replies by invoke channel, or by method path for the typed bridges. Anything else answers undefined. */
 const REPLIES: Record<string, unknown> = {
   'app-settings:get': true,
+  'cli:checkInstallation': { installed: true },
   'sync:get-devices': { success: true, devices: [{ deviceId: 'phone', name: 'Phone', type: 'mobile', platform: 'ios', connectedAt: 1, lastActiveAt: 1 }] },
   'claudeCode.getEnv': {},
   'claude-plugin:fetch-marketplace': { success: true, data: { plugins: [] } },

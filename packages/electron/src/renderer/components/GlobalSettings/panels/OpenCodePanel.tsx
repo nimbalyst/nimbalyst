@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { ProviderConfig } from '../../Settings/SettingsView';
 import { SettingsToggle } from '../SettingsToggle';
-import { AlphaBadge, SETTINGS_ALPHA_TOOLTIP } from '../../common/AlphaBadge';
 import type { OpenCodeFileConfig } from '@nimbalyst/runtime/ai/server';
+import { AgentInstallation } from './agentCli/AgentInstallation';
+import { AgentPanel } from './agentCli/AgentPanel';
+import { InlineCode, PanelSection, PanelText } from './agentCli/PanelSection';
 import { OpenCodeModelsSection } from './OpenCodeModelsSection';
-import { settingAnchor } from '../../Settings/settingsControls';
 
 interface OpenCodePanelProps {
   config: ProviderConfig;
@@ -23,7 +24,6 @@ interface OpenCodePanelProps {
   onSetVisibilityForModels: (modelIds: string[], visible: boolean) => void;
 }
 
-type CLIStatus = 'checking' | 'installed' | 'not-installed' | 'installing' | 'install-error';
 type LMStudioStatus = 'idle' | 'configuring' | 'success' | 'error';
 
 interface OpenCodeConfigReadResponse {
@@ -56,10 +56,6 @@ export function OpenCodePanel({
   onModelVisibilityToggle,
   onSetVisibilityForModels,
 }: OpenCodePanelProps) {
-  const [cliStatus, setCLIStatus] = useState<CLIStatus>('checking');
-  const [cliVersion, setCLIVersion] = useState<string | null>(null);
-  const [installError, setInstallError] = useState<string | null>(null);
-
   const [openCodeConfig, setOpenCodeConfig] = useState<OpenCodeFileConfig | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
   const [lmStudioStatus, setLmStudioStatus] = useState<LMStudioStatus>('idle');
@@ -80,21 +76,6 @@ export function OpenCodePanel({
     }
   }, [existingBridgeBaseUrl]);
 
-  const checkCLI = useCallback(async () => {
-    setCLIStatus('checking');
-    try {
-      const result = await window.electronAPI.invoke('cli:checkInstallation', 'opencode');
-      if (result?.installed) {
-        setCLIVersion(result.version || null);
-        setCLIStatus('installed');
-      } else {
-        setCLIStatus('not-installed');
-      }
-    } catch {
-      setCLIStatus('not-installed');
-    }
-  }, []);
-
   const refreshOpenCodeConfig = useCallback(async () => {
     try {
       const response = await window.electronAPI.invoke('opencode-config:read') as OpenCodeConfigReadResponse;
@@ -110,21 +91,8 @@ export function OpenCodePanel({
   }, []);
 
   useEffect(() => {
-    checkCLI();
     refreshOpenCodeConfig();
-  }, [checkCLI, refreshOpenCodeConfig]);
-
-  const handleInstall = async () => {
-    setCLIStatus('installing');
-    setInstallError(null);
-    try {
-      await window.electronAPI.invoke('cli:install', 'opencode', {});
-      await checkCLI();
-    } catch (err) {
-      setInstallError(err instanceof Error ? err.message : String(err));
-      setCLIStatus('install-error');
-    }
-  };
+  }, [refreshOpenCodeConfig]);
 
   const persistConfigPatch = async (patch: Partial<OpenCodeFileConfig>): Promise<boolean> => {
     try {
@@ -209,199 +177,118 @@ export function OpenCodePanel({
   const autoUpdateOptedOut = openCodeConfig?.autoupdate === false;
 
   return (
-    <div className="provider-panel flex flex-col">
-      <div className="provider-panel-header mb-6 pb-4 border-b border-[var(--nim-border)]">
-        <h3 className="provider-panel-title text-xl font-semibold leading-tight mb-2 text-[var(--nim-text)] flex items-center gap-2">
-          OpenCode
-          <AlphaBadge size="sm" tooltip={SETTINGS_ALPHA_TOOLTIP} />
-        </h3>
-        <p className="provider-panel-description text-sm leading-relaxed text-[var(--nim-text-muted)]">
-          Open source coding agent with multi-model support. Works with Claude, OpenAI, Gemini,
-          and local models through a unified interface.
-        </p>
-      </div>
+    <AgentPanel agentId="opencode" enabled={config.enabled} onToggle={onToggle}>
+      <AgentInstallation agentId="opencode">
+        <OpenCodeModelsSection
+          workspacePath={workspacePath}
+          hiddenModels={config.hiddenModels || []}
+          selectedModelId={selectedModel}
+          onSelectModel={(modelId) => { void handleModelChange(modelId); }}
+          onVisibilityToggle={onModelVisibilityToggle}
+          onSetVisibilityForModels={onSetVisibilityForModels}
+        />
 
-      <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)]">
-        <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">OpenCode CLI</h4>
-
-        {cliStatus === 'checking' && (
-          <p className="text-[13px] text-[var(--nim-text-muted)]">Checking for OpenCode CLI...</p>
-        )}
-
-        {cliStatus === 'installed' && (
-          <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-[var(--nim-success)] shrink-0" />
-            <span className="text-[13px] text-[var(--nim-text)]">
-              Installed{cliVersion ? ` (${cliVersion})` : ''}
-            </span>
-          </div>
-        )}
-
-        {(cliStatus === 'not-installed' || cliStatus === 'install-error') && (
-          <div>
-            <p className="text-[13px] text-[var(--nim-text-muted)] mb-3 leading-relaxed">
-              The OpenCode CLI is required to run the agent.
-            </p>
-            <button
-              className="inline-flex items-center justify-center py-2 px-4 rounded-md text-sm font-medium cursor-pointer transition-all bg-[var(--nim-primary)] text-white border border-[var(--nim-primary)] hover:opacity-90"
-              onClick={handleInstall}
-            >
-              Install OpenCode CLI
-            </button>
-            {installError && (
-              <div className="text-xs mt-2 text-[var(--nim-error)]">
-                {installError}
-                <p className="mt-1 text-[var(--nim-text-muted)]">
-                  Try running manually: <code className="text-[var(--nim-code-text)] bg-[var(--nim-code-bg)] px-1 rounded">npm i -g opencode-ai</code>
-                </p>
-              </div>
-            )}
-          </div>
-        )}
-
-        {cliStatus === 'installing' && (
-          <div className="flex items-center gap-2">
-            <span className="text-[13px] text-[var(--nim-text-muted)]">Installing OpenCode CLI...</span>
-          </div>
-        )}
-
-        <p className="text-[13px] text-[var(--nim-text-muted)] mt-3 leading-relaxed">
-          See the{' '}
-          <a
-            href="https://github.com/sst/opencode"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-[var(--nim-primary)] hover:underline"
-          >
-            OpenCode documentation
-          </a>
-          {' '}for more details.
-        </p>
-      </div>
-
-      <SettingsToggle
-        variant="enable"
-        settingId="opencode.enabled"
-        checked={config.enabled || false}
-        onChange={onToggle}
-      />
-
-      {config.enabled && (
-        <>
-          <OpenCodeModelsSection
-            workspacePath={workspacePath}
-            hiddenModels={config.hiddenModels || []}
-            selectedModelId={selectedModel}
-            onSelectModel={(modelId) => { void handleModelChange(modelId); }}
-            onVisibilityToggle={onModelVisibilityToggle}
-            onSetVisibilityForModels={onSetVisibilityForModels}
-          />
-
-          <div {...settingAnchor('opencode.lm-studio')} className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)]">
-            <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">LM Studio integration</h4>
-            <p className="text-[13px] text-[var(--nim-text-muted)] mb-3 leading-relaxed">
-              Point at a running LM Studio server and Nimbalyst will query <code className="text-[var(--nim-code-text)] bg-[var(--nim-code-bg)] px-1 rounded">/v1/models</code>,
-              then write a <code className="text-[var(--nim-code-text)] bg-[var(--nim-code-bg)] px-1 rounded">provider.lmstudio</code> block into your <code className="text-[var(--nim-code-text)] bg-[var(--nim-code-bg)] px-1 rounded">opencode.json</code>.
-              You don't need to enable LM Studio as a separate Nimbalyst chat provider.
-            </p>
-            <div className="flex items-center gap-2 flex-wrap mb-2">
-              <input
-                data-testid="opencode-lmstudio-base-url"
-                type="text"
-                value={lmStudioBaseUrl}
-                onChange={(e) => { setLmStudioBaseUrl(e.target.value); seededFromConfig.current = true; }}
-                onFocus={(e) => e.target.select()}
-                placeholder="http://127.0.0.1:1234"
-                className="flex-1 min-w-[220px] py-2 px-3 rounded-md bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] outline-none font-mono focus:border-[var(--nim-primary)]"
-              />
-              <button
-                data-testid="opencode-lmstudio-connect"
-                className="inline-flex items-center justify-center py-2 px-4 rounded-md text-sm font-medium cursor-pointer transition-all bg-[var(--nim-primary)] text-white border border-[var(--nim-primary)] hover:opacity-90 disabled:opacity-60 disabled:cursor-wait"
-                onClick={handleConnectLMStudio}
-                disabled={lmStudioStatus === 'configuring' || !lmStudioBaseUrl.trim()}
-              >
-                {lmStudioStatus === 'configuring' ? 'Configuring...' : (lmStudioBridgeConfigured ? 'Refresh' : 'Connect')}
-              </button>
-              {lmStudioBridgeConfigured && (
-                <button
-                  data-testid="opencode-lmstudio-disconnect"
-                  className="inline-flex items-center justify-center py-2 px-4 rounded-md text-sm font-medium cursor-pointer transition-all bg-[var(--nim-bg-tertiary)] text-[var(--nim-text)] border border-[var(--nim-border)] hover:bg-[var(--nim-bg-hover)]"
-                  onClick={handleDisconnectLMStudio}
-                  disabled={lmStudioStatus === 'configuring'}
-                >
-                  Remove
-                </button>
-              )}
-            </div>
-            {lmStudioBridgeConfigured && (
-              <p className="text-xs text-[var(--nim-text-muted)]">
-                Bridge active with {lmStudioBridgeModelCount} {lmStudioBridgeModelCount === 1 ? 'model' : 'models'}. Select one above to use it as the default.
-              </p>
-            )}
-            {lmStudioMessage && (
-              <div className={`text-xs mt-2 ${lmStudioStatus === 'error' ? 'text-[var(--nim-error)]' : 'text-[var(--nim-text-muted)]'}`}>
-                {lmStudioMessage}
-              </div>
-            )}
-          </div>
-
-          <div className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)]">
-            <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">Updates</h4>
-            <SettingsToggle
-              variant="enable"
-              settingId="opencode.auto-update"
-              checked={autoUpdateOptedOut}
-              onChange={(checked) => handleAutoUpdateToggle(!checked)}
+        <PanelSection title="LM Studio integration" settingId="opencode.lm-studio">
+          <PanelText>
+            Point at a running LM Studio server and Nimbalyst will query <InlineCode>/v1/models</InlineCode>,
+            then write a <InlineCode>provider.lmstudio</InlineCode> block into your <InlineCode>opencode.json</InlineCode>.
+            You don't need to enable LM Studio as a separate Nimbalyst chat provider.
+          </PanelText>
+          <div className="flex items-center gap-2 flex-wrap mb-2">
+            <input
+              data-testid="opencode-lmstudio-base-url"
+              type="text"
+              value={lmStudioBaseUrl}
+              onChange={(e) => { setLmStudioBaseUrl(e.target.value); seededFromConfig.current = true; }}
+              onFocus={(e) => e.target.select()}
+              placeholder="http://127.0.0.1:1234"
+              className="flex-1 min-w-[220px] py-2 px-3 rounded-md bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] outline-none font-mono focus:border-[var(--nim-primary)]"
             />
-            <p className="text-xs text-[var(--nim-text-muted)] mt-2 leading-relaxed">
-              When on, OpenCode will not auto-upgrade itself between sessions. Useful if you want
-              version stability while debugging.
-            </p>
+            <button
+              data-testid="opencode-lmstudio-connect"
+              className="inline-flex items-center justify-center py-2 px-4 rounded-md text-sm font-medium cursor-pointer transition-all bg-[var(--nim-primary)] text-white border border-[var(--nim-primary)] hover:opacity-90 disabled:opacity-60 disabled:cursor-wait"
+              onClick={handleConnectLMStudio}
+              disabled={lmStudioStatus === 'configuring' || !lmStudioBaseUrl.trim()}
+            >
+              {lmStudioStatus === 'configuring' ? 'Configuring...' : (lmStudioBridgeConfigured ? 'Refresh' : 'Connect')}
+            </button>
+            {lmStudioBridgeConfigured && (
+              <button
+                data-testid="opencode-lmstudio-disconnect"
+                className="inline-flex items-center justify-center py-2 px-4 rounded-md text-sm font-medium cursor-pointer transition-all bg-[var(--nim-bg-tertiary)] text-[var(--nim-text)] border border-[var(--nim-border)] hover:bg-[var(--nim-bg-hover)]"
+                onClick={handleDisconnectLMStudio}
+                disabled={lmStudioStatus === 'configuring'}
+              >
+                Remove
+              </button>
+            )}
           </div>
-
-          <div {...settingAnchor('opencode.api')} className="provider-panel-section py-4 mb-4 border-b border-[var(--nim-border)] last:border-b-0 last:mb-0 last:pb-0">
-            <h4 className="provider-panel-section-title text-base font-semibold mb-3 text-[var(--nim-text)]">API Configuration <span className="text-xs font-normal text-[var(--nim-text-muted)]">(optional)</span></h4>
-            <p className="text-[13px] text-[var(--nim-text-muted)] mb-3 leading-relaxed">
-              OpenCode reads provider API keys from its own config and from environment variables.
-              Setting a key here is optional and is only used by Nimbalyst's connection test.
+          {lmStudioBridgeConfigured && (
+            <p className="text-xs text-[var(--nim-text-muted)]">
+              Bridge active with {lmStudioBridgeModelCount} {lmStudioBridgeModelCount === 1 ? 'model' : 'models'}. Select one above to use it as the default.
             </p>
-            <div className="api-key-section mt-4">
-              <div className="api-key-row flex gap-2 items-center">
-                <input
-                  type="password"
-                  value={apiKeys['opencode'] || ''}
-                  onChange={(e) => onApiKeyChange('opencode', e.target.value)}
-                  onFocus={(e) => e.target.select()}
-                  placeholder="API key (optional)"
-                  className="api-key-input flex-1 py-2 px-3 rounded-md bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] outline-none font-mono focus:border-[var(--nim-primary)]"
-                />
-                <button
-                  className={`test-button inline-flex items-center justify-center py-2 px-4 rounded-md text-sm font-medium whitespace-nowrap cursor-pointer transition-all bg-[var(--nim-bg-tertiary)] text-[var(--nim-text)] border border-[var(--nim-border)] hover:bg-[var(--nim-bg-hover)] hover:border-[var(--nim-primary)] ${
-                    config.testStatus === 'testing' ? 'opacity-60 cursor-wait' : ''
-                  } ${config.testStatus === 'success' ? 'text-[var(--nim-success)] border-[var(--nim-success)]' : ''} ${
-                    config.testStatus === 'error' ? 'text-[var(--nim-error)] border-[var(--nim-error)]' : ''
-                  }`}
-                  onClick={onTestConnection}
-                  disabled={config.testStatus === 'testing'}
-                >
-                  {config.testStatus === 'testing' ? 'Testing...' :
-                   config.testStatus === 'success' ? 'Connected' :
-                   config.testStatus === 'error' ? 'Failed' : 'Test'}
-                </button>
-              </div>
-              {config.testMessage && config.testStatus === 'error' && (
-                <div className="test-error text-xs mt-2 text-[var(--nim-error)]">{config.testMessage}</div>
-              )}
-            </div>
-          </div>
-
-          {configError && (
-            <div className="provider-panel-section py-2 text-xs text-[var(--nim-error)]">
-              {configError}
+          )}
+          {lmStudioMessage && (
+            <div className={`text-xs mt-2 ${lmStudioStatus === 'error' ? 'text-[var(--nim-error)]' : 'text-[var(--nim-text-muted)]'}`}>
+              {lmStudioMessage}
             </div>
           )}
-        </>
-      )}
-    </div>
+        </PanelSection>
+
+        <PanelSection title="Updates">
+          <SettingsToggle
+            variant="enable"
+            settingId="opencode.auto-update"
+            checked={autoUpdateOptedOut}
+            onChange={(checked) => handleAutoUpdateToggle(!checked)}
+          />
+          <p className="text-xs text-[var(--nim-text-muted)] mt-2 leading-relaxed">
+            When on, OpenCode will not auto-upgrade itself between sessions. Useful if you want
+            version stability while debugging.
+          </p>
+        </PanelSection>
+
+        <PanelSection title={<>API Configuration <span className="text-xs font-normal text-[var(--nim-text-muted)]">(optional)</span></>} settingId="opencode.api">
+          <PanelText>
+            OpenCode reads provider API keys from its own config and from environment variables.
+            Setting a key here is optional and is only used by Nimbalyst's connection test.
+          </PanelText>
+          <div className="api-key-section mt-4">
+            <div className="api-key-row flex gap-2 items-center">
+              <input
+                type="password"
+                value={apiKeys['opencode'] || ''}
+                onChange={(e) => onApiKeyChange('opencode', e.target.value)}
+                onFocus={(e) => e.target.select()}
+                placeholder="API key (optional)"
+                className="api-key-input flex-1 py-2 px-3 rounded-md bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] text-[var(--nim-text)] outline-none font-mono focus:border-[var(--nim-primary)]"
+              />
+              <button
+                className={`test-button inline-flex items-center justify-center py-2 px-4 rounded-md text-sm font-medium whitespace-nowrap cursor-pointer transition-all bg-[var(--nim-bg-tertiary)] text-[var(--nim-text)] border border-[var(--nim-border)] hover:bg-[var(--nim-bg-hover)] hover:border-[var(--nim-primary)] ${
+                  config.testStatus === 'testing' ? 'opacity-60 cursor-wait' : ''
+                } ${config.testStatus === 'success' ? 'text-[var(--nim-success)] border-[var(--nim-success)]' : ''} ${
+                  config.testStatus === 'error' ? 'text-[var(--nim-error)] border-[var(--nim-error)]' : ''
+                }`}
+                onClick={onTestConnection}
+                disabled={config.testStatus === 'testing'}
+              >
+                {config.testStatus === 'testing' ? 'Testing...' :
+                 config.testStatus === 'success' ? 'Connected' :
+                 config.testStatus === 'error' ? 'Failed' : 'Test'}
+              </button>
+            </div>
+            {config.testMessage && config.testStatus === 'error' && (
+              <div className="test-error text-xs mt-2 text-[var(--nim-error)]">{config.testMessage}</div>
+            )}
+          </div>
+        </PanelSection>
+
+        {configError && (
+          <div className="provider-panel-section py-2 text-xs text-[var(--nim-error)]">
+            {configError}
+          </div>
+        )}
+      </AgentInstallation>
+    </AgentPanel>
   );
 }

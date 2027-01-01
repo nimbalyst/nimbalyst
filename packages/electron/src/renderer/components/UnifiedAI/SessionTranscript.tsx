@@ -2760,7 +2760,7 @@ const LocalSessionTranscript = forwardRef<SessionTranscriptRef, SessionTranscrip
 
       {/* Gemini turn blocked on the Antigravity CLI: install or sign in. */}
       {provider === 'antigravity-gemini-agent' && (
-        <AgyRequiredNotice sessionId={sessionId} workspacePath={workspacePath} />
+        <AgyRequiredNotice sessionId={sessionId} />
       )}
 
       {/* Main transcript area - hidden when collapsed.

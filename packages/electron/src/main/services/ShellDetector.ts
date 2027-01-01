@@ -49,99 +49,52 @@ export class ShellDetector {
    * Detect shell on Unix-like systems (macOS, Linux)
    */
   private static detectUnixShell(): ShellInfo {
-    // Try SHELL environment variable first
-    const envShell = process.env.SHELL;
-    if (envShell && fs.existsSync(envShell)) {
-      const shellName = path.basename(envShell);
-      return {
-        path: envShell,
-        name: shellName,
-        args: ['-i'], // Interactive mode for proper prompt
-        provider: shellName,
-        bootstrapMode: this.getUnixBootstrapMode(shellName),
-        cwdMode: 'native',
-      };
-    }
-
-    // macOS: Query Directory Services for accurate shell detection
-    if (process.platform === 'darwin') {
+    const candidates = [
+      () => process.env.SHELL,
+      // Accurate on macOS, where $SHELL can be stale.
+      () => process.platform === 'darwin' ? this.readDirectoryServicesShell() : undefined,
+      () => process.platform === 'linux' ? this.readPasswdShell() : undefined,
+      () => '/bin/zsh',
+      () => '/bin/bash',
+    ];
+    for (const candidate of candidates) {
       try {
-        const username = os.userInfo().username;
-        const result = execSync(`dscl . -read /Users/${username} UserShell`, {
-          encoding: 'utf8',
-          timeout: 5000,
-          stdio: ['pipe', 'pipe', 'pipe'],
-        });
-        const match = result.match(/UserShell:\s*(.+)/);
-        if (match?.[1] && fs.existsSync(match[1].trim())) {
-          const shellPath = match[1].trim();
-          const shellName = path.basename(shellPath);
-          return {
-            path: shellPath,
-            name: shellName,
-            args: ['-i'],
-            provider: shellName,
-            bootstrapMode: this.getUnixBootstrapMode(shellName),
-            cwdMode: 'native',
-          };
-        }
+        const shell = candidate();
+        if (shell && fs.existsSync(shell)) return this.unixShell(shell);
       } catch {
-        // Fall through to fallback
+        // Try the next one.
       }
     }
+    return this.unixShell('/bin/sh');
+  }
 
-    // Linux: Check /etc/passwd or fallback to common shells
-    if (process.platform === 'linux') {
-      try {
-        const passwdContent = fs.readFileSync('/etc/passwd', 'utf8');
-        const username = os.userInfo().username;
-        const userLine = passwdContent
-          .split('\n')
-          .find((line) => line.startsWith(`${username}:`));
-        if (userLine) {
-          const shellPath = userLine.split(':').pop()?.trim();
-          if (shellPath && fs.existsSync(shellPath)) {
-            const shellName = path.basename(shellPath);
-            return {
-              path: shellPath,
-              name: shellName,
-              args: ['-i'],
-              provider: shellName,
-              bootstrapMode: this.getUnixBootstrapMode(shellName),
-              cwdMode: 'native',
-            };
-          }
-        }
-      } catch {
-        // Fall through to fallback
-      }
-    }
-
-    // Fallback to common shells
-    const commonShells = ['/bin/zsh', '/bin/bash', '/bin/sh'];
-    for (const shell of commonShells) {
-      if (fs.existsSync(shell)) {
-        const shellName = path.basename(shell);
-        return {
-          path: shell,
-          name: shellName,
-          args: ['-i'],
-          provider: shellName,
-          bootstrapMode: this.getUnixBootstrapMode(shellName),
-          cwdMode: 'native',
-        };
-      }
-    }
-
-    // Last resort
+  private static unixShell(shell: string): ShellInfo {
+    // Started as `sh`, bash skips the startup file the terminal needs, so start it as bash.
+    const target = path.basename(shell) === 'sh' && fs.existsSync(shell) ? fs.realpathSync(shell) : shell;
+    const executable = path.basename(target) === 'bash' ? target : shell;
+    const name = path.basename(executable);
     return {
-      path: '/bin/sh',
-      name: 'sh',
-      args: ['-i'],
-      provider: 'sh',
-      bootstrapMode: this.getUnixBootstrapMode('sh'),
+      path: executable,
+      name,
+      args: ['-i'], // Interactive mode for proper prompt
+      provider: name,
+      bootstrapMode: this.getUnixBootstrapMode(name),
       cwdMode: 'native',
     };
+  }
+
+  private static readDirectoryServicesShell(): string | undefined {
+    return execSync(`dscl . -read /Users/${os.userInfo().username} UserShell`, {
+      encoding: 'utf8',
+      timeout: 5000,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    }).match(/UserShell:\s*(.+)/)?.[1].trim();
+  }
+
+  private static readPasswdShell(): string | undefined {
+    const { username } = os.userInfo();
+    const entry = fs.readFileSync('/etc/passwd', 'utf8').split('\n').find((line) => line.startsWith(`${username}:`));
+    return entry?.split(':').pop()?.trim();
   }
 
   /**

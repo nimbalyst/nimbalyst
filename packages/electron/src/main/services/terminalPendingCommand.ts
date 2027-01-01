@@ -102,6 +102,8 @@ export function typePendingCommand(
 
 export interface OpenPendingCommandDeps {
   createTerminal(workspacePath: string, title?: string): Promise<{ success: boolean; terminalId?: string; instance?: unknown; error?: string }>;
+  /** Show the terminal to the user. */
+  revealTerminal(workspacePath: string, terminalId: string): void;
   /** Kill the process if it is still alive and drop the tab. */
   destroyTerminal(workspacePath: string, terminalId: string): Promise<void>;
   copyToClipboard(text: string): void;
@@ -134,6 +136,8 @@ export async function openTerminalWithPendingCommand(
   if (!created.success || !created.terminalId) {
     return { success: false, error: created.error ?? 'Could not open a terminal.' };
   }
+  // Shown before the shell is ready, so the user sees at once that something happens.
+  deps.revealTerminal(workspacePath, created.terminalId);
   const typed = await typePendingCommand(deps.terminal, created.terminalId, valid.text, deps.timeoutMs);
   if (!typed.ok) {
     try {

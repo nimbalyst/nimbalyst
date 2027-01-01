@@ -12,6 +12,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFile } from 'child_process';
 import { GeminiCodingAgentProvider } from '@nimbalyst/runtime/ai/server/providers/GeminiCodingAgentProvider';
+import { setCustomCliPathLoader } from '@nimbalyst/runtime/ai/server/customCliPath';
 import { decideAvailability, detectHeadlessAgentInstalled, __resetHeadlessAgentAvailabilityForTests, refreshHeadlessAgentAvailability, getCachedHeadlessAgentAvailability, findCliExecutable, setHeadlessAgentProcessProbeGate } from '../headlessAgentAvailability';
 import { resolveProviderEnabled } from '../modelEnablementFilter';
 
@@ -98,7 +99,7 @@ describe('decideAvailability', () => {
 describe('findCliExecutable', () => {
   it('looks for .exe and .cmd on Windows, never the bare name', () => {
     const seen: string[] = [];
-    const found = findCliExecutable('cursor-agent', ['.local/bin/cursor-agent'], 'C:\\tools;C:\\npm', {
+    const found = findCliExecutable('cursor-agent', 'C:\\tools;C:\\npm', {
       platform: 'win32',
       home: 'C:\\Users\\u',
       exists: (candidate) => { seen.push(candidate); return candidate === 'C:\\npm\\cursor-agent.cmd'; },
@@ -110,12 +111,26 @@ describe('findCliExecutable', () => {
   });
 
   it('uses the bare name on macOS and Linux', () => {
-    const found = findCliExecutable('grok', [], '/opt/bin:/usr/bin', {
+    const found = findCliExecutable('grok-build', '/opt/bin:/usr/bin', {
       platform: 'darwin',
       home: '/Users/u',
       exists: (candidate) => candidate === '/usr/bin/grok',
     });
     expect(found).toBe('/usr/bin/grok');
+  });
+
+  it('uses the custom path instead of an installed CLI, and nothing when it is wrong', () => {
+    const find = () => findCliExecutable('grok-build', '/usr/bin', {
+      platform: 'linux', home: '/home/u', exists: (candidate) => ['/usr/bin/grok', '/opt/grok'].includes(candidate),
+    });
+    try {
+      setCustomCliPathLoader((agent) => (agent === 'grok-build' ? '/opt/grok' : ''));
+      expect(find()).toBe('/opt/grok');
+      setCustomCliPathLoader(() => '/opt/typo');
+      expect(find()).toBeUndefined();
+    } finally {
+      setCustomCliPathLoader(null);
+    }
   });
 });
 

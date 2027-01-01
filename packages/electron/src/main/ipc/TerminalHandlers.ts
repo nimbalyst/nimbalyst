@@ -10,6 +10,7 @@ import { openTerminalWithPendingCommand } from '../services/terminalPendingComma
 import { getTerminalSessionManager } from '../services/TerminalSessionManager';
 import { getEnhancedPath } from '../services/shellEnvironment';
 import {
+  TERMINAL_REVEAL_CHANNEL,
   installBackendTerminalsHost,
   stopAllBackendTerminals,
   stopCommandTerminalForTabClose,
@@ -191,13 +192,15 @@ export function registerTerminalHandlers(): void {
    */
   safeHandle(
     'terminal:create-with-pending-command',
-    (_event, payload: { workspacePath?: string | null; command: string; title?: string }) =>
+    (event, payload: { workspacePath?: string | null; command: string; title?: string }) =>
       openTerminalWithPendingCommand(
         {
           // The Windows install command is PowerShell syntax, so this terminal
           // is PowerShell whatever the user's default shell is.
           createTerminal: (workspacePath, title) =>
             createWorkspaceTerminal(manager, { workspacePath, title }, ShellDetector.getWindowsPowerShell() ?? undefined),
+          revealTerminal: (workspacePath, terminalId) =>
+            event.sender.send(TERMINAL_REVEAL_CHANNEL, { workspacePath, terminalId }),
           destroyTerminal: async (workspacePath, terminalId) => {
             if (manager.isTerminalActive(terminalId)) await manager.destroyTerminal(terminalId);
             deleteTerminalInstance(workspacePath, terminalId);

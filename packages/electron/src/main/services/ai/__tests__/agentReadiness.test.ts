@@ -206,4 +206,21 @@ describe('AgentReadinessService', () => {
     await service.refresh();
     expect(deps.events).toContainEqual({ name: 'agent_sign_in_completed', props: { provider: 'openai-codex', surface: 'start_page' } });
   });
+
+  it('shows a changed binary at once, without waiting for the process probes', async () => {
+    let binary: string | undefined = '/custom/claude';
+    const deps = makeDeps({
+      resolveClaudeBinary: () => binary,
+      refreshHeadless: () => new Promise<void>(() => {}),
+    });
+    const service = new AgentReadinessService(deps);
+    service.start();
+    deps.openWindow();
+    await flush();
+
+    binary = undefined;
+    service.recheck();
+    const last = deps.broadcasts.at(-1) as ReturnType<AgentReadinessService['getSnapshot']>;
+    expect(last.agents.find((agent) => agent.id === 'claude-code')).toMatchObject({ installed: false });
+  });
 });
