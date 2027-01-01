@@ -6,16 +6,18 @@
  * package, and they blocked every non-Electron host. Runtime now asks an
  * injected `HostEnvironment`; this is the Electron one.
  *
- * Both members read `app` lazily at call time rather than capturing at module
+ * All members read `app` lazily at call time rather than capturing at module
  * load, so registering this before `app.whenReady()` is safe.
  */
 
 import { app } from 'electron';
+import { onDemandAgentDir } from './services/ai/onDemandAgents/onDemandAgents';
 import { setHostEnvironment, type HostEnvironment } from '@nimbalyst/runtime/host/hostEnvironment';
 
 export const electronHostEnvironment: HostEnvironment = {
   isPackaged: () => app.isPackaged,
   getAppPath: () => app.getAppPath(),
+  installedAgentDir: onDemandAgentDir,
 };
 
 /**

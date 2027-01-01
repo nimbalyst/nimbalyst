@@ -21,11 +21,20 @@ export type AgentReadinessId =
 
 export type AgentSignedInState = true | false | 'unknown';
 
+/** Download state of an agent this build does not bundle. */
+export interface AgentInstallState {
+  phase: 'available' | 'installing' | 'failed';
+  percent?: number;
+  error?: string;
+}
+
 export interface AgentReadiness {
   id: AgentReadinessId;
   /** Neutral display name ("Claude Agent", "OpenAI Codex"). */
   label: string;
   installed: boolean;
+  /** Set when the agent is not installed and the app can download it. */
+  install?: AgentInstallState;
   signedIn: AgentSignedInState;
   /** Effective enabled state, defaults applied. */
   enabled: boolean;
@@ -66,6 +75,8 @@ export const AGENT_READINESS_CHANNELS = {
   get: 'agent-readiness:get',
   /** invoke: () => AgentReadinessSnapshot (re-runs the probes, then answers) */
   refresh: 'agent-readiness:refresh',
+  /** invoke: (id: AgentReadinessId) => void; progress arrives in the snapshot */
+  install: 'agent-readiness:install',
   /** event: AgentReadinessSnapshot */
   changed: 'agent-readiness:changed',
   /** invoke: ({ surface }) => ClaudeSignInState */

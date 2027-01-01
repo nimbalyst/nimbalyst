@@ -11,6 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { getHostEnvironment } from '../../../../host/hostEnvironment';
 import { getCodexTargetTriple } from '../../providers/codex/codexBinaryPath';
 
 const moduleRequire = createRequire(import.meta.url);
@@ -63,6 +64,10 @@ export function resolveCodexBinaryPath(
 ): string {
   const packaged = packagedResolver?.();
   if (packaged) return packaged;
+  // Checked before module resolution: app.asar still lists a binary that was removed after packaging.
+  if (getHostEnvironment().installedAgentDir?.('openai-codex')) {
+    throw new Error('OpenAI Codex is not installed. Install it on the start page.');
+  }
   const fromModules = resolveCodexBinaryFromModules();
   if (fromModules) return fromModules;
   throw new Error(

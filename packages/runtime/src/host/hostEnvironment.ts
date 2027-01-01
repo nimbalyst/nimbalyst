@@ -17,6 +17,9 @@
  * Electron app is ready.
  */
 
+/** Agents a build can download instead of bundling. */
+export type OnDemandAgentId = 'claude-code' | 'openai-codex';
+
 export interface HostEnvironment {
   /** Headless hosts accept only provisioned agent configuration, never repository hooks or ambient MCP discovery. */
   agentConfiguration?: 'explicit-only';
@@ -33,6 +36,12 @@ export interface HostEnvironment {
    * unpacked sibling derive it themselves.
    */
   getAppPath(): string;
+
+  /**
+   * The npm package directory of an agent this build downloads on demand; it may
+   * not exist yet. Undefined when the agent is bundled.
+   */
+  installedAgentDir?(agent: OnDemandAgentId): string | undefined;
 }
 
 /**

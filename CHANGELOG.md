@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- Packages that ship without Claude and Codex show an Install button on the start page and above the message box, which downloads the agent from npm.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
