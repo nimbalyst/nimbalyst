@@ -20,6 +20,12 @@ import { getMostRecentlyFocusedWorkspaceWindow, windowStates, windowFocusOrder }
 import { windows } from "../window/windowState";
 import { notifyTranscriptToolCatalogChanged, workspaceToWindowMap } from "./mcpWorkspaceResolver";
 import { authenticateMcpRequest, sameMcpPrincipal, type McpPrincipal } from "./mcpAuth";
+import {
+  closeUnusedMcpConnections,
+  newMcpConnectionUse,
+  trackMcpRequest,
+  type McpConnectionUse,
+} from "./mcpConnectionUse";
 import { identifyMcpConnection, identifyPermissionRequest } from "./mcpConnectionIdentity";
 import { closeMcpRemoteGatewayIfStarted, getMcpRemoteGateway } from "../services/mcpOAuth";
 import { handleGatewayRequest, isGatewayPath } from "../services/mcpOAuth/gatewayRoute";
@@ -167,6 +173,7 @@ interface StreamableTransportMetadata {
   /** Who opened it. Every later request on it has to be the same caller. */
   principal: McpPrincipal;
   nimbalystSessionId?: string;
+  use: McpConnectionUse;
 }
 const activeStreamableTransports = new Map<
   string,
@@ -1083,6 +1090,7 @@ async function tryCreateServer(port: number): Promise<any> {
               return;
             }
 
+            trackMcpRequest(metadata.use, res);
             try {
               await metadata.transport.handleRequest(req, res);
             } catch (error) {
@@ -1234,6 +1242,13 @@ async function tryCreateServer(port: number): Promise<any> {
           }
 
           // Streamable HTTP flow (initialize or existing session)
+          const openConnection = mcpSessionIdHeader
+            ? activeStreamableTransports.get(mcpSessionIdHeader)
+            : undefined;
+          // Before its body arrives, so it is not closed in the meantime.
+          if (openConnection && sameMcpPrincipal(openConnection.principal, principal)) {
+            trackMcpRequest(openConnection.use, res);
+          }
           const parsedBody = await readJsonBody(req);
 
           if (
@@ -1299,6 +1314,7 @@ async function tryCreateServer(port: number): Promise<any> {
             const { workspacePath, sessionId: nimbalystSessionId } = identity;
 
             registerWorkspaceMappingForConnection(workspacePath);
+            closeUnusedMcpConnections(activeStreamableTransports);
 
             const server = createSharedMcpServer(
               workspacePath,
@@ -1316,6 +1332,7 @@ async function tryCreateServer(port: number): Promise<any> {
               serversByWorkspace.get(workspacePath)!.add(server);
             }
 
+            const use = newMcpConnectionUse();
             const transport = new StreamableHTTPServerTransport({
               sessionIdGenerator: () => randomUUID(),
               onsessioninitialized: (streamableSessionId) => {
@@ -1323,8 +1340,10 @@ async function tryCreateServer(port: number): Promise<any> {
                   transport,
                   principal,
                   nimbalystSessionId,
+                  use,
                 });
-                if (nimbalystSessionId) {
+                // An outside client may name a session, but not take its agent's place.
+                if (nimbalystSessionId && (principal.kind !== "app" || !serverByNimbalystSession.has(nimbalystSessionId))) {
                   serverByNimbalystSession.set(nimbalystSessionId, server);
                 }
               },
@@ -1335,7 +1354,8 @@ async function tryCreateServer(port: number): Promise<any> {
               if (streamableSessionId) {
                 activeStreamableTransports.delete(streamableSessionId);
               }
-              if (nimbalystSessionId) {
+              // The session may have a newer connection by now, which stays.
+              if (nimbalystSessionId && serverByNimbalystSession.get(nimbalystSessionId) === server) {
                 serverByNimbalystSession.delete(nimbalystSessionId);
               }
               if (workspacePath) {
@@ -1348,7 +1368,8 @@ async function tryCreateServer(port: number): Promise<any> {
             };
 
             await server.connect(transport);
-            streamableMetadata = { transport, principal, nimbalystSessionId };
+            streamableMetadata = { transport, principal, nimbalystSessionId, use };
+            trackMcpRequest(use, res);
           }
 
           try {
