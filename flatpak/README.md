@@ -16,6 +16,12 @@ flatpak run com.nimbalyst.Nimbalyst
 
 The manifest builds the checkout it sits in, not a remote commit. Build from a clean checkout; a local `node_modules` inside `packages/*` is copied into the build.
 
+## Claude and Codex
+
+The package does not contain the Claude and Codex binaries. The app offers an Install button on the start page and above the message box. It downloads the npm package, checks it against the checksum from `pnpm-lock.yaml`, and unpacks it to `~/.var/app/com.nimbalyst.Nimbalyst/config/@nimbalyst/electron/agents`. An app update that needs another version asks to install again.
+
+`NIMBALYST_ON_DEMAND_AGENTS=1` in the manifest turns this on. The packaging hook (`packages/electron/build/afterPack.js`) then removes the binaries and writes the versions and checksums to `resources/on-demand-agents.json`.
+
 ## Host tools
 
 The sandbox only sees the freedesktop runtime. Binaries on the host are not on `PATH`. To expose a directory (the home folder is already readable), set `NIMBALYST_EXTRA_PATH`:

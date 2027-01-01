@@ -70,10 +70,10 @@ modules:
   - name: nimbalyst
     buildsystem: simple
     build-options:
-      # Extracting debug info strips binaries, which removes the program embedded in the Bun-built `claude`.
-      no-debuginfo: true
       env:
         npm_config_offline: "true"
+        # Claude and Codex are downloaded when the user installs them, see README.
+        NIMBALYST_ON_DEMAND_AGENTS: "1"
         # @vscode/ripgrep looks for its pre-fetched tarball in $TMPDIR/vscode-ripgrep-cache-<version>.
         TMPDIR: /run/build/nimbalyst/flatpak-node/tmp
     build-commands:
