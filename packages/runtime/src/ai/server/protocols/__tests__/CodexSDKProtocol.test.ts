@@ -331,3 +331,82 @@ describe('CodexSDKProtocol', () => {
     }
   });
 });
+
+describe('CodexSDKProtocol terminal errors', () => {
+  function createProtocol(runStreamed: any) {
+    const startThread = vi.fn(() => ({
+      id: 'thread-terminal-errors',
+      runStreamed,
+    }));
+    return new CodexSDKProtocol(
+      'test-key',
+      async () =>
+        ({
+          Codex: class {
+            startThread = startThread;
+            resumeThread = vi.fn();
+          },
+        }) as any
+    );
+  }
+
+  async function collect(protocol: CodexSDKProtocol, session: any, content: string) {
+    const emitted: any[] = [];
+    for await (const event of protocol.sendMessage(session, { content })) {
+      emitted.push(event);
+    }
+    return emitted;
+  }
+
+  it('emits a terminal task_complete error once when an error event already reported it', async () => {
+    const runStreamed = vi.fn(async () => ({
+      events: createAsyncEventStream([
+        { type: 'error', message: 'Example provider failure' },
+        { type: 'task_complete', last_agent_message: null, error: { message: 'Example provider failure' } },
+      ]),
+    }));
+    const protocol = createProtocol(runStreamed);
+    const session = await protocol.createSession({ workspacePath: process.cwd() });
+
+    const emitted = await collect(protocol, session, 'test');
+
+    const errors = emitted.filter((event) => event.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0].error).toBe('Example provider failure');
+  });
+
+  it('reports a terminal error and does not carry it into the next turn', async () => {
+    const runStreamed = vi.fn()
+      .mockResolvedValueOnce({
+        events: createAsyncEventStream([
+          { type: 'task_complete', last_agent_message: null, error: { message: 'Example provider failure' } },
+        ]),
+      })
+      .mockResolvedValueOnce({
+        events: createAsyncEventStream([
+          { type: 'task_complete', last_agent_message: { text: 'recovered reply' } },
+        ]),
+      })
+      .mockResolvedValueOnce({
+        events: createAsyncEventStream([
+          { type: 'turn.failed', error: { message: 'Example provider failure' } },
+        ]),
+      });
+    const protocol = createProtocol(runStreamed);
+    const session = await protocol.createSession({ workspacePath: process.cwd() });
+
+    const first = await collect(protocol, session, 'one');
+    expect(first.filter((event) => event.type === 'error').map((event) => event.error)).toEqual([
+      'Example provider failure',
+    ]);
+
+    const second = await collect(protocol, session, 'two');
+    expect(second.filter((event) => event.type === 'error')).toHaveLength(0);
+    expect(second.some((event) => event.type === 'text' && event.content === 'recovered reply')).toBe(true);
+
+    const third = await collect(protocol, session, 'three');
+    expect(third.filter((event) => event.type === 'error').map((event) => event.error)).toEqual([
+      'Example provider failure',
+    ]);
+  });
+});

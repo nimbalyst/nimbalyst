@@ -137,3 +137,51 @@ describe('MetaAgentService.getSessionResultJson includeFullResponse (FIX C)', ()
     expect(data.fullResponse).toBe(longReport);
   });
 });
+
+describe('MetaAgentService.getSessionResultJson errorMessage', () => {
+  it('reports an error nested in a Codex task_complete row', async () => {
+    vi.mocked(AISessionsRepository.get).mockResolvedValue(SESSION_ROW as never);
+    vi.mocked(AgentMessagesRepository.listTail).mockResolvedValue([
+      { direction: 'input', content: JSON.stringify({ prompt: 'fix it' }), metadata: null },
+      {
+        direction: 'output',
+        content: JSON.stringify({
+          type: 'task_complete',
+          last_agent_message: null,
+          error: { message: 'Example provider failure' },
+        }),
+        metadata: null,
+      },
+    ] as never);
+
+    const service = MetaAgentService.getInstance();
+    const json = await (service as any).getSessionResultJson('child-1', '/ws');
+    const data = JSON.parse(json);
+
+    expect(data.errorMessage).toBe('Example provider failure');
+  });
+
+  it('does not carry an earlier error into a later successful turn', async () => {
+    vi.mocked(AISessionsRepository.get).mockResolvedValue(SESSION_ROW as never);
+    vi.mocked(AgentMessagesRepository.listTail).mockResolvedValue([
+      { direction: 'input', content: JSON.stringify({ prompt: 'first' }), metadata: null },
+      {
+        direction: 'output',
+        content: JSON.stringify({ type: 'error', message: 'Example provider failure' }),
+        metadata: null,
+      },
+      { direction: 'input', content: JSON.stringify({ prompt: 'second' }), metadata: null },
+      {
+        direction: 'output',
+        content: JSON.stringify({ type: 'task_complete', last_agent_message: { text: 'All good' } }),
+        metadata: null,
+      },
+    ] as never);
+
+    const service = MetaAgentService.getInstance();
+    const json = await (service as any).getSessionResultJson('child-1', '/ws');
+    const data = JSON.parse(json);
+
+    expect(data.errorMessage).toBeNull();
+  });
+});

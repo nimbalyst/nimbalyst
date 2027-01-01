@@ -1990,12 +1990,22 @@ export class MetaAgentService {
   }
 
   private extractErrorMessage(messages: Array<{ direction: string; content: string }>): string | null {
+    // Only the latest turn counts: a later successful turn must not inherit
+    // an error from an earlier one.
+    let turnStart = 0;
     for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (messages[index].direction === 'input') {
+        turnStart = index + 1;
+        break;
+      }
+    }
+    for (let index = messages.length - 1; index >= turnStart; index -= 1) {
       const message = messages[index];
       try {
         const parsed = JSON.parse(message.content);
-        if (typeof parsed.error === 'string' && parsed.error.trim()) {
-          return parsed.error.trim();
+        const errorText = extractRawErrorMessage(parsed);
+        if (errorText) {
+          return errorText;
         }
       } catch {
         continue;
@@ -2023,4 +2033,42 @@ export class MetaAgentService {
     if (!workspacePath) return filePath;
     return path.relative(workspacePath, filePath);
   }
+}
+
+/**
+ * Pull a failure message out of a persisted provider message. Covers the
+ * Nimbalyst error rows (`{ type: 'error', error: '<text>' }`) and the Codex
+ * raw event shapes that carry the failure nested: a standalone `error` event
+ * (`{ type: 'error', message }` or `error: { message }`), a legacy
+ * `task_complete` / `turn.failed` event (`error: { message }`), and an
+ * app-server notification (`{ method: 'error' | 'turn/failed', params }`).
+ */
+function extractRawErrorMessage(parsed: unknown): string | null {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const record = parsed as Record<string, unknown>;
+  const direct = typeof record.error === 'string' ? record.error.trim() : '';
+  if (direct) return direct;
+  const nested = getErrorMessageText(record.error);
+  if (nested) return nested;
+  if (record.type === 'error' && typeof record.message === 'string' && record.message.trim()) {
+    return record.message.trim();
+  }
+  if (record.method === 'error' || record.method === 'turn/failed') {
+    const params = record.params;
+    if (params && typeof params === 'object' && !Array.isArray(params)) {
+      const paramsRecord = params as Record<string, unknown>;
+      const fromError = getErrorMessageText(paramsRecord.error);
+      if (fromError) return fromError;
+      if (typeof paramsRecord.message === 'string' && paramsRecord.message.trim()) {
+        return paramsRecord.message.trim();
+      }
+    }
+  }
+  return null;
+}
+
+function getErrorMessageText(value: unknown): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const message = (value as Record<string, unknown>).message;
+  return typeof message === 'string' && message.trim() ? message.trim() : null;
 }

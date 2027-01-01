@@ -71,6 +71,18 @@ function getTextCandidate(value: unknown): string | null {
   return extractTextFromCodexEvent(value);
 }
 
+/**
+ * Error fields are either a plain string (`{ type: 'error', message: '...' }`)
+ * or an object (`error: { message: '...' }`). getTextCandidate only handles
+ * objects, so unwrap the string case here too.
+ */
+function getErrorText(value: unknown): string | null {
+  if (typeof value === 'string') {
+    return value.trim().length > 0 ? value : null;
+  }
+  return getTextCandidate(value);
+}
+
 function getUsageFromRecord(record: Record<string, unknown> | null | undefined): ParsedCodexUsage | undefined {
   if (!record) return undefined;
 
@@ -328,9 +340,20 @@ export function parseCodexEvent(event: unknown): ParsedCodexEvent[] {
     parsed.push({ threadId: record.thread_id, rawEvent: event });
   }
 
-  const directError = getTextCandidate(record.error) ?? getTextCandidate(record.message);
-  if (eventType === 'error' && directError) {
-    parsed.push({ error: directError });
+  // A turn can end with its failure nested in the terminal event instead of a
+  // standalone `error` event: the legacy `task_complete` event and the SDK's
+  // `turn.failed` event both carry `error: { message }`. Surface that error
+  // too, so a failed turn with no reply does not look like an ordinary idle
+  // end. Success (`task_complete` with a reply) and cancellation (no error)
+  // stay distinct: nothing is emitted when `error` is absent.
+  const terminalError = getErrorText(record.error);
+  const directError = terminalError ?? getErrorText(record.message);
+  const isTerminalEvent = eventType === 'task_complete' || eventType === 'turn.failed';
+  if ((eventType === 'error' && directError) || (isTerminalEvent && terminalError)) {
+    parsed.push({
+      error: (eventType === 'error' ? directError : terminalError) as string,
+      rawEvent: event,
+    });
   }
 
   const directText =
