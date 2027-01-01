@@ -7,6 +7,7 @@ import {
   startClaudeSignInAtom,
   submitClaudeSignInCode,
 } from '../../store/atoms/agentReadiness';
+import { errorNotificationService } from '../../services/ErrorNotificationService';
 
 /**
  * Dialog for the one-click Claude sign-in.
@@ -88,6 +89,7 @@ function ClaudeSignInDialog(): React.ReactElement {
       await window.electronAPI.invoke('claude-code:login');
     } catch (error) {
       console.error('[ClaudeSignInDialog] Terminal sign-in failed to open:', error);
+      errorNotificationService.showError('Login failed', error instanceof Error ? error.message : String(error), { duration: 0 });
     }
   };
 

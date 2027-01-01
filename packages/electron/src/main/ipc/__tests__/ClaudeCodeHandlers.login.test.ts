@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { EventEmitter } from 'events';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 /**
@@ -10,7 +11,7 @@ const mocks = vi.hoisted(() => {
   const handlers = new Map<string, (event: any, ...args: any[]) => Promise<any>>();
   return {
     handlers,
-    spawn: vi.fn(() => ({ unref: vi.fn() })),
+    spawn: vi.fn(),
     existsSync: vi.fn(() => true),
     statSync: vi.fn(() => ({ isDirectory: () => true })),
     resolveClaudeCodeExecutablePath: vi.fn(() => '/bundled/claude'),
@@ -65,6 +66,17 @@ vi.mock('../../services/analytics/AnalyticsService.ts', () => ({
 
 import { registerClaudeCodeHandlers } from '../ClaudeCodeHandlers';
 
+/** Like the real spawn: a program that is not installed fails with a later 'error' event, not a throw. */
+function installPrograms(isInstalled: (program: string) => boolean) {
+  mocks.spawn.mockImplementation((program: string) => {
+    const child = Object.assign(new EventEmitter(), { unref: vi.fn() });
+    process.nextTick(() => isInstalled(program)
+      ? child.emit('spawn')
+      : child.emit('error', Object.assign(new Error(`spawn ${program} ENOENT`), { code: 'ENOENT' })));
+    return child;
+  });
+}
+
 const originalPlatform = process.platform;
 function setPlatform(platform: NodeJS.Platform) {
   Object.defineProperty(process, 'platform', { value: platform, configurable: true });
@@ -85,6 +97,7 @@ describe('claude-code:login opens the terminal in the project folder', () => {
   beforeEach(() => {
     mocks.handlers.clear();
     mocks.spawn.mockClear();
+    installPrograms(() => true);
     mocks.existsSync.mockReturnValue(true);
     mocks.statSync.mockReturnValue({ isDirectory: () => true } as any);
     mocks.resolveClaudeCodeExecutablePath.mockReturnValue('/bundled/claude');
@@ -93,6 +106,25 @@ describe('claude-code:login opens the terminal in the project folder', () => {
 
   afterEach(() => {
     setPlatform(originalPlatform);
+  });
+
+  it.each(['login', 'logout'])('linux: %s prefers the XDG launcher and falls through to an installed terminal', async (action) => {
+    setPlatform('linux');
+    await mocks.handlers.get(`claude-code:${action}`)!({}, '/project');
+    expect(mocks.spawn.mock.calls.map(([program]) => program)).toEqual(['xdg-terminal-exec']);
+
+    mocks.spawn.mockClear();
+    installPrograms((program) => program === 'konsole');
+    await mocks.handlers.get(`claude-code:${action}`)!({}, '/project');
+    const [program, args] = mocks.spawn.mock.calls.at(-1)!;
+    expect(program).toBe('konsole');
+    expect(args.slice(0, 3)).toEqual(['-e', 'bash', '-c']);
+  });
+
+  it('linux: without a terminal, the error gives the command to run by hand', async () => {
+    setPlatform('linux');
+    installPrograms(() => false);
+    await expect(invokeLogin('/project')).rejects.toThrow("type /login: '/bundled/claude'");
   });
 
   it.each(['win32', 'linux', 'darwin'] as const)('#1476: login and logout protect the managed executable on %s', async (platform) => {
@@ -193,7 +225,7 @@ describe('claude-code:login opens the terminal in the project folder', () => {
 
     const [, cmdArgs, opts] = firstSpawnCall();
     expect(opts).toMatchObject({ cwd: '/home/me/proj' });
-    expect(cmdArgs[1]).toContain(`cd '/home/me/proj'; `);
+    expect(cmdArgs.at(-1)).toContain(`cd '/home/me/proj'; `);
   });
 
   it('does not cd when no workspace path is supplied (preserves prior behavior)', async () => {

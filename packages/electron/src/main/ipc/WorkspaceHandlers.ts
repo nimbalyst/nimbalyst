@@ -6,9 +6,10 @@ import { readWindowsClipboardImage } from '../utils/windowsClipboard';
 import { readFileSync, readdirSync, statSync, existsSync, promises as fsPromises } from 'fs';
 import { join, basename, dirname, extname } from 'path';
 import * as path from 'path';
-import { exec, spawn } from 'child_process';
+import { exec } from 'child_process';
 import { promisify } from 'util';
 import { AnalyticsService } from '../services/analytics/AnalyticsService';
+import { openExternalEditor } from '../services/externalEditor';
 import { openWorkspaceFile, openFile } from '../file/FileOpener';
 import { getTextOpenRefusal } from '../file/textFileGuard';
 import { fuzzyMatchPath } from '@nimbalyst/runtime/utils/fuzzyMatch';
@@ -1069,29 +1070,7 @@ export function registerWorkspaceHandlers() {
         }
 
         try {
-            // For terminal-based editors (vim, nvim), we need special handling
-            const isTerminalEditor = editorType === 'vim' || editorType === 'nvim';
-
-            if (isTerminalEditor && process.platform === 'darwin') {
-                // On macOS, open terminal with the editor
-                // Use osascript to open Terminal.app with the command
-                const escapedPath = filePath.replace(/'/g, "'\\''");
-                const script = `tell application "Terminal"
-                    activate
-                    do script "${command} '${escapedPath}'"
-                end tell`;
-                spawn('osascript', ['-e', script], {
-                    detached: true,
-                    stdio: 'ignore',
-                }).unref();
-            } else {
-                // For GUI editors, spawn directly
-                const child = spawn(command, [filePath], {
-                    detached: true,
-                    stdio: 'ignore',
-                });
-                child.unref();
-            }
+            await openExternalEditor(command, filePath, editorType === 'vim' || editorType === 'nvim');
 
             // Track analytics
             const analytics = AnalyticsService.getInstance();
