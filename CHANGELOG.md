@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 <!-- Bug fixes go here -->
 - The project an agent session acts for is settled when the session starts. If its folder, or a link its connection was opened under, is later pointed at another project, its session tools and permission mode keep acting for the original project. A tool call from a linked directory that leads outside the project is checked under the project's own permission mode.
+- Claude Agent and Claude Code CLI each list the models of the Claude version they run, so newer models are no longer missing after an update.
 - Login status, sign-in and the model list now use your Custom Claude Installation instead of always running the bundled one.
 
 ### Removed

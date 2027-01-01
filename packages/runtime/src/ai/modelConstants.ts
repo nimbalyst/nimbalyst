@@ -2,7 +2,7 @@
  * Shared AI model constants available across hosts.
  */
 
-import { getClaudeAgentCatalogEntry, getClaudeAgentModelCatalog } from './claudeAgentModelCatalog';
+import { getClaudeAgentCatalogEntry, getClaudeAgentModelCatalog, type ClaudeCatalogProvider } from './claudeAgentModelCatalog';
 
 export interface ModelDefinition {
   id: string;
@@ -389,35 +389,35 @@ const CLAUDE_CODE_VARIANT_INPUT_MAP: Readonly<Record<ClaudeCodeVariantInput, Cla
 const CLAUDE_MODEL_FAMILIES = new Set(['opus', 'sonnet', 'haiku', 'fable', 'mythos']);
 const EXPLICIT_CLAUDE_VARIANT = /^([a-z]+)(?:-\d+)+$/;
 
-function isExplicitClaudeVariant(variant: string): boolean {
+function isExplicitClaudeVariant(variant: string, provider: ClaudeCatalogProvider): boolean {
   const match = EXPLICIT_CLAUDE_VARIANT.exec(variant);
   if (!match) return false;
   if (CLAUDE_MODEL_FAMILIES.has(match[1])) return true;
-  return getClaudeAgentModelCatalog()?.some(e => e.variant.split('-')[0] === match[1]) ?? false;
+  return getClaudeAgentModelCatalog(provider)?.some(e => e.variant.split('-')[0] === match[1]) ?? false;
 }
 
 /**
  * Normalize a requested Claude Agent variant to the picker variant id, or null
  * when it is not one.
  *
- * The SDK catalog (`claudeAgentModelCatalog.ts`) is the source of truth once
+ * The catalog of the agent running it (`claudeAgentModelCatalog.ts`) is the source of truth once
  * loaded: its variants are accepted as-is, and a version an alias currently
  * resolves to (`opus-5-6` while `opus` is Opus 5.6) maps to that alias. An
  * explicit version always names exactly that model, so a session saved on
  * `opus-5-5` keeps running Opus 5.5 after `opus` moves to a newer release, even
  * before the catalog has loaded.
  */
-export function normalizeClaudeCodeVariant(variant: string): ClaudeCodeVariant | null {
+export function normalizeClaudeCodeVariant(variant: string, provider: ClaudeCatalogProvider = 'claude-code'): ClaudeCodeVariant | null {
   const key = variant.toLowerCase();
-  const catalog = getClaudeAgentModelCatalog();
+  const catalog = getClaudeAgentModelCatalog(provider);
   if (catalog) {
-    if (getClaudeAgentCatalogEntry(key)) return key as ClaudeCodeVariant;
+    if (getClaudeAgentCatalogEntry(key, provider)) return key as ClaudeCodeVariant;
     const alias = catalog.find(e => !e.variant.includes('-') && e.sdkModel.toLowerCase() === `claude-${key}`);
     if (alias) return alias.variant as ClaudeCodeVariant;
   }
   const mapped = CLAUDE_CODE_VARIANT_INPUT_MAP[key as ClaudeCodeVariantInput];
   if (mapped === key) return mapped;
-  if (isExplicitClaudeVariant(key)) return key as ClaudeCodeVariant;
+  if (isExplicitClaudeVariant(key, provider)) return key as ClaudeCodeVariant;
   return mapped ?? null;
 }
 
@@ -427,9 +427,9 @@ export function normalizeClaudeCodeVariant(variant: string): ClaudeCodeVariant |
  * `claude-<variant>` for an explicit version. Without a catalog an alias is
  * passed through and the SDK resolves it to its current release.
  */
-export function claudeCodeSdkModelForVariant(variant: string): string {
+export function claudeCodeSdkModelForVariant(variant: string, provider: ClaudeCatalogProvider = 'claude-code'): string {
   const key = variant.toLowerCase();
-  const entry = getClaudeAgentCatalogEntry(key);
+  const entry = getClaudeAgentCatalogEntry(key, provider);
   if (entry) return entry.sdkModel;
   if (!key.includes('-')) return key;
   return CLAUDE_CODE_PINNED_SDK_MODELS[key as ClaudeCodeVariant] ?? `claude-${key}`;
@@ -446,13 +446,13 @@ const STATIC_EFFORT_VARIANTS = new Set([
  * reports for it, else the static list, else by generation for a version only
  * the SDK knows (Opus / Sonnet 4.6 and later, every 5.x model).
  */
-export function claudeCodeVariantSupportsEffort(variant: string): boolean {
+export function claudeCodeVariantSupportsEffort(variant: string, provider: ClaudeCatalogProvider = 'claude-code'): boolean {
   const key = variant.toLowerCase();
-  const entry = getClaudeAgentCatalogEntry(key);
+  const entry = getClaudeAgentCatalogEntry(key, provider);
   if (entry) return (entry.effortLevels?.length ?? 0) > 0;
   if (STATIC_EFFORT_VARIANTS.has(key)) return true;
   const match = /^([a-z]+)-(\d+)(?:-(\d+))?$/.exec(key);
-  if (!match || !isExplicitClaudeVariant(key)) return false;
+  if (!match || !isExplicitClaudeVariant(key, provider)) return false;
   const major = Number(match[2]);
   const minor = Number(match[3] ?? 0);
   if (major >= 5) return true;
@@ -470,9 +470,9 @@ function labelFromVariant(variant: string): string {
  * Display name for a picker variant (`Opus 5.6`): the SDK's name once the
  * catalog is loaded, else the static tables, else derived from the id.
  */
-export function claudeCodeVariantDisplayName(variant: string): string {
+export function claudeCodeVariantDisplayName(variant: string, provider: ClaudeCatalogProvider = 'claude-code'): string {
   const key = variant.toLowerCase();
-  const entry = getClaudeAgentCatalogEntry(key);
+  const entry = getClaudeAgentCatalogEntry(key, provider);
   if (entry) return entry.label;
   const staticLabel = CLAUDE_CODE_MODEL_LABELS[key as ClaudeCodeVariant];
   const staticVersion = CLAUDE_CODE_VARIANT_VERSIONS[key as ClaudeCodeVariant];

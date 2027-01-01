@@ -8,7 +8,7 @@ import { claudeCliSessionSupportsPlugins } from '.././claudeCliLauncherSingleton
 import { resolveProviderEnabled } from '.././modelEnablementFilter';
 import { listEnabledModels } from '../enabledModelCatalog';
 import { installModelCatalogBroadcast } from '../modelMenuDiscovery';
-import { refreshClaudeAgentModelCatalog } from '../claudeAgentModelCatalogLoader';
+import { refreshEnabledClaudeCatalogs } from '../claudeAgentModelCatalogLoader';
 import { type AIServiceContext } from './AIServiceContext';
 import { ModelRegistry, ProviderFactory } from '@nimbalyst/runtime/ai/server';
 import { type AIProviderType } from '@nimbalyst/runtime/ai/server/types';
@@ -43,12 +43,10 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
     // The terminal-CLI provider is off until the user opts in, so its variants
     // only need fetching once the settings toggle is on.
     if (resolveProviderEnabled('claude-code-cli', providerSettings['claude-code-cli'])) enabledSet.add('claude-code-cli');
-    // Re-read the bundled SDK's Claude model list in the background (hourly
-    // cache) instead of holding this response on a CLI process. A changed list
-    // re-reconciles and broadcasts a catalog change, so open menus re-read it.
-    if (enabledSet.has('claude-code') || enabledSet.has('claude-code-cli')) {
-      void refreshClaudeAgentModelCatalog();
-    }
+    // Pick up an updated Claude binary in the background instead of holding this
+    // response on a CLI process. A changed list broadcasts a catalog change, so
+    // open menus re-read it.
+    refreshEnabledClaudeCatalogs(providerSettings);
     if (providerSettings['openai']?.enabled === true && !!apiKeys['openai']) enabledSet.add('openai');
     if (providerSettings['openai-codex']?.enabled === true) enabledSet.add('openai-codex');
     if (providerSettings['opencode']?.enabled === true) enabledSet.add('opencode');
@@ -191,6 +189,7 @@ export function registerModelHandlers(ctx: AIServiceContext): void {
     const workspacePath = resolveActiveWorkspacePathForWindowId(
       getWindowIdForWindow(BrowserWindow.fromWebContents(event.sender)),
     ) ?? undefined;
+    refreshEnabledClaudeCatalogs(ctx.getNormalizedProviderSettings());
     const { models: enabledModels, providers: enabledProviders, providerLabels, providerIcons } =
       await listEnabledModels({
         providerSettings: ctx.getNormalizedProviderSettings(),

@@ -9,7 +9,7 @@ beforeEach(() => {
     { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5' },
     { value: 'fable', resolvedModel: 'claude-fable-5-2', displayName: 'Fable 5.2' },
     { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku 5.5' },
-  ]);
+  ], 'claude-code-cli');
 });
 afterEach(() => resetClaudeAgentModelCatalog());
 

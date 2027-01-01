@@ -50,7 +50,7 @@ export function extractClaudeCodeVariant(modelId?: string): ClaudeCodeVariant | 
     // and pinned variants (opus-4-6, ...), so none is silently dropped and
     // falls back to sonnet in the picker label.
     const variant = parsed.baseVariant;
-    if (isClaudeCodeVariant(variant)) {
+    if (isClaudeCodeVariant(variant, parsed.provider)) {
       return variant as ClaudeCodeVariant;
     }
   }
@@ -91,7 +91,8 @@ export function getClaudeCodeModelShortLabel(modelId?: string): string {
   const variant = extractClaudeCodeVariant(modelId) ?? 'sonnet';
   const parsed = modelId ? ModelIdentifier.tryParse(modelId) : null;
   const suffix = parsed?.isExtendedContext ? ' (1M)' : '';
-  return `${claudeCodeVariantDisplayName(variant)}${suffix}`;
+  const provider = parsed?.provider === 'claude-code-cli' ? 'claude-code-cli' : 'claude-code';
+  return `${claudeCodeVariantDisplayName(variant, provider)}${suffix}`;
 }
 
 /**

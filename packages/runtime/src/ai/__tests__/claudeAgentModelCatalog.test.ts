@@ -58,6 +58,14 @@ describe('buildClaudeAgentCatalog', () => {
     ]);
   });
 
+  it('adds the version of the model an alias runs when the SDK names it without one', () => {
+    // `supportedModels()` as Claude Code 2.1.358 answers it.
+    expect(buildClaudeAgentCatalog([
+      row('opus', 'Opus', 'claude-opus-5-6'),
+      row('haiku', 'Haiku', 'claude-haiku-4-5-20251001'),
+    ]).map(e => e.label)).toEqual(['Opus 5.6', 'Haiku 4.5']);
+  });
+
   it('drops gateway models and an explicit row for the model an alias already runs', () => {
     const variants = buildClaudeAgentCatalog([
       row('opus', 'Opus 5.6', 'claude-opus-5-6'),
@@ -101,6 +109,21 @@ describe('Claude Agent model resolution with the SDK catalog', () => {
 });
 
 describe('buildClaudeAgentModelRows', () => {
+  it("lists, labels and rebuilds each agent's own models", () => {
+    setClaudeAgentModelCatalog([row('opus', 'Opus', 'claude-opus-5-5')], 'claude-code');
+    setClaudeAgentModelCatalog([row('opus', 'Opus', 'claude-opus-5-6')], 'claude-code-cli');
+    const rows = [
+      ...buildClaudeAgentModelRows('claude-code', 'Claude Agent'),
+      ...buildClaudeAgentModelRows('claude-code-cli', 'Claude Code CLI'),
+    ];
+    resetClaudeAgentModelCatalog();
+    registerClaudeAgentCatalogFromModels(rows);
+    expect(getClaudeCodeModelLabel('claude-code:opus')).toBe('Claude Agent · Opus 5.5');
+    expect(getClaudeCodeModelLabel('claude-code-cli:opus')).toBe('Claude Code CLI · Opus 5.6');
+    expect(ModelIdentifier.create('claude-code-cli', 'opus-5-6').combined).toBe('claude-code-cli:opus');
+    expect(ModelIdentifier.create('claude-code', 'opus-5-6').combined).toBe('claude-code:opus-5-6');
+  });
+
   it('builds picker rows the renderer can rebuild the same catalog from', () => {
     setClaudeAgentModelCatalog(SDK_0_3_355);
     const rows = buildClaudeAgentModelRows('claude-code', 'Claude Agent');

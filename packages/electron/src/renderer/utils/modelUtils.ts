@@ -49,9 +49,10 @@ export function supportsEffortLevel(modelId?: string): boolean {
   if (!modelId) return false;
   if (getRegisteredEffortLevels(modelId).length > 0) return true;
   const variant = extractClaudeCodeVariant(modelId) ?? behavesAsVariantForModelId(modelId);
-  if (variant && claudeCodeVariantSupportsEffort(variant)) return true;
-  // OpenAI Codex models support reasoning effort (both SDK and ACP transports)
   const parsed = ModelIdentifier.tryParse(modelId);
+  const claudeProvider = parsed?.provider === 'claude-code-cli' ? 'claude-code-cli' : 'claude-code';
+  if (variant && claudeCodeVariantSupportsEffort(variant, claudeProvider)) return true;
+  // OpenAI Codex models support reasoning effort (both SDK and ACP transports)
   if (parsed?.provider === 'openai-codex' || parsed?.provider === 'openai-codex-acp') return true;
   if (modelId.startsWith('openai-codex:') || modelId.startsWith('openai-codex-acp:')) return true;
   return false;

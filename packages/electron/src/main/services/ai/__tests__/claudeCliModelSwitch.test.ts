@@ -11,7 +11,7 @@ beforeEach(() => {
   setClaudeAgentModelCatalog([
     { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5' },
     { value: 'fable', resolvedModel: 'claude-fable-5-2', displayName: 'Fable 5.2' },
-  ]);
+  ], 'claude-code-cli');
 });
 afterEach(() => resetClaudeAgentModelCatalog());
 

@@ -10,7 +10,7 @@ import { ModelIdentifier, getClaudeCodeVariants, type AIModel } from '../../type
 
 /**
  * Picker rows for the Claude Agent (`claude-code`) and Claude Code CLI
- * (`claude-code-cli`) providers: one row per variant of the SDK's model list
+ * (`claude-code-cli`) providers: one row per variant of that agent's model list
  * (static fallback until it has answered), plus a `-1m` row for the variants
  * that gate 1M behind the suffix.
  */
@@ -19,13 +19,13 @@ export function buildClaudeAgentModelRows(
   prefix: string,
 ): AIModel[] {
   const models: AIModel[] = [];
-  for (const variant of getClaudeCodeVariants()) {
-    const entry = getClaudeAgentCatalogEntry(variant);
-    const label = claudeCodeVariantDisplayName(variant);
+  for (const variant of getClaudeCodeVariants(provider)) {
+    const entry = getClaudeAgentCatalogEntry(variant, provider);
+    const label = claudeCodeVariantDisplayName(variant, provider);
     const shared = {
       provider,
       maxTokens: 8192,
-      resolvedModelId: entry ? claudeCodeSdkModelForVariant(variant) : undefined,
+      resolvedModelId: entry ? claudeCodeSdkModelForVariant(variant, provider) : undefined,
       effortLevels: entry?.effortLevels as EffortLevel[] | undefined,
       claudeSdkModel: entry?.source,
     };

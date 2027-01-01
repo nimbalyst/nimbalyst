@@ -56,15 +56,14 @@ export function resolveClaudeCliModelArg(model: string | undefined): string | un
   const isExtended = parsed ? parsed.isExtendedContext : /-1m$/i.test(trimmed);
   const variantInput = parsed ? parsed.baseVariant : trimmed.toLowerCase().replace(/-1m$/, '');
 
-  const variant = normalizeClaudeCodeVariant(variantInput);
+  const variant = normalizeClaudeCodeVariant(variantInput, 'claude-code-cli');
   if (variant) {
     // Always send an explicit model id so the CLI runs the model the picker
-    // labels. The user's own `claude` can be older or newer than the bundled SDK,
-    // so a bare alias (`opus`) could resolve to a different release there. Use
-    // the SDK catalog's id once loaded, else the static pin for the label shown.
-    const alias = getClaudeAgentCatalogEntry(variant)?.sdkModel
+    // labels: the id its own list gives once loaded, else the static pin for the
+    // label shown, because a bare alias (`opus`) could be a different release.
+    const alias = getClaudeAgentCatalogEntry(variant, 'claude-code-cli')?.sdkModel
       ?? CLAUDE_CODE_PINNED_SDK_MODELS[variant as ClaudeCodeVariant]
-      ?? claudeCodeSdkModelForVariant(variant);
+      ?? claudeCodeSdkModelForVariant(variant, 'claude-code-cli');
     return isExtended ? `${alias}[1m]` : alias;
   }
 

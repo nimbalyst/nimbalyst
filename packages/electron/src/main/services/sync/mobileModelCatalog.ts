@@ -86,7 +86,7 @@ export function buildModelLabels(
 
   for (const family of ['claude-code', 'claude-code-cli'] as const) {
     if (!providers[family]?.enabled) continue;
-    for (const variant of getClaudeCodeVariants()) {
+    for (const variant of getClaudeCodeVariants(family)) {
       add(`${family}:${variant}`, getClaudeCodeModelShortLabel(`${family}:${variant}`));
     }
     for (const variant of CLAUDE_CODE_VARIANTS_WITH_1M) {
