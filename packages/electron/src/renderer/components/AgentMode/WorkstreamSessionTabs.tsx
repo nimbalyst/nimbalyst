@@ -26,6 +26,7 @@ import {
 } from '../../store';
 import { defaultAgentModelAtom } from '../../store/atoms/appSettings';
 import { SessionContextMenu } from '../AgenticCoding/SessionContextMenu';
+import type { TranscriptFileLocation } from '@nimbalyst/runtime/ui/AgentTranscript/components/MarkdownRenderer';
 import type { SerializableDocumentContext } from '../../hooks/useDocumentContext';
 
 export interface WorkstreamSessionTabsProps {
@@ -34,7 +35,7 @@ export interface WorkstreamSessionTabsProps {
   sessions: string[]; // Array of session IDs
   activeSessionId: string | null;
   onSessionSelect: (sessionId: string) => void;
-  onFileClick?: (filePath: string) => void;
+  onFileClick?: (filePath: string, location?: TranscriptFileLocation) => void;
   worktreeId?: string | null; // If set, this is a worktree session (add sessions to worktree, not convert to workstream)
   onAddSessionToWorktree?: (worktreeId: string) => Promise<void>; // Callback to add session to worktree
   onCreateWorktreeSession?: (worktreeId: string) => Promise<string | null>; // Callback to create session in worktree (returns session ID)
