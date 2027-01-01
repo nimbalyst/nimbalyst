@@ -79,13 +79,15 @@ type CreateTerminalPayload = {
   worktreeId?: string;
   title?: string;
   source?: 'panel' | 'worktree';
+  /** A shell picked from the menu; must be one of the detected shells. */
+  shellPath?: string;
 };
 
 /** Create both the store entry and the PTY process for a workspace terminal. */
 async function createWorkspaceTerminal(
   manager: ReturnType<typeof getTerminalSessionManager>,
   payload: CreateTerminalPayload,
-  /** Only the install path passes this; ordinary terminals use the user's preference. */
+  /** Set by the install path and the shell menu; otherwise the user's preference applies. */
   shellOverride?: ShellInfo
 ) {
   try {
@@ -181,7 +183,13 @@ export function registerTerminalHandlers(): void {
    * Create a new terminal
    * Creates both the store entry and the PTY process
    */
-  safeHandle('terminal:create', (_event, payload: CreateTerminalPayload) => createWorkspaceTerminal(manager, payload));
+  safeHandle('terminal:create', (_event, payload: CreateTerminalPayload) => {
+    if (!payload.shellPath) return createWorkspaceTerminal(manager, payload);
+    // Matched against detection so the renderer cannot launch an arbitrary executable.
+    const shell = ShellDetector.getAvailableShells().find((s) => s.path === payload.shellPath);
+    if (!shell) return { success: false, error: `Unknown shell: ${payload.shellPath}` };
+    return createWorkspaceTerminal(manager, payload, shell);
+  });
 
   /**
    * Open a terminal with a command typed in but not submitted, for the user
