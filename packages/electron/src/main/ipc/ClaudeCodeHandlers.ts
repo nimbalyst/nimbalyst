@@ -2,9 +2,10 @@ import { spawn } from 'child_process';
 import fs from 'fs';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '../utils/logger';
-import { setupClaudeCodeEnvironment, resolveClaudeCodeExecutablePath, resolveNativeBinaryPath, findOrphanedClaudeUpdateFiles, describeMissingClaudeRuntime } from '@nimbalyst/runtime/electron/claudeCodeEnvironment';
+import { setupClaudeCodeEnvironment, resolveNativeBinaryPath, findOrphanedClaudeUpdateFiles, describeMissingClaudeRuntime } from '@nimbalyst/runtime/electron/claudeCodeEnvironment';
 import { AnalyticsService } from "../services/analytics/AnalyticsService.ts";
 import { safeHandle } from '../utils/ipcRegistry';
+import { resolveClaudeExecutable } from '../services/ai/claudeExecutable';
 import { buildLayeredClaudeCliEnvironment, terminalCommandEnvAssignments } from '../services/ai/claudeCliEnvironment';
 
 // Use IPC component logger for this file
@@ -68,19 +69,12 @@ export function registerClaudeCodeHandlers() {
       // Setup environment for packaged builds
       const env = setupClaudeCodeEnvironment();
 
-      // Resolve the SAME binary the run path uses (sdkOptionsBuilder ->
-      // resolveClaudeAgentCliPath, allowSystemFallback: false). Verification must
-      // NOT pass via a system/npm `claude` that the bundled-binary-only run path
-      // cannot use -- otherwise the widget reports "logged in" while every message
-      // fails (e.g. a Windows update left claude.exe.old.<ts> with no claude.exe).
-      // See NIM-895. (This intentionally does not consult the per-workspace custom
-      // path override: check-login is a global check with no workspace context.)
-      const nativeBinaryPath = resolveClaudeCodeExecutablePath({
-        pathValue: env.PATH,
-        allowSystemFallback: false,
-      });
+      // The same binary a turn uses, so the widget cannot report "logged in" while
+      // every message fails. Per-project path overrides are not consulted: this
+      // check has no workspace context.
+      const nativeBinaryPath = resolveClaudeExecutable();
 
-      // No bundled binary => the run path can't launch either. Report the broken
+      // No binary => the run path can't launch either. Report the broken
       // state honestly instead of falling through to the SDK (which could
       // self-resolve a system install and falsely confirm login).
       if (!nativeBinaryPath) {
@@ -152,14 +146,10 @@ export function registerClaudeCodeHandlers() {
     try {
       const platform = process.platform;
       analytics.sendEvent('do_claude_code_login', {platform: platform});
-      // The bundled binary and the same layered environment a turn uses, so
-      // the sign-in writes its credential where sessions read it. A system
-      // `claude` may keep its credential under a different config dir.
+      // The same layered environment a turn uses, so the sign-in writes its
+      // credential where sessions read it.
       const env = await buildLayeredClaudeCliEnvironment();
-      const binaryPath = resolveClaudeCodeExecutablePath({
-        pathValue: env.PATH,
-        allowSystemFallback: false,
-      });
+      const binaryPath = resolveClaudeExecutable();
       if (!binaryPath) {
         const expectedPkg = `@anthropic-ai/claude-agent-sdk-${platform}-${process.arch}`;
         throw new Error(`Claude Agent SDK native binary not found (looking for ${expectedPkg}, arch=${process.arch}). Check main.log for details.`);
@@ -232,10 +222,7 @@ end tell`;
       const platform = process.platform;
       analytics.sendEvent('do_claude_code_logout', {platform: platform});
       const env = await buildLayeredClaudeCliEnvironment();
-      const binaryPath = resolveClaudeCodeExecutablePath({
-        pathValue: env.PATH,
-        allowSystemFallback: false,
-      });
+      const binaryPath = resolveClaudeExecutable();
       if (!binaryPath) {
         const expectedPkg = `@anthropic-ai/claude-agent-sdk-${platform}-${process.arch}`;
         throw new Error(`Claude Agent SDK native binary not found (looking for ${expectedPkg}, arch=${process.arch}). Check main.log for details.`);

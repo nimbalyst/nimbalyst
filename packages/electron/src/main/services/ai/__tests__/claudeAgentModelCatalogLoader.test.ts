@@ -4,10 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../../utils/logger', () => ({
   logger: { ai: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } },
 }));
-vi.mock('@nimbalyst/runtime/electron/claudeCodeEnvironment', () => ({
-  setupClaudeCodeEnvironment: vi.fn(),
-  resolveClaudeCodeExecutablePath: vi.fn(),
-}));
+vi.mock('@nimbalyst/runtime/electron/claudeCodeEnvironment', () => ({ setupClaudeCodeEnvironment: vi.fn() }));
+vi.mock('../claudeExecutable', () => ({ resolveClaudeExecutableForProvider: vi.fn() }));
+vi.mock('../modelEnablementFilter', () => ({ resolveProviderEnabled: vi.fn() }));
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: vi.fn() }));
 
 import {
@@ -18,9 +17,22 @@ import {
 import {
   getClaudeAgentModelCatalog,
   resetClaudeAgentModelCatalog,
+  type ClaudeCatalogProvider,
 } from '@nimbalyst/runtime/ai/claudeAgentModelCatalog';
 
-const opus = (version: string) => ({ value: 'opus', resolvedModel: `claude-opus-${version.replace('.', '-')}`, displayName: `Opus ${version}` });
+const opus = (version: string) => ({ value: 'opus', resolvedModel: `claude-opus-${version.replace('.', '-')}`, displayName: 'Opus' });
+const label = (provider: ClaudeCatalogProvider) => getClaudeAgentModelCatalog(provider)?.[0].label;
+
+/** Two installs whose Opus version is also what identifies the binary. */
+function installs() {
+  const versions: Record<string, string> = { '/bundled/claude': '5.5', '/home/me/claude': '5.6' };
+  return {
+    versions,
+    resolveExecutable: (provider: ClaudeCatalogProvider) => provider === 'claude-code' ? '/bundled/claude' : '/home/me/claude',
+    identify: (executable: string) => versions[executable],
+    listModels: vi.fn(async (executable: string) => [opus(versions[executable])]),
+  };
+}
 
 afterEach(() => {
   resetClaudeAgentModelCatalogLoader();
@@ -28,51 +40,46 @@ afterEach(() => {
 });
 
 describe('refreshClaudeAgentModelCatalog', () => {
-  it('loads the SDK list, announces a change once, and re-reads only when forced or stale', async () => {
-    let now = 1_000;
-    let answer = [opus('5.5')];
-    const listModels = vi.fn(async () => answer);
-    const deps = { listModels, now: () => now };
+  it("gives each agent its own binary's list", async () => {
+    const deps = installs();
+    await Promise.all([
+      refreshClaudeAgentModelCatalog('claude-code', deps),
+      refreshClaudeAgentModelCatalog('claude-code-cli', deps),
+    ]);
+    expect(label('claude-code')).toBe('Opus 5.5');
+    expect(label('claude-code-cli')).toBe('Opus 5.6');
+  });
+
+  it('reads again only when the binary changes, and announces which agent changed', async () => {
+    const deps = installs();
     const changed = vi.fn();
     onClaudeAgentModelCatalogChanged(changed);
 
-    expect(await refreshClaudeAgentModelCatalog({}, deps)).toBe(true);
-    expect(getClaudeAgentModelCatalog()?.[0].label).toBe('Opus 5.5');
+    expect(await refreshClaudeAgentModelCatalog('claude-code-cli', deps)).toBe(true);
+    expect(await refreshClaudeAgentModelCatalog('claude-code-cli', deps)).toBe(false);
+    expect(deps.listModels).toHaveBeenCalledTimes(1);
 
-    // Within the hour: cached, no SDK read.
-    answer = [opus('5.6')];
-    expect(await refreshClaudeAgentModelCatalog({}, deps)).toBe(false);
-    expect(listModels).toHaveBeenCalledTimes(1);
-
-    // Settings forces a read and picks up the new release.
-    expect(await refreshClaudeAgentModelCatalog({ force: true }, deps)).toBe(true);
-    expect(getClaudeAgentModelCatalog()?.[0].label).toBe('Opus 5.6');
-
-    // Same answer after the hour: read again, but no change to announce.
-    now += 60 * 60 * 1000;
-    expect(await refreshClaudeAgentModelCatalog({}, deps)).toBe(false);
-    expect(listModels).toHaveBeenCalledTimes(3);
-    expect(changed).toHaveBeenCalledTimes(2);
+    deps.versions['/home/me/claude'] = '5.7';
+    expect(await refreshClaudeAgentModelCatalog('claude-code-cli', deps)).toBe(true);
+    expect(label('claude-code-cli')).toBe('Opus 5.7');
+    expect(changed.mock.calls).toEqual([['claude-code-cli'], ['claude-code-cli']]);
   });
 
-  it('shares one SDK read between concurrent callers', async () => {
-    const listModels = vi.fn(async () => [opus('5.6')]);
-    const deps = { listModels, now: () => 0 };
-    const [a, b] = await Promise.all([
-      refreshClaudeAgentModelCatalog({ force: true }, deps),
-      refreshClaudeAgentModelCatalog({ force: true }, deps),
-    ]);
-    expect([a, b]).toEqual([true, true]);
-    expect(listModels).toHaveBeenCalledTimes(1);
+  it('shares one read between concurrent callers', async () => {
+    const deps = installs();
+    await Promise.all([refreshClaudeAgentModelCatalog('claude-code', deps), refreshClaudeAgentModelCatalog('claude-code', deps)]);
+    expect(deps.listModels).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the current list when the SDK cannot answer', async () => {
-    await refreshClaudeAgentModelCatalog({}, { listModels: async () => [opus('5.5')], now: () => 0 });
-    const result = await refreshClaudeAgentModelCatalog({ force: true }, {
-      listModels: async () => { throw new Error('signed out'); },
-      now: () => 0,
-    });
-    expect(result).toBe(false);
-    expect(getClaudeAgentModelCatalog()?.[0].label).toBe('Opus 5.5');
+  it('keeps the current list when a read fails, and tries again on the next call', async () => {
+    const deps = installs();
+    await refreshClaudeAgentModelCatalog('claude-code', deps);
+    deps.versions['/bundled/claude'] = '5.6';
+    deps.listModels.mockRejectedValueOnce(new Error('signed out'));
+
+    expect(await refreshClaudeAgentModelCatalog('claude-code', deps)).toBe(false);
+    expect(label('claude-code')).toBe('Opus 5.5');
+    expect(await refreshClaudeAgentModelCatalog('claude-code', deps)).toBe(true);
+    expect(label('claude-code')).toBe('Opus 5.6');
   });
 });

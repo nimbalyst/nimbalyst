@@ -98,7 +98,7 @@ export function contextWindowForCliModel(model: string | undefined, observed1m?:
   // (not the family) so legacy `opus-4-6`/`opus-4-7`/`sonnet-4-6` — which share
   // the opus/sonnet family — are not mistaken for the current-gen 1M variants.
   const modelPart = model.includes(':') ? model.slice(model.indexOf(':') + 1) : model;
-  const variant = normalizeClaudeCodeVariant(modelPart.toLowerCase().replace(/-1m$/, ''));
+  const variant = normalizeClaudeCodeVariant(modelPart.toLowerCase().replace(/-1m$/, ''), 'claude-code-cli');
   if (variant && (CLAUDE_CODE_NATIVE_1M_VARIANTS as readonly string[]).includes(variant)) {
     return CLI_1M_CONTEXT_WINDOW;
   }

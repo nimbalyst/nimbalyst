@@ -7,7 +7,6 @@
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import { app, BrowserWindow, shell } from 'electron';
-import { resolveClaudeCodeExecutablePath } from '@nimbalyst/runtime/electron/claudeCodeEnvironment';
 import { resolveCodexBinaryPath } from '@nimbalyst/runtime/ai/server/protocols/codexAppServer/codexAppServerBinary';
 import { resolvePackagedCodexBinaryPath } from '@nimbalyst/runtime/ai/server/providers/codex/codexBinaryPath';
 import { AGENT_READINESS_CHANNELS, type ClaudeSignInState } from '../../../shared/agentReadiness';
@@ -28,6 +27,7 @@ import {
   runClaudeAuthStatusProcess,
 } from './agentReadiness';
 import { buildLayeredClaudeCliEnvironment } from './claudeCliEnvironment';
+import { resolveClaudeExecutable } from './claudeExecutable';
 import { ClaudeSignInController } from './claudeSignIn';
 import { resolveProviderApiKey } from './resolveProviderApiKey';
 import type { AIServiceContext } from './ipc/AIServiceContext';
@@ -90,7 +90,7 @@ export function registerAgentReadinessHandlers(ctx: AIServiceContext): void {
       if (authMethod !== 'api-key') return false;
       return !!resolveProviderApiKey(getProviderCredentials(), 'claude-code', undefined, authMethod);
     },
-    resolveClaudeBinary: () => resolveClaudeCodeExecutablePath({ allowSystemFallback: false }),
+    resolveClaudeBinary: resolveClaudeExecutable,
     resolveCodexBinary: () => {
       try {
         return resolveCodexBinaryPath(() => resolvePackagedCodexBinaryPath());
@@ -115,7 +115,7 @@ export function registerAgentReadinessHandlers(ctx: AIServiceContext): void {
 
   signIn = new ClaudeSignInController({
     spawn: (command, args, options) => spawn(command, [...args], options),
-    resolveBinary: () => resolveClaudeCodeExecutablePath({ allowSystemFallback: false }),
+    resolveBinary: resolveClaudeExecutable,
     buildEnv: () => buildLayeredClaudeCliEnvironment(),
     openExternal: (url) => shell.openExternal(url),
     recheck: async () => {

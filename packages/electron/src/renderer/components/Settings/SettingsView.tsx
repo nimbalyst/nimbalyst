@@ -472,8 +472,8 @@ export function SettingsView({
     loadSettings();
   }, []);
 
-  // #1895: opening the Gemini page lists its models; while the page is open, a
-  // catalog change announced by main re-reads the list.
+  // #1895: opening the Gemini page lists its models. A catalog change announced
+  // by main re-reads the list: Claude's always, Gemini's while its page is open.
   const modelCatalogChange = useAtomValue(modelCatalogChangeAtom);
   const geminiPageOpen = scope === 'application' && selectedCategory === 'antigravity-gemini-agent';
   useEffect(() => {
@@ -490,8 +490,10 @@ export function SettingsView({
   useEffect(() => {
     if (modelCatalogChange === seenCatalogChangeRef.current) return;
     seenCatalogChangeRef.current = modelCatalogChange;
-    if (!geminiPageOpen || modelCatalogChange?.provider !== 'antigravity-gemini-agent') return;
-    void fetchProviderModels<Model>('antigravity-gemini-agent', {
+    const provider = modelCatalogChange?.provider ?? '';
+    const isClaude = provider === 'claude-code' || provider === 'claude-code-cli';
+    if (!isClaude && !(geminiPageOpen && provider === 'antigravity-gemini-agent')) return;
+    void fetchProviderModels<Model>(provider, {
       background: true,
       setLoading,
       setAvailableModels,

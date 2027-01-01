@@ -192,7 +192,7 @@ export class ModelIdentifier {
         }
       }
 
-      const normalizedVariant = normalizeClaudeCodeVariant(baseVariant);
+      const normalizedVariant = normalizeClaudeCodeVariant(baseVariant, provider);
       if (!normalizedVariant) {
         throw new Error(
           `Invalid Claude Code variant: ${model}. Must be one of: ${CLAUDE_CODE_ACCEPTED_VARIANT_INPUTS.join(', ')} (optionally with -1m suffix)`

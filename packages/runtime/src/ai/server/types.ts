@@ -17,7 +17,7 @@ import {
   claudeCodeSdkModelForVariant,
   normalizeClaudeCodeVariant,
 } from '../modelConstants';
-import { getClaudeAgentModelCatalog, type ClaudeSdkModelInfo } from '../claudeAgentModelCatalog';
+import { getClaudeAgentModelCatalog, type ClaudeCatalogProvider, type ClaudeSdkModelInfo } from '../claudeAgentModelCatalog';
 import type { TranscriptViewMessage } from './transcript/TranscriptProjector';
 import type { ApiRetryInfo } from './providers/claudeCode/apiRetry';
 export type { ToolDefinition } from '../tools/definitions';
@@ -351,18 +351,18 @@ export function shouldBlockStartedSessionProviderSwitch(
 export const CLAUDE_CODE_VARIANTS = ['fable', 'fable-5-1', 'fable-5', 'opus', 'opus-5-5', 'opus-5', 'opus-4-8', 'opus-4-7', 'opus-4-6', 'sonnet', 'sonnet-5-5', 'sonnet-5', 'sonnet-4-6', 'haiku', 'haiku-4-5'] as const;
 
 /**
- * The Claude Agent picker variants, in picker order: the SDK's own model list
+ * A Claude agent's picker variants, in picker order: its binary's model list
  * (`claudeAgentModelCatalog.ts`) once it has answered, else the static
  * `CLAUDE_CODE_VARIANTS` fallback.
  */
-export function getClaudeCodeVariants(): readonly string[] {
-  return getClaudeAgentModelCatalog()?.map(e => e.variant) ?? CLAUDE_CODE_VARIANTS;
+export function getClaudeCodeVariants(provider: ClaudeCatalogProvider = 'claude-code'): readonly string[] {
+  return getClaudeAgentModelCatalog(provider)?.map(e => e.variant) ?? CLAUDE_CODE_VARIANTS;
 }
 
 /** Whether `variant` is a Claude Agent picker variant (catalog or static fallback). */
-export function isClaudeCodeVariant(variant: string): boolean {
+export function isClaudeCodeVariant(variant: string, provider: ClaudeCatalogProvider = 'claude-code'): boolean {
   const key = variant.toLowerCase();
-  return getClaudeCodeVariants().includes(key) || normalizeClaudeCodeVariant(key) === key;
+  return getClaudeCodeVariants(provider).includes(key) || normalizeClaudeCodeVariant(key, provider) === key;
 }
 
 /**
