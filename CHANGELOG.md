@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 <!-- New features go here -->
+- A worktree name you type in the new-worktree dialog becomes its branch exactly (`feat/x` gives `worktree/feat/x` in a `feat-x` folder), and invalid or clashing names are flagged instead of renamed.
 
 ### Changed
 <!-- Changes to existing functionality go here -->
@@ -67,6 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Claude Code sessions skip the Git snapshot before a Bash command made up only of simple reads such as `cat`, `grep` or `ls`; `git`, `rg` and others still take it.
 - In Codex and Gemini sessions, an answer to one form does not also answer another open form when its id identifies it; a desktop answer after the call ended is sent as a message.
 - A message sent while Claude background work is running can join the reply in progress once that reply has started.
+- Archiving or deleting a worktree no longer deletes a folder or branch its repository does not own (another repository's worktree, or a moved, copied, locked or nested checkout), and no longer prunes the repository's other worktrees.
 
 ## [0.88.0] - 2026-12-26
 
