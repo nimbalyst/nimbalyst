@@ -247,7 +247,9 @@ function machine({ onTestFinished: finished, signal }: Pick<TestContext, 'onTest
     const taken = () => {
       if (!existsSync(file)) return false;
       const db = new Database(file, { readOnly: true });
-      try { db.prepare('SELECT count(*) FROM sqlite_master').get(); return false; } catch { return true; } finally { db.close(); }
+      // Held only when SQLite says busy, as the helper's own lockHeld() tells it. A holder that was killed
+      // leaves a journal this read-only connection cannot roll back, and that error means nobody holds it.
+      try { db.prepare('SELECT count(*) FROM sqlite_master').get(); return false; } catch (error) { return (((error as { errcode?: number }).errcode ?? 0) & 255) === 5; } finally { db.close(); }
     };
     for (const until = Date.now() + 15_000; taken();) {
       if (Date.now() > until) throw new Error(`${file} is still held`);
