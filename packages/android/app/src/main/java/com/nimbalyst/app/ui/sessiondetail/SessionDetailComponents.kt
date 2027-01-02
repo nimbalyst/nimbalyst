@@ -1,6 +1,6 @@
 package com.nimbalyst.app.ui.sessiondetail
 
-import android.graphics.Bitmap
+import android.text.format.Formatter
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,6 +28,8 @@ import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,14 +40,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nimbalyst.app.R
+import com.nimbalyst.app.attachments.AttachmentContent
 import com.nimbalyst.app.data.QueuedPromptEntity
 import com.nimbalyst.app.data.SessionEntity
 import com.nimbalyst.app.ui.components.ContextUsageBar
@@ -204,7 +211,7 @@ private fun QueuedPromptRow(index: Int, prompt: QueuedPromptEntity) {
     }
 }
 
-/** Thumbnails of pending attachments with remove buttons (iOS `AttachmentPreviewBar`). */
+/** Pending images and pasted text with remove buttons (iOS `AttachmentPreviewBar`). */
 @Composable
 fun AttachmentPreviewBar(
     attachments: List<ComposeAttachment>,
@@ -217,26 +224,51 @@ fun AttachmentPreviewBar(
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        items(attachments, key = { it.stored.id }) { attachment ->
-            AttachmentThumbnail(bitmap = attachment.bitmap, onRemove = { onRemove(attachment.stored.id) })
+        itemsIndexed(attachments, key = { _, attachment -> attachment.stored.id }) { index, attachment ->
+            AttachmentPreview(index + 1, attachment, onRemove = { onRemove(attachment.stored.id) })
         }
     }
 }
 
 @Composable
-private fun AttachmentThumbnail(bitmap: Bitmap, onRemove: () -> Unit) {
-    Box(modifier = Modifier.padding(top = 4.dp, end = 4.dp)) {
-        Image(
-            bitmap = bitmap.asImageBitmap(),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(56.dp)
-                .clip(RoundedCornerShape(8.dp))
+private fun AttachmentPreview(number: Int, attachment: ComposeAttachment, onRemove: () -> Unit) {
+    val content = attachment.content
+    val title = when (content) {
+        is AttachmentContent.Image -> attachment.stored.filename
+        is AttachmentContent.Text -> stringResource(R.string.session_detail_pasted_text)
+        null -> stringResource(R.string.session_detail_attachment_unreadable_title)
+    }
+    val detail = when (content) {
+        is AttachmentContent.Image -> null
+        is AttachmentContent.Text -> pluralStringResource(
+            R.plurals.session_detail_pasted_text_detail,
+            content.text.lineCount,
+            content.text.lineCount,
+            Formatter.formatShortFileSize(LocalContext.current, content.text.size.toLong())
         )
+        null -> stringResource(R.string.session_detail_attachment_unreadable_detail)
+    }
+    Box(modifier = Modifier.padding(top = 4.dp, end = 4.dp)) {
+        when (content) {
+            is AttachmentContent.Image -> Image(
+                bitmap = content.bitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(8.dp))
+            )
+            is AttachmentContent.Text ->
+                AttachmentLabel(Icons.Outlined.Description, NimbalystColors.primary, title, detail.orEmpty())
+            null -> AttachmentLabel(Icons.Outlined.ErrorOutline, NimbalystColors.error, title, detail.orEmpty())
+        }
         Icon(
             Icons.Filled.Cancel,
-            contentDescription = stringResource(R.string.session_detail_remove_attachment),
+            contentDescription = stringResource(
+                R.string.session_detail_remove_attachment_named,
+                number,
+                listOfNotNull(title, detail).joinToString(", ")
+            ),
             tint = Color.White,
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -246,6 +278,26 @@ private fun AttachmentThumbnail(bitmap: Bitmap, onRemove: () -> Unit) {
                 .background(Color.Black.copy(alpha = 0.5f))
                 .clickable(onClick = onRemove)
         )
+    }
+}
+
+@Composable
+private fun AttachmentLabel(icon: ImageVector, tint: Color, title: String, detail: String) {
+    Row(
+        modifier = Modifier
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(NimbalystColors.backgroundSecondary)
+            .padding(start = 10.dp, end = 24.dp, top = 6.dp, bottom = 6.dp)
+            .semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = tint)
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.labelMedium, color = NimbalystColors.text)
+            Text(detail, style = MaterialTheme.typography.labelSmall, color = NimbalystColors.textMuted)
+        }
     }
 }
 

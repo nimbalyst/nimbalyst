@@ -110,4 +110,17 @@ class SessionComposeStateTest {
         assertEquals(1L, state.lastLocalEditAt)
         assertNull(state.pendingCameraPath)
     }
+
+    @Test
+    fun `text attachments are saved without changing how images are, so an older build still reads the images`() {
+        val image = StoredAttachment("a1", "photo.jpg", "/files/a1.jpg")
+        val text = StoredAttachment("t1", "pasted-text.txt", "/files/t1.txt", StoredAttachment.Kind.TEXT)
+        val raw = SessionComposeState.encodeAttachments(listOf(image, text))
+        assertEquals("a1\u001Fphoto.jpg\u001F/files/a1.jpg", raw[0])
+        // What the previous build's decoder keeps: entries of exactly three fields.
+        assertEquals(listOf(raw[0]), raw.filter { it.split('\u001F').size == 3 })
+        assertEquals(listOf(image, text), SessionComposeState.decodeAttachments(raw))
+        assertEquals("a kind this build does not know is not read as an image",
+            emptyList<StoredAttachment>(), SessionComposeState.decodeAttachments(listOf(raw[1] + "-from-the-future")))
+    }
 }

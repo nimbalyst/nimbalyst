@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.nimbalyst.app.R
 import com.nimbalyst.app.attachments.AttachmentStore
+import com.nimbalyst.app.attachments.PastePolicy
 
 /** The "+" sheet's attachment sources. */
 class AttachmentLaunchers(
@@ -58,12 +59,7 @@ fun rememberAttachmentLaunchers(viewModel: SessionDetailViewModel): AttachmentLa
     }
 
     fun withSlot(action: () -> Unit) {
-        if (viewModel.remainingAttachmentSlots > 0) {
-            action()
-        } else {
-            val message = context.getString(R.string.session_detail_attachment_limit, SessionDetailViewModel.MAX_ATTACHMENTS)
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-        }
+        if (viewModel.hasFreeSlot()) action()
     }
 
     return AttachmentLaunchers(
@@ -80,12 +76,20 @@ fun rememberAttachmentLaunchers(viewModel: SessionDetailViewModel): AttachmentLa
             }
         },
         paste = {
-            withSlot {
-                val uri = clipboardImageUri(context)
-                if (uri != null) viewModel.addImages(listOf(uri), filename = "pasted.jpg") else viewModel.onClipboardEmpty()
+            val text = clipboardText(context)
+            val image = clipboardImageUri(context)?.takeIf { PastePolicy.prefersImage(text) }
+            when {
+                image != null -> withSlot { viewModel.addImages(listOf(image), filename = "pasted.jpg") }
+                !text.isNullOrEmpty() -> viewModel.pasteText(text)
+                else -> viewModel.onClipboardEmpty()
             }
         }
     )
+}
+
+private fun clipboardText(context: Context): String? {
+    val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip ?: return null
+    return if (clip.itemCount > 0) clip.getItemAt(0).text?.toString() else null
 }
 
 private fun clipboardImageUri(context: Context): Uri? {

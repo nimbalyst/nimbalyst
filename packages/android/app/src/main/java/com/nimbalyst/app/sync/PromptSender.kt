@@ -1,5 +1,6 @@
 package com.nimbalyst.app.sync
 
+import android.graphics.Bitmap
 import com.nimbalyst.app.attachments.ImageCompressor.CompressedImage
 import com.nimbalyst.app.attachments.ImageCompressor
 import com.nimbalyst.app.attachments.PendingAttachment
@@ -24,7 +25,7 @@ internal class PromptSender(
     /** Returns once the room confirmed the frame, false if it may not have arrived. */
     private val sendIndex: suspend (String) -> Boolean,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val compress: (PendingAttachment) -> CompressedImage? = { ImageCompressor.compress(it.bitmap) },
+    private val compress: (Bitmap, Int) -> CompressedImage? = ImageCompressor::compress,
 ) {
     /** Returns the queued prompt's id on success. Cancellation propagates; it is never reported as a failed send. */
     suspend fun send(sessionId: String, text: String, attachments: List<PendingAttachment>): Result<String> {
@@ -47,23 +48,11 @@ internal class PromptSender(
                 timestamp = now,
                 source = "keyboard"
             ).also { prompt ->
-                prompt.encryptedAttachments = attachments.map { attachment ->
-                    // Sending without an image the user attached would be a different prompt.
-                    val compressed = compress(attachment) ?: error("An image could not be prepared for sending.")
-                    val encrypted = crypto.encryptData(compressed.data)
-                    WireEncryptedAttachment(
-                        id = attachment.id,
-                        filename = attachment.filename,
-                        mimeType = "image/jpeg",
-                        encryptedData = encrypted.encrypted,
-                        iv = encrypted.iv,
-                        size = compressed.data.size,
-                        width = compressed.width,
-                        height = compressed.height
-                    )
-                }.takeIf { it.isNotEmpty() }
+                prompt.encryptedAttachments = OutgoingAttachments.encrypt(attachments, crypto, compress)
+                    .takeIf { it.isNotEmpty() }
             }
 
+            if (queuedPrompt.encryptedSize() > MAX_ENCRYPTED_PROMPT) throw PromptNotSendable(PromptNotSendable.Reason.TOO_LARGE)
             val update = indexUpdates.prompt(session, queuedPrompt, crypto)
             check(sendIndex(update)) { "The desktop did not confirm your prompt. Check the session before sending it again." }
 
@@ -86,5 +75,13 @@ internal class PromptSender(
         } catch (error: Exception) {
             Result.failure(error)
         }
+    }
+
+    private fun EncryptedQueuedPrompt.encryptedSize(): Int =
+        encryptedPrompt.length + encryptedAttachments.orEmpty().sumOf { it.encryptedData.length }
+
+    private companion object {
+        /** The server keeps a prompt and its attachments in one 2MB row; the rest is for its other fields. */
+        const val MAX_ENCRYPTED_PROMPT = 1900 * 1024
     }
 }

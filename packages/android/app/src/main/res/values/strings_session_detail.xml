@@ -25,7 +25,6 @@
     <string name="session_detail_add_photo_library">Photo Library</string>
     <string name="session_detail_add_camera">Take Photo</string>
     <string name="session_detail_add_paste">Paste from Clipboard</string>
-    <string name="session_detail_remove_attachment">Remove attachment</string>
     <string name="session_detail_command_source_project">Project</string>
     <string name="session_detail_command_source_builtin">Built-in</string>
     <string name="session_detail_command_source_user">User</string>
@@ -52,13 +51,29 @@
 
     <string name="session_detail_send_error_title">Send Error</string>
     <string name="session_detail_send_error">Failed to send: %1$s</string>
+    <string name="session_detail_send_error_too_many">there are too many attachments for one prompt.</string>
+    <string name="session_detail_send_error_too_large">the message and its attachments are too large for one prompt.</string>
+    <string name="session_detail_send_error_image">an image could not be prepared.</string>
     <string name="session_detail_send_error_unknown">Failed to send the prompt.</string>
     <string name="session_detail_delivery_warning_title">Delivery Warning</string>
     <string name="session_detail_delivery_warning">Your prompt was sent, but this device hasn\'t confirmed desktop activity yet. Check the session before sending again.</string>
 
-    <string name="session_detail_attachment_load_failed">Couldn\'t load the image.</string>
-    <string name="session_detail_attachment_limit">You can attach up to %1$d images.</string>
-    <string name="session_detail_clipboard_empty">There is no image on the clipboard.</string>
+    <string name="session_detail_attachment_load_failed">Couldn\'t add an attachment.</string>
+    <string name="session_detail_attachment_limit">You can attach up to %1$d items.</string>
+    <string name="session_detail_clipboard_empty">There is nothing to paste on the clipboard.</string>
+    <string name="session_detail_pasted_text">Pasted text</string>
+    <plurals name="session_detail_pasted_text_detail">
+        <item quantity="one">%1$d line, %2$s</item>
+        <item quantity="other">%1$d lines, %2$s</item>
+    </plurals>
+    <string name="session_detail_too_many_attachments_title">Attachment not added</string>
+    <string name="session_detail_paste_too_large_title">Pasted text is too large</string>
+    <string name="session_detail_paste_too_large">It does not fit in one prompt from the phone. Paste a smaller part, or save it as a file on your computer.</string>
+    <string name="session_detail_attachment_unreadable_title">Couldn\'t add this</string>
+    <string name="session_detail_attachment_unreadable_detail">Remove it to send</string>
+    <string name="session_detail_attachment_unreadable">Remove the attachment that couldn\'t be added, then send.</string>
+    <string name="session_detail_attachments_too_large">These attachments don\'t fit in one prompt. Remove some, then send.</string>
+    <string name="session_detail_remove_attachment_named">Remove attachment %1$d: %2$s</string>
     <string name="session_detail_camera_permission_denied">Camera access is needed to take a photo.</string>
 
     <string name="session_detail_transcript_not_synced_title">Transcript not synced</string>

@@ -31,9 +31,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -72,12 +75,16 @@ fun ComposeBar(
     attachments: List<ComposeAttachment>,
     onRemoveAttachment: (String) -> Unit,
     isExecuting: Boolean,
+    /** Attachments are still being read or written; sending waits for them. */
+    isPreparing: Boolean,
     commands: List<SlashCommand>,
     hasActions: Boolean,
     onOpenActions: () -> Unit,
     onPickPhotos: () -> Unit,
     onTakePhoto: () -> Unit,
     onPaste: () -> Unit,
+    /** A paste too long for the message, to attach as a file instead. */
+    onPasteLargeText: (String) -> Unit,
     onSubmit: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
@@ -124,13 +131,14 @@ fun ComposeBar(
                 text = text,
                 onTextChange = onTextChange,
                 onFocusChanged = onFocusChanged,
+                onPasteLargeText = onPasteLargeText,
                 modifier = Modifier
                     .weight(1f)
                     .padding(vertical = 4.dp)
             )
 
             when (composeAction(isExecuting, canSend)) {
-                ComposeAction.Queue -> IconButton(onClick = {
+                ComposeAction.Queue -> IconButton(enabled = !isPreparing, onClick = {
                     // Clear focus first so a pending IME composition commits before the field is cleared.
                     focusManager.clearFocus()
                     onSubmit()
@@ -151,7 +159,7 @@ fun ComposeBar(
                     )
                 }
                 ComposeAction.Send -> IconButton(
-                    enabled = canSend,
+                    enabled = canSend && !isPreparing,
                     onClick = {
                         focusManager.clearFocus()
                         onSubmit()
@@ -160,7 +168,7 @@ fun ComposeBar(
                     Icon(
                         Icons.Filled.ArrowCircleUp,
                         contentDescription = stringResource(R.string.session_detail_send),
-                        tint = if (canSend) NimbalystColors.primary else NimbalystColors.textDisabled,
+                        tint = if (canSend && !isPreparing) NimbalystColors.primary else NimbalystColors.textDisabled,
                         modifier = Modifier.size(32.dp)
                     )
                 }
@@ -190,8 +198,12 @@ private fun ComposeField(
     text: String,
     onTextChange: (String) -> Unit,
     onFocusChanged: (Boolean) -> Unit,
+    onPasteLargeText: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val systemClipboard = LocalClipboardManager.current
+    val currentOnPasteLargeText by rememberUpdatedState(onPasteLargeText)
+    val promptClipboard = remember(systemClipboard) { PromptClipboard(systemClipboard) { currentOnPasteLargeText(it) } }
     val textStyle = MaterialTheme.typography.bodyLarge.copy(color = NimbalystColors.text)
     // Local selection state; text replaced from outside (command pick, remote
     // draft, restore) puts the cursor at the end.
@@ -199,37 +211,39 @@ private fun ComposeField(
     if (fieldValue.text != text) {
         fieldValue = TextFieldValue(text, TextRange(text.length))
     }
-    BasicTextField(
-        value = fieldValue,
-        onValueChange = { value ->
-            fieldValue = value
-            if (value.text != text) onTextChange(value.text)
-        },
-        textStyle = textStyle,
-        cursorBrush = SolidColor(NimbalystColors.primary),
-        minLines = 1,
-        maxLines = 6,
-        modifier = modifier
-            .testTag("session-compose-input")
-            .onFocusChanged { onFocusChanged(it.isFocused) },
-        decorationBox = { inner ->
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(NimbalystColors.backgroundTertiary, NimbalystShapes.composer)
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                if (text.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.session_detail_compose_placeholder),
-                        style = textStyle,
-                        color = NimbalystColors.textFaint
-                    )
+    CompositionLocalProvider(LocalClipboardManager provides promptClipboard) {
+        BasicTextField(
+            value = fieldValue,
+            onValueChange = { value ->
+                fieldValue = value
+                if (value.text != text) onTextChange(value.text)
+            },
+            textStyle = textStyle,
+            cursorBrush = SolidColor(NimbalystColors.primary),
+            minLines = 1,
+            maxLines = 6,
+            modifier = modifier
+                .testTag("session-compose-input")
+                .onFocusChanged { onFocusChanged(it.isFocused) },
+            decorationBox = { inner ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(NimbalystColors.backgroundTertiary, NimbalystShapes.composer)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    if (text.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.session_detail_compose_placeholder),
+                            style = textStyle,
+                            color = NimbalystColors.textFaint
+                        )
+                    }
+                    inner()
                 }
-                inner()
             }
-        }
-    )
+        )
+    }
 }
 
 private enum class AddChoice { Actions, Photos, Camera, Paste }

@@ -36,4 +36,21 @@ class PromptSubmissionTest {
         assertEquals(listOf("", "hello"), drafts)
         appScope.cancel()
     }
+
+    @Test
+    fun `text and previews come back in one step, before the draft write can suspend`() = runBlocking {
+        val compose = SessionComposeState(SavedStateHandle())
+        val photo = StoredAttachment("a1", "photo.jpg", "/files/a1.jpg")
+        val slowWrite = CompletableDeferred<Unit>()
+        var previews = emptyList<StoredAttachment>()
+        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        PromptSubmission(appScope, compose, writeDraft = { slowWrite.await() }, main = Dispatchers.Unconfined).start(
+            "hello", listOf(photo), clearDraft = false,
+            send = { Result.failure(IllegalStateException("socket dropped")) },
+            onRestored = { previews = compose.attachments }
+        )
+        assertEquals("hello", compose.text)
+        assertEquals(listOf(photo), previews)
+        appScope.cancel()
+    }
 }

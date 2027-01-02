@@ -23,14 +23,20 @@ import com.nimbalyst.app.attachments.StoredAttachment
  */
 class SessionDetailStores(private val saved: SavedStateHandle) : ViewModel() {
     private val stores = LinkedHashMap<String, ViewModelStore>(8, 0.75f, true)
+    /** The compose state each live ViewModel edits. */
+    private val composing = HashMap<String, SessionComposeState>()
 
-    /** The store for [sessionId], marking it most recently shown and clearing any past the bound. */
+    /**
+     * The store for [sessionId], marking it most recently shown and clearing any
+     * past the bound. One whose compose state is busy is kept: clearing it would
+     * lose the attachment being prepared, or the prompt if its send fails.
+     */
     fun owner(sessionId: String): ViewModelStoreOwner {
         val store = stores.getOrPut(sessionId) { ViewModelStore() }
         while (stores.size > MAX_LIVE_SESSIONS) {
-            val eldest = stores.entries.first()
-            stores.remove(eldest.key)
-            eldest.value.clear()
+            val eldest = stores.keys.firstOrNull { it != sessionId && composing[it]?.isBusy != true } ?: break
+            composing.remove(eldest)
+            stores.remove(eldest)?.clear()
         }
         return object : ViewModelStoreOwner {
             override val viewModelStore: ViewModelStore = store
@@ -51,13 +57,14 @@ class SessionDetailStores(private val saved: SavedStateHandle) : ViewModel() {
             val candidate = iterator.next()
             if (candidate == sessionId || candidate in stores) continue
             val state = SessionComposeState(saved, prefix(candidate))
-            if (state.attachments.isNotEmpty()) continue
+            if (state.attachments.isNotEmpty() || state.refused != null) continue
             state.clear()
             iterator.remove()
             excess--
         }
         saved[KEY_SESSIONS] = order
-        return SessionComposeState(saved, prefix(sessionId))
+        val state = { SessionComposeState(saved, prefix(sessionId)) }
+        return if (sessionId in stores) composing.getOrPut(sessionId, state) else state()
     }
 
     /**
@@ -68,6 +75,7 @@ class SessionDetailStores(private val saved: SavedStateHandle) : ViewModel() {
     fun clearAll(): List<StoredAttachment> {
         stores.values.forEach(ViewModelStore::clear)
         stores.clear()
+        composing.clear()
         val sessions = savedSessions()
         val attachments = sessions.flatMap { id ->
             SessionComposeState(saved, prefix(id)).let { state -> state.attachments.also { state.clear() } }

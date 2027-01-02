@@ -11,17 +11,20 @@ import java.util.UUID
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/** A pending attachment's on-disk copy, so a draft's images survive process death. */
+/** A pending attachment's on-disk copy, so a draft's attachments survive process death. */
 data class StoredAttachment(
     val id: String,
     val filename: String,
     val path: String,
-)
+    val kind: Kind = Kind.IMAGE,
+) {
+    enum class Kind { IMAGE, TEXT }
+}
 
 /**
- * Decodes picked, captured, and pasted images, and keeps unsent attachments on
- * disk under `files/compose-attachments/<sessionId>/` until they are sent or
- * removed.
+ * Decodes picked, captured, and pasted images, and keeps unsent attachments,
+ * pasted text included, on disk under `files/compose-attachments/<sessionId>/`
+ * until they are sent or removed.
  */
 object AttachmentStore {
     /**
@@ -52,20 +55,40 @@ object AttachmentStore {
         }
     }.getOrNull()
 
-    fun save(context: Context, sessionId: String, bitmap: Bitmap, filename: String): StoredAttachment? {
+    fun save(context: Context, sessionId: String, bitmap: Bitmap, filename: String): StoredAttachment =
+        save(context, sessionId, filename, StoredAttachment.Kind.IMAGE, "jpg") { file ->
+            file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, STORED_JPEG_QUALITY, it)) }
+        }
+
+    fun saveText(context: Context, sessionId: String, text: String, filename: String): StoredAttachment =
+        save(context, sessionId, filename, StoredAttachment.Kind.TEXT, "txt") { it.writeText(text) }
+
+    /** Without a path when it could not be stored, and then [load] finds nothing. */
+    private fun save(
+        context: Context,
+        sessionId: String,
+        filename: String,
+        kind: StoredAttachment.Kind,
+        extension: String,
+        write: (File) -> Unit,
+    ): StoredAttachment {
         val id = UUID.randomUUID().toString()
-        val file = File(sessionDir(context, sessionId), "$id.jpg")
-        return runCatching {
+        val file = File(sessionDir(context, sessionId), "$id.$extension")
+        val stored = runCatching {
             file.parentFile?.mkdirs()
-            file.outputStream().use { out ->
-                check(bitmap.compress(Bitmap.CompressFormat.JPEG, STORED_JPEG_QUALITY, out))
-            }
-            StoredAttachment(id = id, filename = filename, path = file.absolutePath)
-        }.onFailure { file.delete() }.getOrNull()
+            write(file)
+        }.onFailure { file.delete() }.isSuccess
+        return StoredAttachment(id, filename, if (stored) file.absolutePath else "", kind)
     }
 
-    fun load(stored: StoredAttachment): Bitmap? =
-        runCatching { BitmapFactory.decodeFile(stored.path) }.getOrNull()
+    /** Null when the file is gone or cannot be read. */
+    fun load(stored: StoredAttachment): AttachmentContent? = runCatching {
+        when (stored.kind) {
+            StoredAttachment.Kind.IMAGE -> BitmapFactory.decodeFile(stored.path)?.let(AttachmentContent::Image)
+            StoredAttachment.Kind.TEXT -> File(stored.path).readText().takeIf(String::isNotEmpty)
+                ?.let { PastedText.of(it) }?.let(AttachmentContent::Text)
+        }
+    }.getOrNull()
 
     fun delete(stored: StoredAttachment) {
         File(stored.path).delete()
