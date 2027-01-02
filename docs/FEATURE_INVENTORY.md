@@ -348,6 +348,7 @@ Companion app; pairs with a desktop over encrypted sync. Voice mode is not inclu
 - Local wiki on the phone, matching iOS: Wiki tab with the page tree, in-app links between pages, read-only typed fields and table rows, editable page bodies with frontmatter preserved. Requires an updated desktop syncing the project
 - Cancel running sessions, archive/unarchive, and move sessions into workstreams
 - Project Actions from the composer
+- Long text pastes become a text attachment at the desktop's thresholds, as on iOS, from the field's Paste, Ctrl+V or the "+" sheet
 - Submit prompts with image attachments
 - Answer interactive prompts (tool permissions, questions, plan approvals) from mobile
 - Queued prompt management

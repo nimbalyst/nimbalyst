@@ -64,6 +64,7 @@ import com.nimbalyst.app.ui.sessiondetail.ActionPickerSheet
 import com.nimbalyst.app.ui.sessiondetail.ComposeBar
 import com.nimbalyst.app.ui.sessiondetail.PromptPickerSheet
 import com.nimbalyst.app.ui.sessiondetail.QueuedPromptsList
+import com.nimbalyst.app.ui.sessiondetail.RefusedAttachment
 import com.nimbalyst.app.ui.sessiondetail.SessionDetailStores
 import com.nimbalyst.app.ui.sessiondetail.SessionDetailViewModel
 import com.nimbalyst.app.ui.sessiondetail.SessionNotice
@@ -142,6 +143,7 @@ fun SessionDetailScreen(
     val messages by viewModel.messages.collectAsState()
     val queuedPrompts by viewModel.queuedPrompts.collectAsState()
     val attachments by viewModel.attachments.collectAsState()
+    val isPreparing by viewModel.isPreparing.collectAsState()
     val sendError by viewModel.sendError.collectAsState()
     val deliveryWarning by viewModel.deliveryWarning.collectAsState()
     val notice by viewModel.notice.collectAsState()
@@ -192,6 +194,8 @@ fun SessionDetailScreen(
                 R.string.session_detail_attachment_limit,
                 SessionDetailViewModel.MAX_ATTACHMENTS
             )
+            SessionNotice.AttachmentUnreadable -> context.getString(R.string.session_detail_attachment_unreadable)
+            SessionNotice.AttachmentsTooLarge -> context.getString(R.string.session_detail_attachments_too_large)
             SessionNotice.ClipboardEmpty -> context.getString(R.string.session_detail_clipboard_empty)
             SessionNotice.InteractiveInvalid -> context.getString(R.string.session_detail_interactive_invalid)
             SessionNotice.InteractiveFailed -> context.getString(R.string.session_detail_interactive_failed)
@@ -202,6 +206,23 @@ fun SessionDetailScreen(
     }
 
     val sessionTitle = session?.titleDecrypted ?: stringResource(R.string.session_detail_untitled)
+
+    viewModel.compose.refused?.let { refused ->
+        val (title, message) = when (refused) {
+            RefusedAttachment.TOO_LARGE ->
+                stringResource(R.string.session_detail_paste_too_large_title) to stringResource(R.string.session_detail_paste_too_large)
+            RefusedAttachment.TOO_MANY -> stringResource(R.string.session_detail_too_many_attachments_title) to
+                stringResource(R.string.session_detail_attachment_limit, SessionDetailViewModel.MAX_ATTACHMENTS)
+        }
+        AlertDialog(
+            onDismissRequest = viewModel::dismissRefused,
+            title = { Text(title) },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = viewModel::dismissRefused) { Text(stringResource(R.string.session_detail_ok)) }
+            }
+        )
+    }
 
     sendError?.let { error ->
         AlertDialog(
@@ -428,12 +449,14 @@ fun SessionDetailScreen(
             attachments = attachments,
             onRemoveAttachment = viewModel::removeAttachment,
             isExecuting = session?.isExecuting == true,
+            isPreparing = isPreparing,
             commands = commands,
             hasActions = actions.isNotEmpty(),
             onOpenActions = { showActionPicker = true },
             onPickPhotos = launchers.pickPhotos,
             onTakePhoto = launchers.takePhoto,
             onPaste = launchers.paste,
+            onPasteLargeText = viewModel::attachPastedText,
             onSubmit = viewModel::submit,
             onStop = viewModel::stop
         )

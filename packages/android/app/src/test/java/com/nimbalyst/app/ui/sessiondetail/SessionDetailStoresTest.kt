@@ -75,9 +75,25 @@ class SessionDetailStoresTest {
             attachments = listOf(photo)
         }
         stores.composeState("old").edit("stale draft", now = 1)
+        stores.composeState("unseen").refused = RefusedAttachment.TOO_LARGE
         repeat(SessionDetailStores.MAX_SAVED_COMPOSE) { stores.composeState("filler-$it") }
 
         assertEquals(listOf(photo), stores.composeState("keep").attachments)
+        assertEquals("the user has not seen it yet", RefusedAttachment.TOO_LARGE, stores.composeState("unseen").refused)
         assertEquals("", stores.composeState("old").text)
+    }
+
+    @Test
+    fun `a busy session keeps its ViewModel until the work is done`() {
+        val stores = SessionDetailStores(SavedStateHandle())
+        val sending = stores.probe("s1")
+        val compose = stores.composeState("s1").apply { workStarted() }
+        listOf("s2", "s3", "s4", "s5").forEach { stores.probe(it) }
+        assertFalse(sending.cleared)
+        assertSame("one compose state while it is live", compose, stores.composeState("s1"))
+        assertEquals(listOf("s1", "s4", "s5"), stores.liveSessionIds)
+        compose.workEnded()
+        stores.probe("s6")
+        assertTrue(sending.cleared)
     }
 }

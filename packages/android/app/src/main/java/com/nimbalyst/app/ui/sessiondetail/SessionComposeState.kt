@@ -4,6 +4,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.SavedStateHandle
 import com.nimbalyst.app.attachments.StoredAttachment
 import com.nimbalyst.app.ui.shouldApplyRemoteDraft
+import java.util.concurrent.atomic.AtomicInteger
+
+enum class RefusedAttachment { TOO_LARGE, TOO_MANY }
 
 /**
  * Per-session compose state, the Android counterpart of iOS
@@ -27,6 +30,18 @@ class SessionComposeState(
         get() = decodeAttachments(handle.get<ArrayList<String>>(prefix + KEY_ATTACHMENTS))
         set(value) {
             handle[prefix + KEY_ATTACHMENTS] = encodeAttachments(value)
+        }
+
+    private val refusedState = mutableStateOf(
+        handle.get<String>(prefix + KEY_REFUSED)?.let { name -> RefusedAttachment.entries.firstOrNull { it.name == name } }
+    )
+
+    /** Why an attachment was turned away, until the user has seen it; they may have left meanwhile. */
+    var refused: RefusedAttachment?
+        get() = refusedState.value
+        set(value) {
+            refusedState.value = value
+            handle[prefix + KEY_REFUSED] = value?.name
         }
 
     var lastSubmitAt: Long
@@ -90,9 +105,23 @@ class SessionComposeState(
         return true
     }
 
+    private val pendingWork = AtomicInteger()
+
+    /** Attachments being prepared, or a prompt being sent, that will end up here. */
+    val isBusy: Boolean get() = pendingWork.get() > 0
+
+    fun workStarted() {
+        pendingWork.incrementAndGet()
+    }
+
+    fun workEnded() {
+        pendingWork.decrementAndGet()
+    }
+
     /** Forget everything saved for this session. */
     fun clear() {
         textState.value = ""
+        refusedState.value = null
         ALL_KEYS.forEach { handle.remove<Any>(prefix + it) }
     }
 
@@ -102,16 +131,27 @@ class SessionComposeState(
         private const val KEY_LAST_SUBMIT = "compose.lastSubmitAt"
         private const val KEY_LAST_LOCAL_EDIT = "compose.lastLocalEditAt"
         private const val KEY_CAMERA_PATH = "compose.cameraPath"
-        private val ALL_KEYS = listOf(KEY_TEXT, KEY_ATTACHMENTS, KEY_LAST_SUBMIT, KEY_LAST_LOCAL_EDIT, KEY_CAMERA_PATH)
+        private const val KEY_REFUSED = "compose.refused"
+        private val ALL_KEYS =
+            listOf(KEY_TEXT, KEY_ATTACHMENTS, KEY_LAST_SUBMIT, KEY_LAST_LOCAL_EDIT, KEY_CAMERA_PATH, KEY_REFUSED)
         private const val FIELD_SEPARATOR = '\u001F'
 
+        /** Three fields are an image, as in builds before text; a fourth names any other kind. */
         internal fun encodeAttachments(list: List<StoredAttachment>): ArrayList<String> =
-            list.mapTo(ArrayList()) { listOf(it.id, it.filename, it.path).joinToString(FIELD_SEPARATOR.toString()) }
+            list.mapTo(ArrayList()) { attachment ->
+                val kind = attachment.kind.name.takeIf { attachment.kind != StoredAttachment.Kind.IMAGE }
+                listOfNotNull(attachment.id, attachment.filename, attachment.path, kind).joinToString(FIELD_SEPARATOR.toString())
+            }
 
         internal fun decodeAttachments(raw: List<String>?): List<StoredAttachment> =
             raw.orEmpty().mapNotNull { entry ->
                 val parts = entry.split(FIELD_SEPARATOR)
-                if (parts.size == 3) StoredAttachment(parts[0], parts[1], parts[2]) else null
+                val kind = when (parts.size) {
+                    3 -> StoredAttachment.Kind.IMAGE
+                    4 -> StoredAttachment.Kind.entries.firstOrNull { it.name == parts[3] }
+                    else -> null
+                }
+                kind?.let { StoredAttachment(parts[0], parts[1], parts[2], it) }
             }
     }
 }

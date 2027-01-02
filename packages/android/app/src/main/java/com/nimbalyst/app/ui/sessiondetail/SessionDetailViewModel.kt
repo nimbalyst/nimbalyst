@@ -10,16 +10,22 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.nimbalyst.app.NimbalystApplication
 import com.nimbalyst.app.analytics.AnalyticsManager
+import com.nimbalyst.app.attachments.AttachmentContent
 import com.nimbalyst.app.attachments.AttachmentStore
+import com.nimbalyst.app.attachments.PastedText
 import com.nimbalyst.app.attachments.PendingAttachment
+import com.nimbalyst.app.attachments.PromptBudget
 import com.nimbalyst.app.attachments.StoredAttachment
 import com.nimbalyst.app.data.MessageEntity
 import com.nimbalyst.app.data.QueuedPromptEntity
 import com.nimbalyst.app.data.SessionEntity
+import com.nimbalyst.app.R
+import com.nimbalyst.app.sync.PromptNotSendable
 import com.nimbalyst.app.sync.SessionCreationOutcome
 import com.nimbalyst.app.sync.SyncedActionPrompt
 import com.nimbalyst.app.transcript.TranscriptBridgeMessage
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -33,10 +39,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** A pending attachment with its decoded image, for the preview bar and the send. */
-data class ComposeAttachment(val stored: StoredAttachment, val bitmap: Bitmap)
+/** A pending attachment with its loaded content, for the preview bar and the send. Null content could not be read. */
+data class ComposeAttachment(val stored: StoredAttachment, val content: AttachmentContent?)
 
 /**
  * Owns the session detail state that must outlive the composable: the send and
@@ -78,6 +86,13 @@ class SessionDetailViewModel(
     private val _attachments = MutableStateFlow<List<ComposeAttachment>>(emptyList())
     val attachments: StateFlow<List<ComposeAttachment>> = _attachments.asStateFlow()
 
+    /** Attachments are being read or written. Sending now would leave them out. */
+    private val _isPreparing = MutableStateFlow(false)
+    val isPreparing: StateFlow<Boolean> = _isPreparing.asStateFlow()
+    private var preparing = 0
+    /** One at a time, so each sees the room the one before it used. */
+    private val preparation = Mutex()
+
     private val _sendError = MutableStateFlow<String?>(null)
     val sendError: StateFlow<String?> = _sendError.asStateFlow()
 
@@ -109,7 +124,7 @@ class SessionDetailViewModel(
 
     init {
         AnalyticsManager.capture("mobile_session_viewed")
-        viewModelScope.launch { restoreAttachments() }
+        if (compose.attachments.isNotEmpty()) prepare { restoreAttachments() }
         viewModelScope.launch {
             session.collect { row ->
                 if (row == null) return@collect
@@ -212,7 +227,19 @@ class SessionDetailViewModel(
     fun submit() {
         val promptText = compose.text.trim()
         val sending = _attachments.value
-        if (promptText.isEmpty() && sending.isEmpty()) return
+        // A refusal not seen yet: this prompt may be missing what was just turned away.
+        if (_isPreparing.value || compose.refused != null || (promptText.isEmpty() && sending.isEmpty())) return
+        if (sending.any { it.content == null }) {
+            _notice.value = SessionNotice.AttachmentUnreadable
+            return
+        }
+        PromptBudget.problem(sending.map { it.content })?.let { problem ->
+            _notice.value = when (problem) {
+                PromptBudget.Problem.TOO_MANY -> SessionNotice.LimitReached
+                PromptBudget.Problem.TOO_LARGE -> SessionNotice.AttachmentsTooLarge
+            }
+            return
+        }
 
         draftDebounceJob?.cancel()
         draftDebounceJob = null
@@ -239,6 +266,7 @@ class SessionDetailViewModel(
             now = now,
             pendingExecution = session.value?.pendingExecution
         )
+        compose.workStarted()
         submission.start(
             promptText = promptText,
             attachments = sending.map { it.stored },
@@ -247,8 +275,8 @@ class SessionDetailViewModel(
                 syncManager.sendPrompt(
                     sessionId = sessionId,
                     text = promptText,
-                    attachments = sending.map {
-                        PendingAttachment(bitmap = it.bitmap, filename = it.stored.filename, id = it.stored.id)
+                    attachments = sending.mapNotNull { attachment ->
+                        attachment.content?.let { PendingAttachment(it, attachment.stored.filename, attachment.stored.id) }
                     }
                 )
             },
@@ -256,6 +284,10 @@ class SessionDetailViewModel(
                 draftDebounceJob?.cancel()
                 draftDebounceJob = null
                 pendingDraft = null
+            },
+            onRestored = {
+                // The submission already put the text and files back in the compose state.
+                _attachments.update { sending + it.filterNot { current -> current in sending } }
             },
             onResult = { result ->
                 result.onSuccess {
@@ -273,13 +305,11 @@ class SessionDetailViewModel(
                     }
                 }.onFailure { error ->
                     delivery.failed(requestId)
-                    // The submission already put the text and files back in the compose state.
-                    _attachments.update { sending + it.filterNot { current -> current in sending } }
                     // Blank selects the generic message; null would hide the dialog.
-                    _sendError.value = error.message.orEmpty()
+                    _sendError.value = if (error is PromptNotSendable) app.getString(error.reason.message) else error.message.orEmpty()
                 }
             }
-        )
+        ).invokeOnCompletion { compose.workEnded() }
     }
 
     fun sendInteractiveResponse(message: TranscriptBridgeMessage) {
@@ -307,25 +337,45 @@ class SessionDetailViewModel(
         _notice.value = null
     }
 
-    val canAddAttachment: Boolean get() = _attachments.value.size < MAX_ATTACHMENTS
+    fun dismissRefused() {
+        compose.refused = null
+    }
+
     val remainingAttachmentSlots: Int get() = (MAX_ATTACHMENTS - _attachments.value.size).coerceAtLeast(0)
 
     fun addImages(uris: List<Uri>, filename: String = "photo.jpg") {
         if (uris.isEmpty()) return
-        viewModelScope.launch {
+        prepare {
             val accepted = uris.take(remainingAttachmentSlots)
             val added = withContext(Dispatchers.IO) {
-                accepted.mapNotNull { uri ->
-                    AttachmentStore.decode(app, uri)?.let { store(it, filename) }
-                }
+                accepted.map { uri -> store(AttachmentStore.decode(app, uri), filename) }
             }
-            appendAttachments(added)
-            _notice.value = when {
-                added.size < accepted.size -> SessionNotice.LoadFailed
-                accepted.size < uris.size -> SessionNotice.LimitReached
-                else -> null
-            }
+            setAttachments(_attachments.value + added)
+            if (added.any { it.content == null }) _notice.value = SessionNotice.LoadFailed
+            if (accepted.size < uris.size) compose.refused = RefusedAttachment.TOO_MANY
         }
+    }
+
+    /** Attach a large paste as a text file instead of putting it in the message. */
+    fun attachPastedText(text: String) {
+        prepare {
+            if (!hasFreeSlot()) return@prepare
+            val used = PromptBudget.textBytes(_attachments.value.map { it.content })
+            val pasted = withContext(Dispatchers.Default) { PastedText.of(text, used) }
+            if (pasted == null) {
+                compose.refused = RefusedAttachment.TOO_LARGE
+                return@prepare
+            }
+            val stored = withContext(Dispatchers.IO) { AttachmentStore.saveText(app, sessionId, text, PastedText.filename()) }
+            val attachment = attached(stored, AttachmentContent.Text(pasted))
+            setAttachments(_attachments.value + attachment)
+            if (attachment.content == null) _notice.value = SessionNotice.LoadFailed
+        }
+    }
+
+    /** Text from the "+" sheet's Paste, which goes after what is written. */
+    fun pasteText(text: String) {
+        if (PastedText.shouldAttach(text)) attachPastedText(text) else onTextChange(compose.text + text)
     }
 
     /** A target file for a full-resolution capture, remembered across process death. */
@@ -339,15 +389,15 @@ class SessionDetailViewModel(
         val path = compose.pendingCameraPath ?: return
         compose.pendingCameraPath = null
         val file = File(path)
-        viewModelScope.launch {
+        prepare {
             val added = withContext(Dispatchers.IO) {
                 val bitmap = if (captured) AttachmentStore.decode(file) else null
                 file.delete()
-                bitmap?.let { store(it, "camera.jpg") }
-            }
-            if (added != null) appendAttachments(listOf(added)) else if (captured) {
-                _notice.value = SessionNotice.LoadFailed
-            }
+                if (captured) store(bitmap, "camera.jpg") else null
+            } ?: return@prepare
+            if (!hasFreeSlot()) return@prepare AttachmentStore.delete(added.stored)
+            setAttachments(_attachments.value + added)
+            if (added.content == null) _notice.value = SessionNotice.LoadFailed
         }
     }
 
@@ -372,23 +422,49 @@ class SessionDetailViewModel(
         super.onCleared()
     }
 
-    private fun store(bitmap: Bitmap, filename: String): ComposeAttachment? =
-        AttachmentStore.save(app, sessionId, bitmap, filename)?.let { ComposeAttachment(it, bitmap) }
+    private fun store(bitmap: Bitmap?, filename: String): ComposeAttachment =
+        if (bitmap == null) attached(StoredAttachment(UUID.randomUUID().toString(), filename, path = ""), null)
+        else attached(AttachmentStore.save(app, sessionId, bitmap, filename), AttachmentContent.Image(bitmap))
+
+    /**
+     * One that could not be read or stored stays in the composer without content,
+     * and blocks sending until removed: dropping it would quietly change the prompt.
+     */
+    private fun attached(stored: StoredAttachment, content: AttachmentContent?) =
+        ComposeAttachment(stored, content.takeIf { stored.path.isNotEmpty() })
+
+    /**
+     * Whether one more attachment fits; if not, the user is told. Asked again once
+     * it is an attachment's turn: others may have been waiting for the same slot.
+     */
+    fun hasFreeSlot(): Boolean {
+        if (remainingAttachmentSlots > 0) return true
+        compose.refused = RefusedAttachment.TOO_MANY
+        return false
+    }
+
+    private fun prepare(work: suspend () -> Unit) {
+        preparing++
+        _isPreparing.value = true
+        compose.workStarted()
+        viewModelScope.launch {
+            try {
+                preparation.withLock { work() }
+            } finally {
+                if (--preparing == 0) _isPreparing.value = false
+            }
+        }.invokeOnCompletion { compose.workEnded() }
+    }
 
     private suspend fun restoreAttachments() {
         val stored = compose.attachments
         if (stored.isEmpty()) return
         val loaded = withContext(Dispatchers.IO) {
-            stored.mapNotNull { ref -> AttachmentStore.load(ref)?.let { ComposeAttachment(ref, it) } }
+            stored.map { ref -> ComposeAttachment(ref, AttachmentStore.load(ref)) }
         }
         // Attachments added while loading are kept after the restored ones.
         val restoredIds = loaded.mapTo(HashSet()) { it.stored.id }
         setAttachments(loaded + _attachments.value.filterNot { it.stored.id in restoredIds })
-    }
-
-    private fun appendAttachments(added: List<ComposeAttachment>) {
-        if (added.isEmpty()) return
-        setAttachments((_attachments.value + added).take(MAX_ATTACHMENTS))
     }
 
     private fun setAttachments(list: List<ComposeAttachment>) {
@@ -397,7 +473,7 @@ class SessionDetailViewModel(
     }
 
     companion object {
-        const val MAX_ATTACHMENTS = 10
+        const val MAX_ATTACHMENTS = PromptBudget.MAX_ATTACHMENTS
         private const val DRAFT_DEBOUNCE_MS = 500L
         private const val DELIVERY_TIMEOUT_MS = 10_000L
 
@@ -413,4 +489,11 @@ class SessionDetailViewModel(
     }
 }
 
-enum class SessionNotice { LoadFailed, LimitReached, ClipboardEmpty, InteractiveInvalid, InteractiveFailed, SessionStarting }
+private val PromptNotSendable.Reason.message: Int
+    get() = when (this) {
+        PromptNotSendable.Reason.TOO_MANY -> R.string.session_detail_send_error_too_many
+        PromptNotSendable.Reason.TOO_LARGE -> R.string.session_detail_send_error_too_large
+        PromptNotSendable.Reason.IMAGE -> R.string.session_detail_send_error_image
+    }
+
+enum class SessionNotice { LoadFailed, LimitReached, AttachmentUnreadable, AttachmentsTooLarge, ClipboardEmpty, InteractiveInvalid, InteractiveFailed, SessionStarting }

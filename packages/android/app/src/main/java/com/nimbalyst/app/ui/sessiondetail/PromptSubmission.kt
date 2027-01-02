@@ -27,7 +27,9 @@ internal class PromptSubmission(
      * [clearDraft] is set for a composer submit, which emptied the field.
      * On failure the prompt text goes back ahead of anything typed since and
      * [attachments] ahead of any added since; [beforeRestore] runs first on
-     * [main] so a pending debounced draft cannot overwrite the restore.
+     * [main] so a pending debounced draft cannot overwrite the restore, and
+     * [onRestored] last, in the same step, so the text is never there to be sent
+     * without its attachments.
      * [onResult] runs on [main] once the outcome is settled.
      */
     fun start(
@@ -36,6 +38,7 @@ internal class PromptSubmission(
         clearDraft: Boolean,
         send: suspend () -> Result<Unit>,
         beforeRestore: () -> Unit = {},
+        onRestored: () -> Unit = {},
         onResult: suspend (Result<Unit>) -> Unit = {},
     ): Job = scope.launch {
         if (clearDraft) writeDraft("")
@@ -45,7 +48,7 @@ internal class PromptSubmission(
                 beforeRestore()
                 val sentIds = attachments.mapTo(HashSet()) { it.id }
                 compose.attachments = attachments + compose.attachments.filterNot { it.id in sentIds }
-                compose.restoreFailedSend(promptText, clock())
+                compose.restoreFailedSend(promptText, clock()).also { onRestored() }
             }
             writeDraft(restored)
         }

@@ -368,7 +368,7 @@ class SyncManagerApiTest {
         val sender = PromptSender(
             repository, SessionIndexUpdates(com.google.gson.Gson()), { crypto }, { true },
             sendIndex = { frames++; never.await() },
-            compress = { null }
+            compress = { _, _ -> null }
         )
         val photo = com.nimbalyst.app.attachments.PendingAttachment(
             android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
@@ -382,6 +382,32 @@ class SyncManagerApiTest {
         job.cancel()
         job.join()
         assertNull("a cancelled send must not come back as a failure to restore", result)
+    }
+
+    @Test
+    fun `pasted text is in the frame the desktop receives, and one that does not fit sends no frame`() = runBlocking<Unit> {
+        broadcast(entry("s1"))
+        val frames = mutableListOf<String>()
+        val sender = PromptSender(
+            repository, SessionIndexUpdates(com.google.gson.Gson()), { crypto }, { true }, sendIndex = { frames += it; true }
+        )
+        val log = "error é\r\n".repeat(400)
+        fun pasted(text: String) = com.nimbalyst.app.attachments.PendingAttachment(
+            com.nimbalyst.app.attachments.AttachmentContent.Text(com.nimbalyst.app.attachments.PastedText.of(text)!!), "pasted-text.txt"
+        )
+        // The prompt may be nothing but the attachment.
+        assertTrue(sender.send("s1", "", listOf(pasted(log))).isSuccess)
+        val wire = Regex("\"encryptedAttachments\":(\\[.*?])").find(frames.single())!!.groupValues[1]
+        val attachment = com.google.gson.JsonParser.parseString(wire).asJsonArray.single().asJsonObject
+        assertEquals("text/plain", attachment.get("mimeType").asString)
+        assertEquals(log.toByteArray().size, attachment.get("size").asInt)
+        assertEquals(log, crypto.decrypt(attachment.get("encryptedData").asString, attachment.get("iv").asString))
+
+        assertTrue(sender.send("s1", "too much", List(6) { pasted("a".repeat(200 * 1024)) }).isFailure)
+        // The attachments alone fit; the message shares their row on the server.
+        val fitting = List(4) { pasted("a".repeat(250 * 1024)) }
+        assertTrue(sender.send("s1", "b".repeat(600_000), fitting).isFailure)
+        assertEquals(1, frames.size)
     }
 
     /** NIM-7281 follow-up: the server replaces the metadata blob whole, so a draft built on a guess erases the desktop's fields. */
